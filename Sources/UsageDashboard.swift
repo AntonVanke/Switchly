@@ -1,0 +1,203 @@
+import AppKit
+import Combine
+import SwiftUI
+
+struct UsageTarget: Equatable, Sendable {
+    let id: Int
+    let identity: UsageIdentity
+    let home: URL?
+    var fallback: URL? = nil
+}
+
+@MainActor
+final class UsageDashboard: ObservableObject {
+    @Published private(set) var reports: [Int: AccountUsage] = [:]
+    @Published private(set) var failed = Set<Int>()
+    @Published private(set) var loading = false
+    @Published private(set) var local: LocalUsageReading?
+    @Published private(set) var targets: [UsageTarget] = []
+
+    private let accounts: CodexAccounts
+    private let meter: LocalUsageMeter
+    private let cacheURL: URL
+    private var saved: [Int: AccountUsage]
+    private var officialTask: Task<Void, Never>?
+    private var localTask: Task<Void, Never>?
+    private var generation = UUID()
+    private var paused = false
+
+    init(accounts: CodexAccounts, home: URL?, directory: URL) {
+        self.accounts = accounts
+        meter = LocalUsageMeter(home: home, cacheURL: directory.appendingPathComponent("local-usage-v1.json"))
+        local = meter.cachedReading
+        cacheURL = directory.appendingPathComponent("usage-v1.json")
+        saved = Self.loadCache(cacheURL)
+    }
+
+    private static func loadCache(_ url: URL) -> [Int: AccountUsage] {
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return [:] }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        let limit = 16 * 1024 * 1024
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+              info.st_size <= limit, let bytes = try? handle.read(upToCount: limit + 1),
+              bytes.count <= limit else { return [:] }
+        return (try? JSONDecoder().decode([Int: AccountUsage].self, from: bytes)) ?? [:]
+    }
+
+    func open(targets: [UsageTarget], isSwitching: Bool) {
+        configure(targets, isSwitching: isSwitching, force: true)
+        guard localTask == nil else { return }
+        localTask = Task { [weak self, meter] in
+            while !Task.isCancelled {
+                let reading = await meter.read()
+                guard !Task.isCancelled else { return }
+                self?.local = reading
+                do { try await Task.sleep(for: reading.isCatchingUp ? .milliseconds(500) : .seconds(5)) }
+                catch { return }
+            }
+        }
+    }
+
+    func configure(_ next: [UsageTarget], isSwitching: Bool, force: Bool = false) {
+        guard force || targets != next || paused != isSwitching else { return }
+        targets = next
+        paused = isSwitching
+        refresh()
+    }
+
+    func removeAccount(_ id: Int) {
+        let hadReport = saved.removeValue(forKey: id) != nil
+        configure(targets.filter { $0.id != id }, isSwitching: paused)
+        if hadReport { saveReports() }
+    }
+
+    func refresh() {
+        officialTask?.cancel()
+        generation = UUID()
+        reports = targets.reduce(into: [:]) { result, target in
+            if let report = saved[target.id], target.identity.matches(report.identity) { result[target.id] = report }
+        }
+        failed.removeAll()
+        let work = targets.filter { $0.home != nil }
+        loading = !paused && !work.isEmpty
+        guard loading else { return }
+        let ticket = generation
+        officialTask = Task { [weak self, accounts] in
+            while !Task.isCancelled {
+                self?.loading = true
+                for start in stride(from: 0, to: work.count, by: 2) {
+                    let batch = work[start..<min(start + 2, work.count)]
+                    await withTaskGroup(of: (Int, AccountUsage?).self) { group in
+                        for target in batch {
+                            guard let home = target.home else { continue }
+                            group.addTask {
+                                if let report = try? await accounts.readUsage(home: home, expected: target.identity) {
+                                    return (target.id, report)
+                                }
+                                guard !Task.isCancelled, let fallback = target.fallback else { return (target.id, nil) }
+                                return (target.id, try? await accounts.readUsage(home: fallback, expected: target.identity))
+                            }
+                        }
+                        for await (id, report) in group {
+                            guard !Task.isCancelled, let self, self.generation == ticket else { continue }
+                            if let report {
+                                self.saved[id] = report
+                                self.reports[id] = report
+                                self.failed.remove(id)
+                            } else { self.failed.insert(id) }
+                        }
+                    }
+                    guard !Task.isCancelled, self?.generation == ticket else { return }
+                }
+                self?.loading = false
+                self?.saveReports()
+                do { try await Task.sleep(for: .seconds(300)) } catch { return }
+            }
+        }
+    }
+
+    private func saveReports() {
+        // The account manager owns this directory and stores personal metadata in it.
+        guard let bytes = try? JSONEncoder().encode(saved) else { return }
+        let fm = FileManager.default
+        let directory = cacheURL.deletingLastPathComponent()
+        let temp = directory.appendingPathComponent(".usage-" + UUID().uuidString)
+        do {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            guard fm.createFile(atPath: temp.path, contents: bytes, attributes: [.posixPermissions: 0o600]) else { return }
+            defer { try? fm.removeItem(at: temp) }
+            _ = rename(temp.path, cacheURL.path)
+        } catch { return } // A failed optional cache write leaves the live report usable.
+    }
+
+    func stop() {
+        generation = UUID()
+        officialTask?.cancel()
+        localTask?.cancel()
+        Task { [meter] in await meter.saveProgress() }
+        officialTask = nil
+        localTask = nil
+        loading = false
+    }
+}
+
+private extension UsagePresentation.Values {
+    init(_ usage: UsageAggregate) {
+        self.init(profileCount: usage.profileCount, todayReportingProfiles: usage.todayReportingProfiles,
+                  reportedToday: usage.reportedToday, lifetimeTokens: usage.lifetimeTokens,
+                  peakDailyTokens: usage.peakDailyTokens, longestRunningTurnSec: usage.longestRunningTurnSec,
+                  currentStreakDays: usage.currentStreakDays, longestStreakDays: usage.longestStreakDays,
+                  daily: usage.daily)
+    }
+}
+
+extension UsageDashboard {
+    func presentation(model: AppModel) -> UsagePresentation {
+        presentation(model: model, hideAddresses: UserDefaults.standard.bool(forKey: "hideAccountAddresses"))
+    }
+
+    fileprivate func presentation(model: AppModel, hideAddresses: Bool) -> UsagePresentation {
+        let today = UsageDay.key(.now)
+        let inputs: [UsageAggregate.Account] = targets.map { ($0.id, $0.identity, reports[$0.id]) }
+        let combined = UsageAggregate(accounts: inputs, today: today)
+        let targetsByID = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, $0) })
+        let labels = Dictionary(grouping: model.slots) { $0.displayName(hideAddress: hideAddresses) }
+        let rows = model.slots.map { slot in
+            let target = targetsByID[slot.id]
+            let report = target.flatMap { reports[$0.id] }
+            let account = target.map { [($0.id, $0.identity, report)] } ?? []
+            let usage = UsageAggregate(accounts: account, today: today)
+            let base = slot.displayName(hideAddress: hideAddresses)
+            let name = (labels[base]?.count ?? 0) > 1 ? base + " · 账号 " + slot.number : base
+            let subtitle = slot.id == model.currentSlot ? slot.planLabel + " · 当前登录" : slot.planLabel
+            let avatar = slot.avatarURL.flatMap { CodexAccountSnapshot.isUsableAvatarURL($0) ? $0 : nil }
+            return UsagePresentation.Account(id: slot.id, name: name, subtitle: subtitle,
+                                             avatarURL: hideAddresses ? nil : avatar,
+                                             badge: hideAddresses ? nil : slot.webAvatarBadge,
+                                             included: target != nil, fetchedAt: report?.fetchedAt,
+                                             failed: failed.contains(slot.id) || target?.home == nil,
+                                             values: .init(usage))
+        }
+        let reading = local.flatMap { $0.isAvailable && $0.dayStart == Calendar.current.startOfDay(for: .now) ? $0 : nil }
+        let localHelp = reading.map {
+            $0.isCatchingUp ? "统计中" : $0.hasGaps ? "部分本机记录" : "更新于 " + $0.updatedAt.formatted(date: .omitted, time: .standard)
+        }
+        return UsagePresentation(today: today, loading: loading, isSwitching: model.isSwitching,
+                                 localTokens: reading?.tokens, localHelp: localHelp, accounts: rows,
+                                 all: .init(combined), allSeries: combined.series, currentAccountID: model.currentSlot)
+    }
+}
+
+@MainActor
+struct UsageDashboardView: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var dashboard: UsageDashboard
+    @AppStorage("hideAccountAddresses") private var hidden = false
+
+    var body: some View {
+        UsagePresentationView(snapshot: dashboard.presentation(model: model, hideAddresses: hidden), refresh: dashboard.refresh)
+    }
+}

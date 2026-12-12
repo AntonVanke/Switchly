@@ -1,0 +1,48 @@
+#!/bin/bash
+set -euo pipefail
+
+project_root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$project_root"
+if [[ "$#" -gt 1 || ( "$#" -eq 1 && "$1" != "--official-smoke" ) ]]; then
+    echo "Usage: scripts/check.sh [--official-smoke]" >&2
+    exit 2
+fi
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/gpt20x-check.XXXXXXXX")"
+trap 'rm -rf "$scratch"' EXIT
+compiler=(/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macosx14.0")
+
+cp scripts/InstallUpdate.swift "$scratch/main.swift"
+/usr/bin/xcrun swiftc -D INSTALL_UPDATE_CHECKS "$scratch/main.swift" Sources/DockShortcuts.swift Tests/InstallUpdateChecks.swift -o "$scratch/update-check"
+"$scratch/update-check"
+"${compiler[@]}" Sources/CodexAccounts.swift Tests/AccountChecks.swift -o "$scratch/accounts-check"
+"${compiler[@]}" Sources/CodexAccounts.swift Sources/AccountWebBrowser.swift Tests/AccountWebBrowserChecks.swift -o "$scratch/browser-check"
+"${compiler[@]}" Shared/WebSignInStatus.swift Shared/WebAvatarBadge.swift Helpers/AccountBrowser/ChatGPTProfileControl.swift Helpers/AccountBrowser/WebProfilePortrait.swift Helpers/AccountBrowser/WebSignInObserver.swift Helpers/AccountBrowser/BackgroundWebCheck.swift Tests/WebSignInChecks.swift -o "$scratch/web-signin-check"
+"${compiler[@]}" Shared/WebSignInStatus.swift Shared/WebAvatarBadge.swift Sources/CodexAccounts.swift Sources/Workspace.swift Sources/OriginalLogin.swift Tests/OriginalLoginChecks.swift -o "$scratch/original-check"
+"${compiler[@]}" Sources/DesktopAccountSwitch.swift Tests/DesktopSwitchChecks.swift -o "$scratch/desktop-switch-check"
+"${compiler[@]}" Shared/WebSignInStatus.swift Shared/WebAvatarBadge.swift Sources/CodexAccounts.swift Sources/Workspace.swift Sources/LocalAccountSwitch.swift Tests/LocalSwitchChecks.swift -o "$scratch/local-switch-check"
+"${compiler[@]}" Shared/WebSignInStatus.swift Shared/WebAvatarBadge.swift Sources/CodexAccounts.swift Sources/Workspace.swift Sources/AccountRecommendation.swift Tests/RecommendationChecks.swift -o "$scratch/recommendation-check"
+"${compiler[@]}" Shared/WebSignInStatus.swift Shared/WebAvatarBadge.swift Sources/CodexAccounts.swift Sources/Workspace.swift Sources/AccountUsage.swift Tests/AccountUsageChecks.swift -o "$scratch/account-usage-check"
+"${compiler[@]}" Sources/LocalUsageMeter.swift Tests/LocalUsageChecks.swift -o "$scratch/local-usage-check"
+"${compiler[@]}" Sources/StatusPopoverAnchor.swift Tests/StatusAnchorChecks.swift -o "$scratch/status-anchor-check"
+"${compiler[@]}" Sources/AccountAuthenticator.swift Sources/AuthenticatorBackup.swift Tests/AuthenticatorKeychainFixture.swift Tests/AuthenticatorChecks.swift -o "$scratch/authenticator-check"
+"${compiler[@]}" Helpers/AccountBrowser/AuthenticatorQR.swift Tests/AuthenticatorQRChecks.swift -o "$scratch/qr-check"
+"${compiler[@]}" -D ACCOUNT_BROWSER -D WEB_OTP_CHECKS Shared/*.swift Sources/AccountUsage.swift Sources/UsageDashboardView.swift Helpers/AccountBrowser/*.swift Tests/WebOTPFieldChecks.swift Tests/WebOTPAutofillChecks.swift Tests/WebLoginAuditChecks.swift Tests/WebSessionNavigationChecks.swift -o "$scratch/web-otp-check"
+app_sources=(Shared/*.swift)
+for source in Sources/*.swift; do
+    [[ "$source" == "Sources/GPT20XApp.swift" ]] || app_sources+=("$source")
+done
+"${compiler[@]}" "${app_sources[@]}" Tests/AuthenticatorKeychainFixture.swift Tests/WorkflowChecks.swift Tests/LoginLinkChecks.swift -o "$scratch/workflow-check"
+"$scratch/accounts-check" "$@"
+"$scratch/browser-check"
+"$scratch/web-signin-check"
+"$scratch/original-check" "$@"
+"$scratch/workflow-check"
+"$scratch/desktop-switch-check"
+"$scratch/local-switch-check"
+"$scratch/recommendation-check"
+"$scratch/account-usage-check"
+"$scratch/local-usage-check"
+"$scratch/status-anchor-check"
+"$scratch/authenticator-check"
+"$scratch/qr-check"
+"$scratch/web-otp-check"

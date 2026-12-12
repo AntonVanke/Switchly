@@ -1,0 +1,87 @@
+import Foundation
+
+struct WorkspaceAccountItem: Codable, Identifiable, Equatable, Sendable {
+    let id: Int
+    let profile: UUID?
+    let title: String
+    let status: WebSignInStatus
+    let wasSignedIn: Bool
+    let current: Bool
+    var email: String? = nil
+    var badge: WebAvatarBadge? = nil
+    var photo: Data? = nil
+    var planLabel: String? = nil
+    var webIdentityMismatch: Bool? = nil
+    var subscriptionDay: String? = nil
+    var subscriptionIsRenewal: Bool? = nil
+}
+
+struct WorkspaceDisplayCommand: Codable, Sendable {
+    let kind: String
+    var flow: UUID? = nil
+    var account: Int? = nil
+    var accounts: [WorkspaceAccountItem]? = nil
+    var snapshot: UsagePresentation? = nil
+    var profile: UUID? = nil
+    var title: String? = nil
+    var url: URL? = nil
+    var afterAuthorization: Bool? = nil
+    var preferences: WorkspaceSettingsPreferences? = nil
+    var settingsBusy: Bool? = nil
+    var removalNotice: String? = nil
+    var authenticator: WorkspaceAuthenticatorResult? = nil
+    var backup: WorkspaceBackupResult? = nil
+}
+
+enum VerificationBackupAction: String, Codable, Identifiable, Sendable {
+    case backup, restore
+    var id: Self { self }
+}
+
+struct WorkspaceBackupRequest: Codable, Sendable {
+    let id: UUID
+    let action: VerificationBackupAction
+    let password: String
+    var file: Data? = nil
+    static let maximumFileBytes = 1_048_576
+}
+
+struct WorkspaceBackupResult: Codable, Sendable {
+    let id: UUID
+    var file: Data? = nil
+    var message: String? = nil
+    var error: String? = nil
+}
+
+enum AuthenticatorAction: String, Codable, Sendable { case read, bind, remove }
+
+struct WorkspaceAuthenticatorRequest: Codable, Sendable {
+    let id: UUID
+    let account: Int
+    let action: AuthenticatorAction
+    var input: String? = nil
+}
+
+struct WorkspaceAuthenticatorResult: Codable, Sendable {
+    let id: UUID
+    let account: Int
+    let isBound: Bool?
+    var code: String? = nil
+    var expiresAt: Date? = nil
+    var error: String? = nil
+}
+
+struct WorkspaceReply: Codable, Sendable {
+    let kind: String
+    var setting: WorkspaceSettingChange? = nil
+    var flow: UUID? = nil
+    var visible: Bool? = nil
+    var account: Int? = nil
+    var profile: UUID? = nil
+    var status: WebSignInStatus? = nil
+    var email: String? = nil
+    var avatar: URL? = nil
+    var badge: WebAvatarBadge? = nil
+    var authenticator: WorkspaceAuthenticatorRequest? = nil
+    var backup: WorkspaceBackupRequest? = nil
+}

@@ -1,0 +1,6 @@
+/.build/
+/dist/
+.DS_Store
+*.switchly2fa
+accounts-v2.json
+auth.json

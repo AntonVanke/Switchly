@@ -1,0 +1,872 @@
+import Foundation
+import SQLite3
+
+private struct CheckFailure: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+private func check(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
+    if try !condition() { throw CheckFailure(message) }
+}
+
+@MainActor private final class BrowserFixture {
+    var opens = 0
+    var grantsConsent = true
+}
+
+@MainActor private final class ExportOwnerFixture {
+    var approve = true
+    var waits = false
+    var count = 0
+    var pending: CheckedContinuation<Bool, Never>?
+
+    func verify() async throws {
+        count += 1
+        let approved = waits ? await withCheckedContinuation { pending = $0 } : approve
+        if !approved { throw BackupOwnerAuthentication.Failure.cancelled }
+    }
+}
+
+@MainActor private final class FixtureDesktop: DesktopSwitchLifecycle {
+    let bundle: URL
+    var process: DesktopProcess?
+    var nextPID: pid_t = 1000
+    var launches = 0
+    var quits = 0
+    var failNextLaunch = false
+    var onQuit: (() throws -> Void)?
+    var onLaunch: (() throws -> Void)?
+    init(bundle: URL) {
+        self.bundle = bundle
+        self.process = DesktopProcess(pid: 999, launched: Date())
+    }
+    func application() throws -> URL { bundle }
+    func running(at bundle: URL) throws -> DesktopProcess? { process }
+    func quit(_ value: DesktopProcess, at bundle: URL) async throws {
+        guard value == process else { throw CheckFailure("unexpected process") }
+        quits += 1
+        try onQuit?()
+        process = nil
+    }
+    func launch(at bundle: URL) async throws -> DesktopProcess {
+        if failNextLaunch {
+            failNextLaunch = false
+            throw CheckFailure("simulated launch failure")
+        }
+        nextPID += 1
+        launches += 1
+        try onLaunch?()
+        let new = DesktopProcess(pid: nextPID, launched: Date())
+        process = new
+        return new
+    }
+}
+
+@MainActor private final class FixtureTask {
+    let thread = UUID().uuidString.lowercased()
+    let turn = UUID().uuidString.lowercased()
+    let home: URL
+    var links = [URL]()
+    var rollout: URL { home.appendingPathComponent("sessions/rollout-test-\(thread)_\(turn).jsonl") }
+
+    init(home: URL) { self.home = home }
+
+    func prepare(source: CodexAccountSnapshot) throws {
+        try FileManager.default.createDirectory(at: rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let owner = DesktopTaskContinuation.ownerKey(source)!
+        try execute("state_5.sqlite", """
+            CREATE TABLE threads(id TEXT, rollout_path TEXT, originator TEXT, thread_source TEXT, archived INTEGER);
+            INSERT INTO threads VALUES ('\(thread)', '\(rollout.path.replacingOccurrences(of: "'", with: "''"))', 'Codex Desktop', 'user', 0);
+            """)
+        try execute(".codex-global-state.sqlite", """
+            CREATE TABLE settings(scope TEXT, key TEXT, value TEXT);
+            INSERT INTO settings VALUES ('global','electron-renderer-content-owner','"\(owner)"');
+            INSERT INTO settings VALUES ('electron-owner-atoms:\(owner)','desktop-last-route-v1','{"route":"/local/\(thread)"}');
+            """)
+        try event("task_started", id: turn)
+    }
+
+    func changeOwner(_ login: CodexAccountSnapshot) throws {
+        let owner = DesktopTaskContinuation.ownerKey(login)!
+        try execute(".codex-global-state.sqlite", """
+            UPDATE settings SET value='"\(owner)"' WHERE key='electron-renderer-content-owner';
+            """)
+    }
+
+    func openRoute(for login: CodexAccountSnapshot) throws {
+        let owner = DesktopTaskContinuation.ownerKey(login)!
+        try execute(".codex-global-state.sqlite", """
+            DELETE FROM settings WHERE scope='electron-owner-atoms:\(owner)' AND key='desktop-last-route-v1';
+            INSERT INTO settings VALUES ('electron-owner-atoms:\(owner)','desktop-last-route-v1','{"route":"/local/\(thread)"}');
+            """)
+    }
+
+    func selectRoute(_ threadID: String) throws {
+        try execute(".codex-global-state.sqlite", """
+            UPDATE settings SET value='{"route":"/local/\(threadID)"}' WHERE key='desktop-last-route-v1';
+            """)
+    }
+
+    func event(_ kind: String, id: String, fields: [String: Any] = [:]) throws {
+        var payload: [String: Any] = ["type": kind, "turn_id": id, "started_at": Int(Date().timeIntervalSince1970)]
+        payload.merge(fields) { _, replacement in replacement }
+        var row = try JSONSerialization.data(withJSONObject: ["type": "event_msg", "payload": payload], options: .sortedKeys)
+        row.append(10)
+        if !FileManager.default.fileExists(atPath: rollout.path) { try row.write(to: rollout); return }
+        let log = try FileHandle(forWritingTo: rollout)
+        defer { try? log.close() }
+        try log.seekToEnd()
+        try log.write(contentsOf: row)
+    }
+
+    private func execute(_ name: String, _ sql: String) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open(home.appendingPathComponent(name).path, &db) == SQLITE_OK,
+              sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw CheckFailure("Fixture database failed") }
+    }
+}
+
+private struct FixtureAccount: Codable {
+    var user: String
+    var remaining: Int = 65
+
+    func snapshot(at date: Date = Date()) -> CodexAccountSnapshot {
+        CodexAccountSnapshot(email: user + "@example.invalid", plan: "plus",
+            primary: CodexQuotaWindow(remainingPercent: remaining, minutes: 300, resetsAt: nil),
+            secondary: nil, fetchedAt: date, signedIn: true, ordinaryUsageAllowed: remaining > 0,
+            quotaError: nil, accountID: "personal-" + user, userID: user)
+    }
+
+    func save(to file: URL) throws {
+        try JSONEncoder().encode(self).write(to: file, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions:0o600], ofItemAtPath: file.path)
+    }
+
+    static func serve() throws {
+        guard let path = ProcessInfo.processInfo.environment["CODEX_HOME"] else { throw CheckFailure("Missing test home") }
+        let directory = URL(fileURLWithPath: path)
+        let credential = directory.appendingPathComponent("auth.json")
+        let parent = directory.deletingLastPathComponent()
+        func reply(_ payload: [String: Any]) throws {
+            var data = try JSONSerialization.data(withJSONObject: payload)
+            data.append(10)
+            try FileHandle.standardOutput.write(contentsOf: data)
+        }
+        while let line = readLine() {
+            let message = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+            guard let id = message?["id"] as? Int else { continue }
+            let response: [String: Any]
+            switch message?["method"] as? String {
+            case "initialize": response = ["codexHome": directory.path]
+            case "thread/queue/list", "thread/queue/add", "thread/queue/start", "turn/start", "turn/steer":
+                try Data().write(to: directory.appendingPathComponent("unexpected-submission"))
+                throw CheckFailure("Switching must not submit to or wake the conversation queue")
+            case "account/login/start":
+                guard directory.lastPathComponent.hasPrefix(".oauth-") else { throw CheckFailure("OAuth outside a staging directory") }
+                let link = "https://auth.openai.com/login?state=" + UUID().uuidString
+                try reply(["id": id, "result": ["type":"chatgpt", "loginId":"test", "authUrl":link]])
+                while !FileManager.default.fileExists(atPath: parent.appendingPathComponent("accept").path) {
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                try FileManager.default.copyItem(at: parent.appendingPathComponent("candidate.json"), to: credential)
+                try reply(["method":"account/login/completed", "params":["loginId":"test", "success":true]])
+                continue
+            case "account/read":
+                let once = directory.appendingPathComponent("internal-error-once")
+                if FileManager.default.fileExists(atPath: once.path) {
+                    try FileManager.default.removeItem(at: once)
+                    try reply(["id": id, "error": ["code": -32603, "message": "internal error"]])
+                    continue
+                }
+                if FileManager.default.fileExists(atPath: directory.appendingPathComponent("offline").path) {
+                    try reply(["id": id, "error": ["code": -1, "message": "network unavailable"]])
+                    continue
+                }
+                if let data = try? Data(contentsOf: credential) {
+                    let a = try JSONDecoder().decode(Self.self, from: data).snapshot()
+                    response = ["account":["type":"chatgpt", "email":a.email!, "planType":"plus"],
+                                "userId":a.userID!, "workspaceRouting":["chatgptAccountId":a.accountID!]]
+                } else { response = ["account":NSNull(), "requiresOpenaiAuth":true] }
+            case "account/rateLimits/read":
+                while FileManager.default.fileExists(atPath: parent.appendingPathComponent("hold-quota").path) {
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                let identity = try JSONDecoder().decode(Self.self, from: Data(contentsOf: credential))
+                response = ["ordinaryUsageAllowed":identity.remaining > 0,
+                            "accountId":"personal-" + identity.user,
+                            "rateLimits":["primary":["usedPercent":100 - identity.remaining, "windowDurationMins":300]]]
+            case "config/read":
+                response = ["config":["cli_auth_credentials_store":"file"], "layers":[["name":["type":"user"]]]]
+            case "configRequirements/read": response = ["requirements":NSNull()]
+            case "accountSession/list":
+                response = ["activeSessionId":NSNull(), "sessions":[]]
+            default: throw CheckFailure("Unexpected account RPC")
+            }
+            try reply(["id":id, "result":response])
+        }
+    }
+}
+
+@main enum WorkflowChecks {
+    @MainActor
+    static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "app-server" {
+            try FixtureAccount.serve()
+            return
+        }
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent("GPT20X-workflow-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: temp) }
+        let home = temp.appendingPathComponent("original")
+        let profiles = temp.appendingPathComponent("Profiles")
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        try fm.createDirectory(at: profiles, withIntermediateDirectories: true)
+        let accounts = CodexAccounts(baseDirectory: profiles, executable: URL(fileURLWithPath: CommandLine.arguments[0]))
+        let store = WorkspaceStore(directory: temp.appendingPathComponent("State"))
+        let consent = profiles.appendingPathComponent("accept")
+        let candidate = profiles.appendingPathComponent("candidate.json")
+        let browser = BrowserFixture()
+        let lifecycle = FixtureDesktop(bundle: temp.appendingPathComponent("Dummy.app"))
+        let switcher = DesktopAccountSwitch(lifecycle: lifecycle)
+        let activeTask = FixtureTask(home: home)
+        let handoff = DesktopTaskContinuation(home: home) { link, reopened in
+            guard reopened.process == lifecycle.process else { return false }
+            activeTask.links.append(link)
+            return true
+        }
+        let model = AppModel(store: store, accounts: accounts, originalHome: home,
+                             desktopSwitch: switcher, taskContinuation: handoff) { url in
+            guard url.host == "auth.openai.com" else { return false }
+            browser.opens += 1
+            if browser.grantsConsent { return fm.createFile(atPath: consent.path, contents: Data()) }
+            return true
+        }
+        try check(model.slots.isEmpty && model.currentSlot == nil, "An empty history must have zero rows")
+        for n in 1...9 { model.receivedLogin(FixtureAccount(user: "user-" + String(n)).snapshot()) }
+        try check(model.slots.count == 9 && model.currentSlot == 9, "Observed identities grow beyond six")
+        let ninth = FixtureAccount(user: "user-9")
+        try ninth.save(to: home.appendingPathComponent("auth.json"))
+        model.receivedLogin(ninth.snapshot())
+        model.activate(2)
+        try check(model.selectedSlot == 2 && model.currentSlot == 9 && browser.opens == 0, "Selection must not claim a live switch")
+        try check(model.notice == nil && !model.busy, "Viewing account details does not show a redundant selection banner")
+        let date = Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 16))!
+        model.setManualExpiry(date, for: 2, renewal: true)
+        try check(model.slots[1].subscriptionIsRenewal && model.slots[1].subscriptionExpiresAt.map { Calendar.current.isDate($0, inSameDayAs: date) } == true,
+                  "A manually recorded renewal is visible on the selected account")
+        model.receivedLogin(FixtureAccount(user: "stale").snapshot(at: .distantPast))
+        try check(model.slots.count == 9 && model.currentSlot == 9, "Ignore stale observations")
+
+        try FixtureAccount(user: "user-2").save(to: candidate)
+        model.addAccount(using: .systemDefault)
+        model.addAccount(using: .systemDefault)
+        try await wait { !model.busy }
+        let second = try store.load()
+        guard let secondProfile = second.profileID(for: 2) else { throw CheckFailure("Missing profile for linked account") }
+        try check(browser.opens == 1 && model.slots.count == 9 && model.slots[1].hasAuthorization,
+                  "Authorizing a known account should add a profile without a second row")
+        try check(model.currentSlot == 9 && second.originalSlot == 9, "Independent OAuth must not change the default login")
+        try fm.removeItem(at: consent)
+        model.addAccount(using: .systemDefault)
+        try await wait { !model.busy }
+        try check(accounts.profileIDs() == [secondProfile], "Repeat authorization must reuse a valid saved login")
+
+        try fm.removeItem(at: consent)
+        try FixtureAccount(user: "manual-new").save(to: candidate)
+        model.addAccount(using: .systemDefault)
+        try await wait { !model.busy }
+        let tenth = try store.load()
+        try check(model.slots.count == 10 && tenth.accounts[10]?.userID == "manual-new" && model.currentSlot == 9,
+                  "A new manual login adds exactly one row, keeping the current login")
+        try FixtureAccount(user: "user-2", remaining: 0).save(to: accounts.home(for: secondProfile).appendingPathComponent("auth.json"))
+        model.refresh()
+        try await wait { !model.refreshing }
+        try check(model.slots[1].state == .exhausted && browser.opens == 3, "Refresh updates independent quota without a browser")
+
+        try fm.removeItem(at: consent)
+        browser.grantsConsent = false
+        model.addAccount(using: .systemDefault)
+        try await wait { browser.opens == 4 }
+        model.receivedLogin(FixtureAccount(user: "parallel-observation").snapshot())
+        model.cancelOperation()
+        try await wait { !model.busy }
+        try check(model.slots.count == 11 && accounts.profileIDs().count == 2,
+                  "Cancel adds no placeholder and retains identities discovered during OAuth")
+        let entries = try fm.contentsOfDirectory(atPath: profiles.path)
+        try check(!entries.contains(where: { $0.hasPrefix(".oauth-") }), "Cancelled credentials must leave no staging directory")
+        let reopened = AppModel(store: store, accounts: accounts, originalHome: home)
+        try check(reopened.slots.count == 11 && reopened.currentSlot == nil && reopened.slots[1].hasAuthorization,
+                  "History and authorization survive restart; current login needs a fresh observation")
+        try check(reopened.slots[1].subscriptionExpiresAt.map { Calendar.current.isDate($0, inSameDayAs: date) } == true && reopened.slots[1].subscriptionExpiryIsManual,
+                  "Independent authentication and quota polling preserve the recorded subscription date")
+        reopened.setManualExpiry(nil, for: 2)
+        try check(reopened.slots[1].subscriptionExpiresAt == nil, "The user can clear a manual date")
+        var period = FixtureAccount(user: "user-2").snapshot()
+        period.subscriptionActiveUntil = Date().addingTimeInterval(86_400 * 10)
+        reopened.receivedLogin(period)
+        reopened.setManualExpiry(date, for: 2, renewal: true)
+        try check(reopened.slots[1].subscriptionExpiryIsManual && reopened.slots[1].subscriptionIsRenewal,
+                  "A manual renewal overrides an available provider date")
+        reopened.setManualExpiry(nil, for: 2)
+        let automatic = reopened.slots[1]
+        try check(automatic.subscriptionExpiresAt == period.subscriptionActiveUntil &&
+                  !automatic.subscriptionExpiryIsManual && !automatic.subscriptionIsRenewal,
+                  "Clearing the manual date restores the provider's paid-through date")
+        try check(automatic.subscriptionTitle(on: Date().addingTimeInterval(86_400 * 12)) == "上期有效至",
+                  "Previous periods carry a historical label without implying cancellation")
+        // Exercise the actual opaque file transaction through the normal menu action.
+        // No live desktop object is reachable: only this fixture can be closed or launched.
+        model.refresh()
+        try await wait { !model.refreshing }
+        model.switchAccount(1)
+        try check(!model.busy && model.notice?.contains("授权") == true, "Historical accounts must explain how to enable switching")
+        model.switchAccount(2, waitForTask: true)
+        try await wait { !model.busy }
+        try check(lifecycle.quits == 0, "Unknown task state cannot trigger a scheduled quit")
+        model.switchAccount(2)
+        try await wait { !model.busy }
+        let manualLogin = try await accounts.readOriginal(home: home)
+        try check(lifecycle.quits == 1 && lifecycle.launches == 1 && model.currentSlot == 2 &&
+                  manualLogin.userID == "user-2" && model.slots[1].state == .exhausted,
+                  "A manual switch reopens once with the selected account, even if its quota is exhausted")
+        model.switchAccount(2)
+        try await wait { !model.busy }
+        try check(lifecycle.quits == 1 && model.notice?.contains("当前") == true, "The current account gives feedback without a redundant restart")
+        let formerLogin = FixtureAccount(user: "user-2").snapshot()
+        try activeTask.prepare(source: formerLogin)
+        let ticket = await handoff.capture(login: formerLogin, process: lifecycle.process!)
+        try check(ticket?.threadID == activeTask.thread, "Use the actual desktop route ID, not the rollout suffix")
+        let wrongOwner = await handoff.capture(login: ninth.snapshot(), process: lifecycle.process!)
+        try check(wrongOwner == nil, "Do not choose a different owner's desktop route")
+        guard let ticket, let beforeSwitch = lifecycle.process else { throw CheckFailure("Missing active task") }
+        try await checkQuotaInterruption(handoff, fixture: activeTask, login: formerLogin, process: beforeSwitch)
+        let activity = await handoff.activity(of: ticket, login: formerLogin)
+        let idle = await handoff.canSwitchWhileIdle(login: formerLogin, process: beforeSwitch)
+        try check(activity == .working && !idle, "The selected task is running")
+        func waitForSwitchRequest() async throws {
+            try await wait { model.waitingForTask || !model.busy }
+            try check(model.busy && lifecycle.quits == 1, "Waiting keeps the old desktop alive")
+        }
+        model.switchAccount(10, waitForTask: true)
+        try await waitForSwitchRequest()
+        model.cancelOperation()
+        try await wait { !model.busy }
+        try check(model.currentSlot == 2 && lifecycle.quits == 1, "Cancelling a scheduled switch keeps the current account")
+
+        model.switchAccount(10, waitForTask: true)
+        try await waitForSwitchRequest()
+        try activeTask.selectRoute(UUID().uuidString.lowercased())
+        try await wait { !model.busy }
+        try check(model.currentSlot == 2 && lifecycle.quits == 1, "Selecting another thread cancels the pending switch")
+        try activeTask.selectRoute(activeTask.thread)
+        model.switchAccount(10, waitForTask: true)
+        try await waitForSwitchRequest()
+        try activeTask.event("task_started", id: UUID().uuidString.lowercased())
+        try await wait { !model.busy }
+        try check(model.currentSlot == 2 && lifecycle.quits == 1, "A new turn cancels the pending switch")
+
+        try activeTask.event("task_started", id: ticket.turnID)
+        let target = FixtureAccount(user: "manual-new").snapshot()
+        lifecycle.onLaunch = { try activeTask.changeOwner(target) }
+        model.switchAccount(10, waitForTask: true)
+        try await waitForSwitchRequest()
+        try activeTask.event("task_complete", id: ticket.turnID)
+        let finished = await handoff.activity(of: ticket, login: formerLogin)
+        let nowIdle = await handoff.canSwitchWhileIdle(login: formerLogin, process: beforeSwitch)
+        try check(finished == .finished && nowIdle, "Only a completed or stopped task is eligible for a deferred switch")
+        try await wait { !model.busy }
+        lifecycle.onLaunch = nil
+        let location = "codex://threads/" + ticket.threadID
+        try check(activeTask.links.map(\.absoluteString) == [location], "Finishing the original task only opens its conversation")
+
+        guard let live = lifecycle.process else { throw CheckFailure("Missing reopened desktop") }
+        let result = DesktopSwitchResult(wasRunning: true, bundle: lifecycle.bundle, process: live)
+        try activeTask.event("turn_aborted", id: ticket.turnID)
+        let aborted = await handoff.resume(ticket, login: target, desktop: result)
+        try check(aborted == .interrupted && activeTask.links.map(\.absoluteString) == [location, location],
+                  "Opening a stopped task must report its actual state")
+        let withoutDesktop = DesktopTaskContinuation(home: home) { _, _ in false }
+        let failed = await withoutDesktop.resume(ticket, login: target, desktop: result)
+        try check(failed == .unavailable, "Failed navigation does not announce execution")
+        let recoveredByDesktop = DesktopTaskContinuation(home: home) { _, _ in
+            try? activeTask.event("task_started", id: ticket.turnID)
+            return true
+        }
+        let natural = await recoveredByDesktop.resume(ticket, login: target, desktop: result)
+        try check(natural == .running, "A new lifecycle event for the same turn confirms native recovery")
+        try activeTask.event("task_started", id: UUID().uuidString.lowercased())
+        let different = await handoff.resume(ticket, login: target, desktop: result)
+        try check(different == .noAction && activeTask.links.count == 2, "Leave a newer turn alone")
+        try check(!fm.fileExists(atPath: home.appendingPathComponent("unexpected-submission").path),
+                  "No confirmation or recovery step may enqueue or start a message")
+        try check(model.currentSlot == 10 && lifecycle.quits == 2 && lifecycle.launches == 2,
+                  "Switch through the view model, verify the captured target, and reopen exactly once")
+        let savedCurrent = try store.load()
+        try check(savedCurrent.profileID(for: 9) != nil, "Switching away must preserve the original login for return")
+        model.switchAccount(9)
+        try await wait { !model.busy }
+        try check(model.currentSlot == 9 && lifecycle.launches == 3 && browser.opens == 4, "Switch back without another browser flow")
+        lifecycle.failNextLaunch = true
+        model.switchAccount(10)
+        try await wait { !model.busy }
+        let restored = try await accounts.readOriginal(home: home)
+        try check(restored.userID == "user-9" && model.currentSlot == 9 && lifecycle.process != nil,
+                  "After a failed relaunch, restore the former login and desktop")
+        try check(!fm.fileExists(atPath: store.directory.appendingPathComponent("SwitchRecovery").path),
+                  "Completed and rolled back operations clean their recovery folder")
+        lifecycle.process = nil
+        let quitsBeforeLaunch = lifecycle.quits
+        let launchesBeforeLaunch = lifecycle.launches
+        model.switchAccount(10)
+        try await wait { !model.busy }
+        let launchedLogin = try await accounts.readOriginal(home: home)
+        try check(model.currentSlot == 10 && launchedLogin.userID == target.userID &&
+                  lifecycle.quits == quitsBeforeLaunch && lifecycle.launches == launchesBeforeLaunch + 1,
+                  "An already-closed desktop launches exactly once with the selected login")
+        browser.grantsConsent = true
+        let beforeMismatch = accounts.profileIDs()
+        model.authorizeAccount(2, using: .systemDefault)
+        try await wait { !model.busy }
+        try check(browser.opens == 5 && accounts.profileIDs() == beforeMismatch && model.notice?.contains("另一个账号") == true,
+                  "Targeted reauthorization cannot replace a different account")
+        let observed = FixtureAccount(user: "observed-live")
+        try observed.save(to: home.appendingPathComponent("auth.json"))
+        reopened.startMonitoring()
+        try await wait { reopened.slots.contains { $0.email == observed.snapshot().email && $0.hasAuthorization } }
+        reopened.stopMonitoring()
+        try check(browser.opens == 5 && reopened.slots.count == 12, "An ordinary live login is remembered without opening a browser")
+        let verifiedID = reopened.currentSlot
+        try Data().write(to: home.appendingPathComponent("internal-error-once"))
+        let retried = try await accounts.readOriginal(home: home)
+        try check(retried.signedIn && retried.email == observed.snapshot().email, "Transient internal errors retry the read")
+        try check(!CodexAccountError.rpc(-32603).localizedDescription.contains("-32603"), "Present an actionable service error")
+        let offline = home.appendingPathComponent("offline")
+        try Data().write(to: offline)
+        reopened.refresh()
+        try await wait { !reopened.refreshing }
+        try check(verifiedID != nil && reopened.currentSlot == verifiedID && reopened.notice == CodexAccountError.network.localizedDescription,
+                  "A failed manual identity request keeps the verified account and displays one connection error")
+        try fm.removeItem(at: offline)
+        reopened.refresh()
+        try await wait { !reopened.refreshing }
+        try check(reopened.currentSlot == verifiedID && reopened.notice == nil, "Recovery clears the transient connection error")
+        try fm.removeItem(at: home.appendingPathComponent("auth.json"))
+        reopened.refresh()
+        try await wait { !reopened.refreshing }
+        try check(reopened.currentSlot == nil, "A verified sign-out still clears the current account")
+        try await automaticQuotaSwitch(in: temp.appendingPathComponent("AutoSwitch"), executable: URL(fileURLWithPath: CommandLine.arguments[0]))
+        try quotaSchedule()
+        try displayPeriods()
+        try expiryAlerts()
+        try sharedSettings()
+        try await accountAuthenticator(in: temp.appendingPathComponent("Authenticator"), accounts: accounts, home: home)
+        try await LoginLinkChecks.run(in: temp.appendingPathComponent("LoginLinks"),
+                                      executable: URL(fileURLWithPath: CommandLine.arguments[0]), candidate: candidate)
+        print("Workflow checks passed: enrollment, dates, reset scheduling, A → B → A, deferred and quota-triggered switching, original conversation recovery, zero queue submissions, rollback and automatic capture.")
+    }
+
+    private static func expiryAlerts() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let start = cal.date(from: DateComponents(year: 2026, month: 3, day: 7, hour: 23))!
+        var slot = PanelSlot(id: 1)
+        try check(slot.subscriptionReminder(on: start, calendar: cal) == nil, "Unknown date has no reminder")
+        for (offset, label) in [(0, "今天到期"), (1, "明天到期"), (3, "3 天后到期")] {
+            slot.subscriptionExpiresAt = cal.date(byAdding: .day, value: offset, to: cal.startOfDay(for: start))
+            try check(slot.subscriptionReminder(on: start, calendar: cal) == label, "Calendar-day expiry reminder")
+        }
+        slot.subscriptionIsRenewal = true
+        try check(slot.subscriptionReminder(on: start, calendar: cal) == "3 天后续费", "Keep renewals distinct")
+        for outside in [-1, 4] {
+            slot.subscriptionExpiresAt = cal.date(byAdding: .day, value: outside, to: start)
+            try check(slot.subscriptionReminder(on: start, calendar: cal) == nil, "Skip historical and later dates")
+        }
+    }
+
+    @MainActor
+    private static func automaticQuotaSwitch(in root: URL, executable: URL) async throws {
+        let fm = FileManager.default
+        let home = root.appendingPathComponent("source")
+        let profiles = root.appendingPathComponent("Profiles")
+        let source = FixtureAccount(user: "auto-source", remaining: 0)
+        let target = FixtureAccount(user: "auto-target", remaining: 75)
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        try source.save(to: home.appendingPathComponent("auth.json"))
+        let accounts = CodexAccounts(baseDirectory: profiles, executable: executable)
+        let targetHome = try accounts.home(for: 2)
+        try target.save(to: targetHome.appendingPathComponent("auth.json"))
+        let store = WorkspaceStore(directory: root.appendingPathComponent("State"))
+        var state = WorkspaceState()
+        _ = state.recordOriginal(source.snapshot())
+        _ = state.registerProfile(target.snapshot(), profileID: 2)
+        try store.save(state)
+        let suite = "local.gpt20x.auto-switch-test." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let lifecycle = FixtureDesktop(bundle: root.appendingPathComponent("Dummy.app"))
+        let task = FixtureTask(home: home)
+        try task.prepare(source: source.snapshot())
+        let continuation = DesktopTaskContinuation(home: home) { url, desktop in
+            guard desktop.process == lifecycle.process, url.absoluteString == "codex://threads/" + task.thread else { return false }
+            task.links.append(url)
+            try? task.openRoute(for: target.snapshot())
+            return true
+        }
+        lifecycle.onLaunch = { try task.changeOwner(target.snapshot()) }
+        let model = AppModel(store: store, accounts: accounts, originalHome: home,
+                             desktopSwitch: DesktopAccountSwitch(lifecycle: lifecycle), taskContinuation: continuation,
+                             preferences: prefs)
+        model.receivedLogin(source.snapshot())
+        let armed = Date().addingTimeInterval(-2)
+        func stoppedTurn() throws {
+            let id = UUID().uuidString.lowercased()
+            try task.event("task_started", id: id)
+            try task.event("task_complete", id: id, fields: [
+                "completed_at": Int(Date().timeIntervalSince1970),
+                "error": ["codex_error_info": "usage_limit_exceeded"]
+            ])
+        }
+        func expectNoSwitch(_ reason: String) async throws {
+            await model.checkAutomaticSwitch(armedAt: armed)
+            try await wait { !model.busy }
+            try check(lifecycle.quits == 0 && model.currentSlot == 1 && task.links.isEmpty, reason)
+        }
+        prefs.set(true, forKey: "switchOnQuotaStop")
+        try await expectNoSwitch("Zero usage during active work does not close the desktop")
+        try task.event("task_complete", id: task.turn, fields: ["completed_at": Int(Date().timeIntervalSince1970)])
+        try await expectNoSwitch("Normal completion must not switch accounts")
+        let canceled = UUID().uuidString.lowercased()
+        try task.event("task_started", id: canceled)
+        try task.event("turn_aborted", id: canceled)
+        try await expectNoSwitch("User interruption must not switch accounts")
+        try stoppedTurn()
+        prefs.set(false, forKey: "switchOnQuotaStop")
+        try await expectNoSwitch("Automatic switching requires the preference")
+        prefs.set(true, forKey: "switchOnQuotaStop")
+        try task.selectRoute(UUID().uuidString.lowercased())
+        try await expectNoSwitch("A failure outside the selected conversation must not switch")
+        try task.selectRoute(task.thread)
+        try task.event("task_started", id: UUID().uuidString.lowercased())
+        try await expectNoSwitch("New work supersedes an earlier limit failure")
+        try stoppedTurn()
+        try FixtureAccount(user: target.user, remaining: 0).save(to: targetHome.appendingPathComponent("auth.json"))
+        try await expectNoSwitch("A stale positive target quota cannot trigger a switch")
+        try stoppedTurn()
+        try target.save(to: targetHome.appendingPathComponent("auth.json"))
+        try FixtureAccount(user: source.user, remaining: 75).save(to: home.appendingPathComponent("auth.json"))
+        try await expectNoSwitch("A current login with refreshed allowance stays active")
+        try stoppedTurn()
+        try source.save(to: home.appendingPathComponent("auth.json"))
+        await model.checkAutomaticSwitch(armedAt: armed)
+        try await wait { !model.busy }
+        let switchedLogin = try await accounts.readOriginal(home: home)
+        try check(lifecycle.quits == 1 && lifecycle.launches == 1 && model.currentSlot == 2 &&
+                  switchedLogin.userID == target.user && task.links.map(\.absoluteString) == ["codex://threads/" + task.thread],
+                  "An enabled, confirmed quota stop switches once and opens its original conversation")
+        await model.checkAutomaticSwitch(armedAt: armed)
+        try check(lifecycle.quits == 1 && !model.busy, "The same interruption never schedules a second switch")
+        let files = fm.enumerator(at: root, includingPropertiesForKeys: nil)
+        try check(!(files?.allObjects as? [URL] ?? []).contains { $0.lastPathComponent == "unexpected-submission" },
+                  "Automatic switching does not submit a turn or queue message")
+    }
+
+    private static func sharedSettings() throws {
+        let suite = "local.gpt20x.settings-test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("week", forKey: "quotaPeriod")
+        defaults.set(false, forKey: "showResetTime")
+        var settings = WorkspaceSettingsPreferences(defaults: defaults)
+        try check(settings.quotaPeriod == "week" && !settings.showResetTime && settings.showExpiryDate,
+                  "Settings reuse the existing menu app preferences")
+        let outgoing = WorkspaceReply(kind: "setPreference", setting: .hideAccountAddresses(true))
+        let reply = try JSONDecoder().decode(WorkspaceReply.self, from: JSONEncoder().encode(outgoing))
+        guard let change = reply.setting else { throw CheckFailure("Missing preference edit") }
+        defaults.set(true, forKey: "currentAccountFirst")
+        try check(settings.apply(change, savingTo: defaults), "The workspace edit reaches the original defaults")
+        let refreshed = WorkspaceSettingsPreferences(defaults: defaults)
+        try check(refreshed.hideAccountAddresses && refreshed.currentAccountFirst && refreshed.quotaPeriod == "week",
+                  "A single-field edit preserves updates made by the menu")
+        try check(!settings.apply(.quotaPeriod("unrecognized"), savingTo: defaults), "Unknown quota windows are ignored")
+    }
+
+    @MainActor
+    private static func accountAuthenticator(in directory: URL, accounts: CodexAccounts, home: URL) async throws {
+        let store = WorkspaceStore(directory: directory)
+        let sourceKeychain = AuthenticatorKeychainFixture()
+        let vault = sourceKeychain.vault(service: "local.gpt20x.tests.source-mac")
+        let destinationVault = AuthenticatorKeychainFixture().vault(service: "local.gpt20x.tests.destination-mac")
+        let owner = ExportOwnerFixture()
+        let destinationOwner = ExportOwnerFixture()
+        destinationOwner.approve = false
+        let model = AppModel(store: store, accounts: accounts, originalHome: home, authenticator: vault,
+                             exportOwner: .init { try await owner.verify() })
+        let first = FixtureAccount(user: "mfa-first").snapshot()
+        let second = FixtureAccount(user: "mfa-second").snapshot()
+        model.receivedLogin(first)
+        model.receivedLogin(second)
+        let initial = try store.load()
+        guard let firstID = initial.matchingAccount(for: first), let secondID = initial.matchingAccount(for: second),
+              firstID != secondID else { throw CheckFailure("The verification fixtures must be separate registered accounts") }
+        func request(_ action: AuthenticatorAction, account: Int, input: String? = nil) async -> WorkspaceAuthenticatorResult {
+            await withCheckedContinuation { completion in
+                model.handleAuthenticator(.init(id: UUID(), account: account, action: action, input: input)) {
+                    completion.resume(returning: $0)
+                }
+            }
+        }
+        let seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        let binding = await request(.bind, account: firstID, input: seed)
+        guard let key = try store.load().accounts[firstID]?.authenticatorID else {
+            throw CheckFailure("The bound account must retain its Keychain reference")
+        }
+        defer { try? vault.remove(key.uuidString) }
+        let other = await request(.read, account: secondID)
+        try check(binding.isBound == true && binding.code?.count == 6 && other.isBound == false && other.code == nil,
+                  "Verification codes are scoped to the chosen account")
+        model.receivedLogin(FixtureAccount(user: "mfa-first").snapshot())
+        try check(try store.load().accounts[firstID]?.authenticatorID == key, "Account refresh preserves the Keychain reference")
+        let reopened = AppModel(store: store, accounts: accounts, originalHome: home, authenticator: vault,
+                                exportOwner: .init { try await owner.verify() })
+        let restored = await withCheckedContinuation { completion in
+            reopened.handleAuthenticator(.init(id: UUID(), account: firstID, action: .read)) { completion.resume(returning: $0) }
+        }
+        try check(restored.isBound == true && restored.code?.count == 6, "A reopened workspace can read the bound code")
+        let file = try String(contentsOf: directory.appendingPathComponent("accounts-v2.json"), encoding: .utf8)
+        try check(!file.contains(seed), "The setup key is absent from account metadata")
+        let password = "workflow encrypted backup"
+        func transfer(_ app: AppModel, _ action: VerificationBackupAction, file: Data? = nil,
+                      password: String, id: UUID = UUID()) async -> WorkspaceBackupResult {
+            await withCheckedContinuation { done in
+                app.handleVerificationBackup(.init(id: id, action: action, password: password, file: file)) {
+                    done.resume(returning: $0)
+                }
+            }
+        }
+        let readsBeforeExport = sourceKeychain.secretReads
+        owner.approve = false
+        let denial = await transfer(model, .backup, password: password)
+        try check(denial.file == nil && denial.error != nil && owner.count == 1 && sourceKeychain.secretReads == readsBeforeExport,
+                  "System denial cannot read any authenticator secret or export a file")
+        owner.waits = true
+        let waiting = Task { await transfer(model, .backup, password: password) }
+        try await wait { owner.pending != nil }
+        let competing = await transfer(model, .backup, password: password)
+        try check(competing.file == nil && competing.error != nil && owner.count == 2 && sourceKeychain.secretReads == readsBeforeExport,
+                  "Overlapping exports cannot share a user-presence check")
+        model.cancelVerificationExport()
+        owner.pending?.resume(returning: true)
+        owner.pending = nil
+        let stale = await waiting.value
+        try check(stale.file == nil && stale.error != nil && sourceKeychain.secretReads == readsBeforeExport,
+                  "Closing the workspace invalidates a late approval before secret access")
+        owner.waits = false
+        owner.approve = true
+        let exportedID = UUID()
+        let exported = await transfer(model, .backup, password: password, id: exportedID)
+        guard let archive = exported.file, exported.error == nil else { throw CheckFailure("Export through the workspace failed") }
+        let readsAfterExport = sourceKeychain.secretReads
+        let replay = await transfer(model, .backup, password: password, id: exportedID)
+        try check(replay.file == nil && replay.error != nil && owner.count == 3 && sourceKeychain.secretReads == readsAfterExport,
+                  "A consumed request ID cannot produce a second backup")
+        let repeated = await transfer(model, .backup, password: password)
+        try check(repeated.file != nil && owner.count == 4 && sourceKeychain.secretReads > readsAfterExport,
+                  "Every new export requires a new owner check")
+        try check(!destinationVault.has(key.uuidString), "The destination Mac has no access to the source Keychain")
+        model.removeAccount(firstID)
+        try await wait { (try? store.load())?.pendingAuthenticatorRemovals.isEmpty == true }
+        try check(!vault.has(key.uuidString), "Removing the account removes its verifier from the Keychain")
+        let removed = await request(.read, account: firstID)
+        try check(removed.code == nil && removed.error != nil, "A closed account can no longer request a code")
+
+        let newStore = WorkspaceStore(directory: directory.appendingPathComponent("Reinstall"))
+        let clean = AppModel(store: newStore, accounts: accounts, originalHome: home, authenticator: destinationVault,
+                             exportOwner: .init { try await destinationOwner.verify() })
+        clean.receivedLogin(FixtureAccount(user: "mfa-second").snapshot())
+        clean.receivedLogin(FixtureAccount(user: "mfa-first").snapshot())
+        let wrong = await transfer(clean, .restore, file: archive, password: "different test password")
+        try check(wrong.error != nil && (try newStore.load().accounts.values.allSatisfy { $0.authenticatorID == nil }),
+                  "An invalid backup cannot change any account bindings")
+        let imported = await transfer(clean, .restore, file: archive, password: password)
+        let saved = try newStore.load()
+        guard let restoredID = saved.matchingAccount(for: first), let restoredKey = saved.accounts[restoredID]?.authenticatorID else {
+            throw CheckFailure("No verification binding after reinstall")
+        }
+        defer { try? destinationVault.remove(restoredKey.uuidString) }
+        try check(restoredID != firstID && restoredKey != key && imported.error == nil && (try destinationVault.has(restoredKey.uuidString)),
+                  "Encrypted import restores the original identity under its new account number")
+        try check(saved.accounts.values.compactMap(\.authenticatorID).count == 1, "Unmatched accounts receive no Keychain references")
+
+        let freshRoot = directory.appendingPathComponent("BeforeFirstLogin")
+        let freshStore = WorkspaceStore(directory: freshRoot)
+        let freshProfiles = freshRoot.appendingPathComponent("Profiles")
+        try FileManager.default.createDirectory(at: freshProfiles, withIntermediateDirectories: true)
+        let freshAccounts = CodexAccounts(baseDirectory: freshProfiles, executable: URL(fileURLWithPath: CommandLine.arguments[0]))
+        let fresh = AppModel(store: freshStore, accounts: freshAccounts, originalHome: freshRoot.appendingPathComponent("Home"),
+                             authenticator: destinationVault, exportOwner: .init { try await destinationOwner.verify() }) { url in
+            guard url.host == "auth.openai.com" else { return false }
+            return FileManager.default.createFile(atPath: freshProfiles.appendingPathComponent("accept").path, contents: Data())
+        }
+        let rejected = await transfer(fresh, .restore, file: archive, password: "different test password")
+        try check(rejected.error != nil && (try freshStore.load().accounts.isEmpty), "Wrong password created a local account")
+        let fromEmpty = await transfer(fresh, .restore, file: archive, password: password)
+        let localOnly = try freshStore.load()
+        guard fromEmpty.error == nil, let localID = localOnly.matchingAccount(for: first),
+              let local = localOnly.accounts[localID], let localKey = local.authenticatorID else {
+            throw CheckFailure("A freshly installed workspace must restore before login")
+        }
+        defer { try? destinationVault.remove(localKey.uuidString) }
+        try check(!local.signedIn && local.browserProfileID == nil && localOnly.profileID(for: localID) == nil &&
+                  localOnly.originalSlot == nil && fresh.currentSlot == nil && fresh.selectedSlot == nil &&
+                  fresh.workspaceAccounts.map(\.id) == [localID] && fresh.slots.first?.hasAuthorization == false,
+                  "New verifier appears in the workspace without inventing a website or desktop session")
+        let firstCode = await withCheckedContinuation { completion in
+            fresh.handleAuthenticator(.init(id: UUID(), account: localID, action: .read)) { completion.resume(returning: $0) }
+        }
+        guard let expiry = firstCode.expiresAt else { throw CheckFailure("Restored verifier has no code") }
+        try check(firstCode.isBound == true && firstCode.code == (try TOTPConfiguration(input: seed).code(at: expiry.addingTimeInterval(-1)).value),
+                  "The restored code is available before signing in")
+        try check(!vault.has(localKey.uuidString) && destinationOwner.count == 0,
+                  "Cross-Mac import uses only the encrypted file and password in a separate destination Keychain")
+        _ = await transfer(fresh, .restore, file: archive, password: password)
+        try check(try freshStore.load().accounts.count == 1 && freshStore.load().accounts[localID]?.authenticatorID == localKey,
+                  "A second restore preserves the local account and its Keychain reference")
+        try FixtureAccount(user: "mfa-first").save(to: freshProfiles.appendingPathComponent("candidate.json"))
+        fresh.authorizeAccount(localID, using: .systemDefault)
+        try await wait { !fresh.busy }
+        let authorized = try freshStore.load()
+        try check(authorized.accounts.count == 1 && authorized.accounts[localID]?.signedIn == true &&
+                  authorized.profileID(for: localID) != nil && authorized.accounts[localID]?.authenticatorID == localKey,
+                  "Official authorization attaches a profile to the same restored account")
+
+        let conflictStore = WorkspaceStore(directory: directory.appendingPathComponent("ConflictingIdentity"))
+        let conflict = AppModel(store: conflictStore, accounts: freshAccounts, originalHome: home, authenticator: destinationVault,
+                                exportOwner: .init { try await destinationOwner.verify() })
+        var differentPerson = first
+        differentPerson.userID = "different-user-with-same-email"
+        conflict.receivedLogin(differentPerson)
+        let currentID = conflict.currentSlot
+        let skipped = await transfer(conflict, .restore, file: archive, password: password)
+        let afterConflict = try conflictStore.load()
+        try check(skipped.error == nil && skipped.message?.contains("1 个账号身份无法唯一匹配") == true &&
+                  afterConflict.accounts.count == 1 && afterConflict.accounts.values.first?.authenticatorID == nil &&
+                  currentID != nil && conflict.currentSlot == currentID,
+                  "A conflicting account never gains another user's verifier or creates a duplicate")
+    }
+
+    @MainActor
+    private static func checkQuotaInterruption(_ monitor: DesktopTaskContinuation, fixture: FixtureTask,
+                                              login: CodexAccountSnapshot, process: DesktopProcess) async throws {
+        let now = Date()
+        let end = Int(now.timeIntervalSince1970)
+        let wrongLogin = FixtureAccount(user: "independent").snapshot()
+        func failed(_ code: Any, id: String? = nil) throws {
+            try fixture.event("task_complete", id: id ?? fixture.turn, fields: [
+                "completed_at": end, "error": ["codex_error_info": code, "message": "usage limit exceeded"]
+            ])
+        }
+        func candidate(_ login: CodexAccountSnapshot, at time: Date = Date()) async -> String? {
+            await monitor.quotaInterruptedTask(login: login, process: process, now: time)?.turnID
+        }
+        let running = await candidate(login)
+        try check(running == nil, "A running task cannot trigger a quota interruption")
+        try failed("usage_limit_exceeded")
+        let exact = await candidate(login)
+        let stale = await candidate(login, at: now.addingTimeInterval(301))
+        let wrong = await candidate(wrongLogin)
+        try check(exact == fixture.turn && stale == nil && wrong == nil, "Require a fresh terminal usage error for the current owner")
+        let enabledLater = await monitor.quotaInterruptedTask(login: login, process: process, now: now,
+                                                              since: Date(timeIntervalSince1970: Double(end) + 0.1))
+        try check(enabledLater == nil, "Enabling recovery after a failure cannot initiate a past switch")
+        try check(monitor.selectedLocalThreadID(login: login) == fixture.thread && monitor.selectedLocalThreadID(login: wrongLogin) == nil,
+                  "Only return the selected real local conversation for this account")
+        let revision = monitor.quotaEventRevision(login: login)
+        try check(revision?.threadID == fixture.thread && monitor.quotaEventRevision(login: login) == revision,
+                  "An unchanged conversation has a stable quota-check revision")
+        let desktop = DesktopSwitchResult(wasRunning: true, bundle: fixture.home.appendingPathComponent("test.app"), process: process)
+        let navigation = DesktopTaskContinuation(home: fixture.home) { url, _ in
+            let success: Void? = try? fixture.selectRoute(url.lastPathComponent)
+            return success != nil
+        }
+        let unknown = UUID().uuidString.lowercased()
+        try fixture.selectRoute(unknown)
+        let rejected = await navigation.returnToLocalThread(unknown, login: login, desktop: desktop)
+        let returned = await navigation.returnToLocalThread(fixture.thread, login: login, desktop: desktop)
+        try check(!rejected && returned && monitor.selectedLocalThreadID(login: login) == fixture.thread,
+                  "Only return to known desktop threads and verify the selected route after opening")
+        for code: Any in ["rate_limit_exceeded", "other", "internal_server_error", ["http_connection_failed": ["http_status_code": 429]], -32603] {
+            try fixture.event("task_started", id: fixture.turn)
+            try failed(code)
+            let unrelated = await candidate(login)
+            try check(unrelated == nil, "RPC, transient rate and unrelated service errors do not qualify")
+        }
+        try fixture.event("task_started", id: fixture.turn)
+        try check(revision != monitor.quotaEventRevision(login: login), "Writing a new turn changes its quota-check revision")
+        try fixture.event("turn_aborted", id: fixture.turn, fields: ["reason": "interrupted"])
+        try failed("usage_limit_exceeded")
+        let cancelled = await candidate(login)
+        try check(cancelled == nil, "A late error following manual cancellation is ignored")
+        try fixture.event("task_started", id: fixture.turn)
+        try fixture.event("turn_aborted", id: fixture.turn, fields: ["turn_id": NSNull(), "reason": "interrupted"])
+        try failed("usage_limit_exceeded")
+        let anonymousCancel = await candidate(login)
+        try check(anonymousCancel == nil, "An older interruption with no turn ID still ends the running turn")
+        try fixture.event("task_started", id: fixture.turn)
+        try failed("usage_limit_exceeded", id: UUID().uuidString.lowercased())
+        let different = await candidate(login)
+        try check(different == nil, "An error from another turn cannot qualify")
+        try fixture.event("task_started", id: fixture.turn)
+    }
+
+    @MainActor
+    private static func displayPeriods() throws {
+        let now = Date()
+        let reset = now.addingTimeInterval(7200)
+        var record = AccountRecord(snapshot: FixtureAccount(user: "period").snapshot(at: now))
+        record.first = QuotaRecord(remaining: 0, minutes: 10080, resetsAt: reset)
+        record.second = QuotaRecord(remaining: 76, minutes: 300, resetsAt: nil)
+        let row = AppModel.present(id: 1, record: record, now: now)
+        try check(row.quota(for: .automatic) == row.primary, "Automatic keeps the original overview")
+        try check(row.quota(for: .week)?.reset == reset && row.quota(for: .week)?.remaining == 0, "Depleted quotas retain their reset time")
+        try check(row.quota(for: .fiveHours)?.remaining == 76 && row.quota(for: .month) == nil, "Only show matching windows")
+        for days in 28...31 {
+            record.second = QuotaRecord(remaining: days, minutes: days * 1440, resetsAt: reset)
+            let monthly = AppModel.present(id: 1, record: record, now: now)
+            try check(monthly.quota(for: .month)?.remaining == days && monthly.quota(for: .fiveHours) == nil,
+                      "Month length does not change the source window")
+        }
+        record.first?.minutes = nil
+        record.second = nil
+        let unknown = AppModel.present(id: 1, record: record, now: now)
+        try check(unknown.quota(for: .automatic) != nil && unknown.quota(for: .week) == nil, "Unknown duration stays unlabeled")
+    }
+
+    private static func quotaSchedule() throws {
+        let start = Date(timeIntervalSince1970: 1800000000)
+        var record = AccountRecord(snapshot: FixtureAccount(user: "scheduler").snapshot(at: start))
+        func interval(open: Bool = true, focused: Bool = true, failure: QuotaRefresh.Failure? = nil) -> TimeInterval {
+            QuotaRefresh.nextRead(for: record, panelVisible: open, focused: focused,
+                                  failure: failure, lastAttempt: nil).timeIntervalSince(start)
+        }
+        try check(interval() == 60 && interval(open: false, focused: false) == 900, "Focus speeds up quota checks")
+        record.first?.remaining = 3
+        try check(interval() == 30, "Low quota gets checked sooner")
+        record.first?.resetsAt = start.addingTimeInterval(11)
+        try check(interval(open: false) == 13, "A reset wakes the refresh before its background interval")
+        record.first?.resetsAt = start
+        try check(interval() == 30, "A stale reset timestamp must not cause a polling loop")
+        let failure = QuotaRefresh.Failure(after: QuotaRefresh.Failure(after: nil, now: start), now: start)
+        try check(interval(failure: failure) == 60, "Transient errors back off independently per account")
+    }
+
+    @MainActor
+    private static func wait(_ done: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !done() {
+            guard ContinuousClock.now < deadline else { throw CheckFailure("Timed out waiting for an account operation") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+}
