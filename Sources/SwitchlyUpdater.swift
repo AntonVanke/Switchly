@@ -19,6 +19,41 @@ enum UpdateFailure: LocalizedError {
     }
 }
 
+@MainActor
+final class UpdateDownload: NSObject, URLSessionTaskDelegate {
+    private weak var active: URLSessionTask?
+
+    nonisolated func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        Task { @MainActor in self.active = task }
+    }
+
+    func start(session: URLSession, url: URL, expectedSize: Int?,
+               onProgress: @escaping @MainActor (UpdateDownloadProgress) -> Void) async throws -> (URL, URLResponse) {
+        var last = UpdateDownloadProgress(received: 0, total: expectedSize.map(Int64.init))
+        onProgress(last)
+        let monitor = Task {
+            while !Task.isCancelled {
+                try await Task.sleep(for: .milliseconds(125))
+                try Task.checkCancellation()
+                guard let active else { continue }
+                let expected = active.countOfBytesExpectedToReceive
+                let total = last.total ?? (expected > 0 ? expected : nil)
+                let current = UpdateDownloadProgress(received: active.countOfBytesReceived, total: total)
+                if current != last {
+                    last = current
+                    onProgress(current)
+                }
+            }
+        }
+        defer { monitor.cancel() }
+        let result = try await session.download(from: url, delegate: self)
+        if let size = try? result.0.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+            onProgress(UpdateDownloadProgress(received: Int64(size), total: last.total ?? Int64(size)))
+        }
+        return result
+    }
+}
+
 struct GitHubUpdate: Sendable {
     private struct Release: Decodable {
         struct Asset: Decodable {
@@ -137,20 +172,24 @@ struct GitHubUpdate: Sendable {
         }
     }
 
-    func downloadAndStage(installer: URL, onStatus: @MainActor @Sendable (String) -> Void) async throws {
+    func downloadAndStage(installer: URL,
+                          onStatus: @escaping @MainActor @Sendable (String, UpdateDownloadProgress?) -> Void) async throws {
         let (file, response) = try await Self.downloadWithRetry {
-            try await Self.session.download(from: url)
+            try await UpdateDownload().start(session: Self.session, url: url, expectedSize: byteCount) { progress in
+                onStatus("正在下载 Switchly \(version)", progress)
+            }
         } onRetry: { retry, total in
-            await onStatus("下载超时，正在重试（\(retry)/\(total)）…")
+            await onStatus("下载超时，正在重试（\(retry)/\(total)）…", nil)
         }
         let fm = FileManager.default
         defer { try? fm.removeItem(at: file) }
         guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.scheme == "https" else {
             throw UpdateFailure.download
         }
-        await onStatus("正在校验并安装…")
+        await onStatus("正在校验安装包…", nil)
         try verify(file)
         try Task.checkCancellation()
+        await onStatus("正在安装 Switchly \(version)…", nil)
         let work = fm.temporaryDirectory.appendingPathComponent("Switchly-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let image = work.appendingPathComponent("Switchly.dmg")
@@ -276,14 +315,15 @@ final class SwitchlyUpdater: ObservableObject {
                     finishFeedback()
                     return
                 }
-                state.message = "正在下载 \(selected.version)…"
-                try await selected.downloadAndStage(installer: installer) { [weak self] message in
-                    self?.state.message = message
+                try await selected.downloadAndStage(installer: installer) { message, progress in
+                    if self.state.message != message { self.state.message = message }
+                    self.state.download = progress
                 }
                 state.message = "正在重启…"
                 state.installing = false
                 NSApp.terminate(nil)
             } catch {
+                state.download = nil
                 state.installing = false
                 let failure = error as? UpdateFailure ?? (error is URLError ? .download : .installation)
                 state.message = failure.localizedDescription

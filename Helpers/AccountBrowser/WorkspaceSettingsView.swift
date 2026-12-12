@@ -89,24 +89,28 @@ struct WorkspaceSettingsView: View {
             HStack(spacing: 12) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable().frame(width: 48, height: 48).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Switchly \(update.currentVersion)").font(.headline)
-                    if let version = update.availableVersion {
-                        Text("新版本 \(version)").foregroundStyle(.secondary)
-                    }
-                    if let message = update.message {
-                        Text(message).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                if update.checking || update.installing {
-                    ProgressView().controlSize(.small)
+                if update.installing {
+                    UpdateProgressView(update: update)
                 } else {
-                    Button("检查更新", action: model.checkForUpdates)
-                    if update.availableVersion != nil {
-                        Button("更新并重启", action: model.installUpdate)
-                            .buttonStyle(.borderedProminent)
-                            .disabled(model.busy)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Switchly \(update.currentVersion)").font(.headline)
+                        if let version = update.availableVersion {
+                            Text("新版本 \(version)").foregroundStyle(.secondary)
+                        }
+                        if let message = update.message {
+                            Text(message).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if update.checking {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("检查更新", action: model.checkForUpdates)
+                        if update.availableVersion != nil {
+                            Button("更新并重启", action: model.installUpdate)
+                                .buttonStyle(.borderedProminent)
+                                .disabled(model.busy)
+                        }
                     }
                 }
             }

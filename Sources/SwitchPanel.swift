@@ -388,24 +388,26 @@ struct SwitchPanel: View {
                     }
                     Button("取消", action: model.cancelOperation).keyboardShortcut(.cancelAction)
                 }
+            } else if updater.state.installing {
+                symbolButton("gearshape", label: "设置…", action: showSettings)
+                UpdateProgressView(update: updater.state)
             } else {
                 symbolButton("gearshape", label: "设置…", action: showSettings)
                 if updater.showFeedback, let message = updater.state.message {
-                    if updater.state.checking || updater.state.installing {
+                    if updater.state.checking {
                         ProgressView().controlSize(.small)
                     }
                     Text(message).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                 } else if let version = updater.state.availableVersion {
                     Button("更新至 \(version) 并重启", action: updater.install)
                         .buttonStyle(.borderedProminent)
-                        .disabled(updater.state.checking || updater.state.installing)
+                        .disabled(updater.state.checking)
                 }
                 Spacer()
                 LoginMenu(title: "添加账号…", symbol: "plus", browsers: model.loginBrowsers,
                           defaultShortcut: KeyboardShortcut("n", modifiers: .command)) { destination in
                     model.addAccount(using: destination)
                 }
-                .disabled(updater.state.installing)
             }
         }
         .padding(.horizontal, 4)

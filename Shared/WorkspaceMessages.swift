@@ -16,11 +16,22 @@ struct WorkspaceAccountItem: Codable, Identifiable, Equatable, Sendable {
     var subscriptionIsRenewal: Bool? = nil
 }
 
+struct UpdateDownloadProgress: Codable, Sendable, Equatable {
+    let received: Int64
+    let total: Int64?
+
+    var fraction: Double? {
+        guard let total, total > 0 else { return nil }
+        return min(1, Double(received) / Double(total))
+    }
+}
+
 struct UpdateState: Codable, Sendable, Equatable {
     var currentVersion: String = ""
     var availableVersion: String? = nil
     var checking = false
     var installing = false
+    var download: UpdateDownloadProgress?
     var message: String? = nil
     var lastChecked: Date? = nil
 }
