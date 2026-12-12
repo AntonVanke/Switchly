@@ -9,12 +9,12 @@ func runInstallUpdateChecks() throws {
 
     func bundle(_ url: URL, _ version: String) throws {
         let contents = url.appendingPathComponent("Contents")
-        try fm.createDirectory(at: contents, withIntermediateDirectories: true)
+        try fm.createDirectory(at: contents.appendingPathComponent("Resources"), withIntermediateDirectories: true)
         let values = ["CFBundleIdentifier": identifier, "CFBundleName": "Fixture", "CFBundleVersion": version,
-                      "CFBundlePackageType": "APPL", "CFBundleExecutable": "fixture"]
+                      "CFBundleShortVersionString": version, "CFBundlePackageType": "APPL", "CFBundleExecutable": "Switchly"]
         let plist = try PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0)
         try plist.write(to: contents.appendingPathComponent("Info.plist"))
-        try Data(version.utf8).write(to: contents.appendingPathComponent("payload"))
+        try Data(version.utf8).write(to: contents.appendingPathComponent("Resources/payload"))
     }
 
     func stage(_ version: String) throws -> PendingUpdate {
@@ -36,6 +36,35 @@ func runInstallUpdateChecks() throws {
     func check(_ ok: Bool, _ message: String) throws {
         if !ok { throw NSError(domain: "Switchly.UpdateChecks", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     }
+
+    func signedFixture(_ version: String) throws -> URL {
+        let app = root.appendingPathComponent(version + "/Switchly.app")
+        try bundle(app, version)
+        let binaries = app.appendingPathComponent("Contents/MacOS")
+        try fm.createDirectory(at: binaries, withIntermediateDirectories: false)
+        try fm.copyItem(at: URL(fileURLWithPath: CommandLine.arguments[0]), to: binaries.appendingPathComponent("Switchly"))
+        try run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--force", "--sign", "-", "--identifier", identifier, app.path])
+        return app
+    }
+
+    let installed = try signedFixture("0.19.9")
+    let upgrade = try signedFixture("0.19.10")
+    try validateRelease(upgrade, replacing: installed, expectedVersion: "0.19.10")
+    func reject(_ candidate: URL, replacing current: URL, version: String) throws {
+        do {
+            try validateRelease(candidate, replacing: current, expectedVersion: version)
+            try check(false, "Invalid release accepted")
+        } catch InstallError.invalidBundle {}
+    }
+    try reject(upgrade, replacing: installed, version: "0.19.11")
+    try reject(upgrade, replacing: upgrade, version: "0.19.10")
+    try reject(installed, replacing: upgrade, version: "0.19.9")
+    try Data("changed".utf8).write(to: upgrade.appendingPathComponent("Contents/Resources/payload"))
+    try reject(upgrade, replacing: installed, version: "0.19.10")
+    do {
+        try run(URL(fileURLWithPath: "/usr/bin/true"), [], watcher: true)
+        try check(false, "Require a watcher acknowledgement before quitting")
+    } catch InstallError.watcherUnavailable {}
 
     try bundle(target, "1")
     let before = inode(target)!

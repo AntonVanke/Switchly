@@ -26,6 +26,10 @@ for key in CFBundleShortVersionString CFBundleVersion; do
     plutil -replace "$key" -string "$(plutil -extract "$key" raw Resources/Info.plist)" "$browser/Contents/Info.plist"
 done
 codesign --force --sign "$signing_identity" --entitlements Helpers/AccountBrowser/AccountBrowser.entitlements "$browser"
+installer="$bundle/Contents/Helpers/InstallUpdate"
+cp scripts/InstallUpdate.swift "$build_dir/main.swift"
+xcrun swiftc -O -target "$architecture-apple-macosx14.0" "$build_dir/main.swift" Shared/UpdateVersion.swift -o "$installer"
+codesign --force --sign "$signing_identity" --identifier local.gpt20x.install-update "$installer"
 xcrun swiftc -swift-version 6 -O -parse-as-library -target "$architecture-apple-macosx14.0" Shared/*.swift Sources/*.swift -o "$bundle/Contents/MacOS/Switchly"
 cp Resources/Info.plist "$bundle/Contents/Info.plist"
 plutil -lint "$bundle/Contents/Info.plist"
@@ -45,6 +49,5 @@ mv -f "$build_dir/Switchly-macOS.zip" "$project_root/dist/Switchly-macOS.zip"
 scripts/archive-legacy-builds.sh
 echo "已构建 $product"
 if [[ "$#" -eq 0 && ( -d "/Applications/Switchly.app" || -d "/Applications/GPT20X.app" ) ]]; then
-    xcrun swiftc scripts/InstallUpdate.swift -o "$build_dir/install-update"
-    "$build_dir/install-update" "$product"
+    "$product/Contents/Helpers/InstallUpdate" "$product"
 fi

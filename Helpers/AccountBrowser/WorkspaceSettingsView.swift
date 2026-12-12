@@ -3,15 +3,18 @@ import SwiftUI
 
 @MainActor
 final class WorkspaceSettingsModel: ObservableObject {
-    enum Pane: String { case display, accounts }
+    enum Pane: String { case display, accounts, updates }
 
     @Published var pane: Pane = .display
     @Published var preferences = WorkspaceSettingsPreferences()
     @Published var accounts = [WorkspaceAccountItem]()
     @Published var busy = false
+    @Published var update = UpdateState()
     @Published var removalNotice: String?
     let audit = WebLoginAudit()
     var change: (WorkspaceSettingChange) -> Void = { _ in }
+    var checkForUpdates: () -> Void = {}
+    var installUpdate: () -> Void = {}
     var remove: (Int) -> Void = { _ in }
     var showAuthenticator: (WorkspaceAccountItem) -> Void = { _ in }
     var openWebAccount: (WorkspaceAccountItem, Bool) -> Void = { _, _ in }
@@ -47,13 +50,18 @@ struct WorkspaceSettingsView: View {
                 Picker("设置分类", selection: $model.pane) {
                     Text("显示").tag(WorkspaceSettingsModel.Pane.display)
                     Text("账号").tag(WorkspaceSettingsModel.Pane.accounts)
+                    Text("更新").tag(WorkspaceSettingsModel.Pane.updates)
                 }
                 .labelsHidden().pickerStyle(.segmented).fixedSize()
                 .accessibilityLabel("设置分类")
             }
             .padding(.horizontal, 22).padding(.top, 20)
             Form {
-                if model.pane == .display { displaySections } else { accountSection }
+                switch model.pane {
+                case .display: displaySections
+                case .accounts: accountSection
+                case .updates: updateSection
+                }
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
@@ -72,6 +80,41 @@ struct WorkspaceSettingsView: View {
             Button("取消", role: .cancel) {}
         } message: { account in
             Text("将清除 \(model.displayName(for: account)) 在 Switchly 中的授权、网页数据、用量缓存及验证器密钥。ChatGPT 的双重验证仍然有效。")
+        }
+    }
+
+    @ViewBuilder private var updateSection: some View {
+        let update = model.update
+        Section {
+            HStack(spacing: 12) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().frame(width: 48, height: 48).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Switchly \(update.currentVersion)").font(.headline)
+                    if let version = update.availableVersion {
+                        Text("新版本 \(version)").foregroundStyle(.secondary)
+                    }
+                    if let message = update.message {
+                        Text(message).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if update.checking || update.installing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("检查更新", action: model.checkForUpdates)
+                    if update.availableVersion != nil {
+                        Button("更新并重启", action: model.installUpdate)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.busy)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+            Toggle("自动检查更新", isOn: model.binding(\.automaticallyCheckUpdates, change: WorkspaceSettingChange.automaticallyCheckUpdates))
+            if let date = update.lastChecked {
+                LabeledContent("上次检查", value: date.formatted(date: .abbreviated, time: .shortened))
+            }
         }
     }
 

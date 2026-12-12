@@ -15,6 +15,12 @@ open dist/Switchly.dmg
 
 把 Switchly 拖入「应用程序」文件夹，复制完成后从那里打开。
 
+## 更新
+
+从 v0.20.0 开始，Switchly 启动时会检查 GitHub 最新正式版，之后每 12 小时检查一次。发现新版时，点击菜单栏面板底部带版本号的更新按钮，Switchly 会下载并校验安装包、替换应用，再自动打开。
+
+点击「… → 检查更新」可随时手动检查。「设置 → 更新」可查看当前版本、上次检查时间，或关闭自动检查。使用 v0.19.2 及更早版本的用户需先手动安装一次[最新版](https://github.com/AntonVanke/Switchly/releases/latest/download/Switchly.dmg)。
+
 ## 添加与切换
 
 <img src="docs/screenshots/accounts.png" width="486" alt="Switchly 菜单栏账号面板，显示当前登录账号、各账号剩余额度和下次重置时间">

@@ -372,6 +372,8 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
             appMenu.insertItem(.separator(), at: 1)
         }
         settingsModel.change = { BrowserSession.write(WorkspaceReply(kind: "setPreference", setting: $0)) }
+        settingsModel.checkForUpdates = { BrowserSession.write(WorkspaceReply(kind: "checkForUpdates")) }
+        settingsModel.installUpdate = { BrowserSession.write(WorkspaceReply(kind: "installUpdate")) }
         settingsModel.remove = { BrowserSession.write(WorkspaceReply(kind: "removeAccount", account: $0)) }
         settingsModel.showAuthenticator = { [weak self] in self?.showAuthenticator(for: $0) }
         settingsModel.audit.activityChanged = { [weak self] in self?.scheduleChecks() }
@@ -485,6 +487,7 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 settingsModel.preferences = preferences
             }
             if let busy = command.settingsBusy { settingsModel.busy = busy }
+            if let update = command.update { settingsModel.update = update }
             settingsModel.removalNotice = command.removalNotice
         case "snapshot":
             selection.snapshot = command.snapshot

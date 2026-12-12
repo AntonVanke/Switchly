@@ -209,6 +209,45 @@ private struct FixtureAccount: Codable {
     }
 }
 
+private func checkGitHubUpdates(in directory: URL) throws {
+    let path = "/AntonVanke/Switchly/releases/download/v0.20.0/Switchly.dmg"
+    let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let release = """
+    {"tag_name":"v0.20.0","draft":false,"prerelease":false,
+     "assets":[{"name":"Switchly.dmg","state":"uploaded","size":3,
+     "browser_download_url":"https://github.com\(path)","digest":"sha256:\(digest)"}]}
+    """
+    func update(_ json: String, from version: String = "0.9.10") throws -> GitHubUpdate? {
+        try GitHubUpdate.parse(Data(json.utf8), currentVersion: version)
+    }
+    guard let available = try update(release) else { throw CheckFailure("Expected a newer release") }
+    try check(available.version == "0.20.0", "Compare numeric release components")
+    try check(try update(release, from: "0.20.0") == nil, "Skip identical versions")
+    try check(try update(release, from: "1.0.0") == nil, "Never downgrade")
+    try check(try update(release.replacingOccurrences(of: "false", with: "true")) == nil, "Skip preview releases")
+    for (key, replacement) in [("github.com", "example.com"), ("v0.20.0", "v0.20.0-beta"), (digest, "")] {
+        do {
+            _ = try update(release.replacingOccurrences(of: key, with: replacement))
+            throw CheckFailure("Unexpected release accepted for \(key)")
+        } catch UpdateFailure.release {}
+    }
+    let link = #"<li><a href="\#(path)">Switchly.dmg</a>"#
+    let checksum = "<span>sha256:\(digest)</span></li>"
+    try check(try GitHubUpdate.websiteDigest(link + checksum, path: path) == digest, "Read the DMG checksum when rate limited")
+    do {
+        _ = try GitHubUpdate.websiteDigest(link + "</li><li>" + checksum, path: path)
+        throw CheckFailure("Do not use a neighboring asset's checksum")
+    } catch UpdateFailure.release {}
+    let image = directory.appendingPathComponent("Switchly.dmg")
+    try Data("abc".utf8).write(to: image)
+    try available.verify(image)
+    try Data("abd".utf8).write(to: image)
+    do {
+        try available.verify(image)
+        throw CheckFailure("Reject corrupt downloads of the expected size")
+    } catch UpdateFailure.checksum {}
+}
+
 @main enum WorkflowChecks {
     @MainActor
     static func main() async throws {
@@ -223,6 +262,7 @@ private struct FixtureAccount: Codable {
         let profiles = temp.appendingPathComponent("Profiles")
         try fm.createDirectory(at: home, withIntermediateDirectories: true)
         try fm.createDirectory(at: profiles, withIntermediateDirectories: true)
+        try checkGitHubUpdates(in: temp)
         let accounts = CodexAccounts(baseDirectory: profiles, executable: URL(fileURLWithPath: CommandLine.arguments[0]))
         let store = WorkspaceStore(directory: temp.appendingPathComponent("State"))
         let consent = profiles.appendingPathComponent("accept")

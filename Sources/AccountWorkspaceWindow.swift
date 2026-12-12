@@ -29,6 +29,7 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         let preferences: WorkspaceSettingsPreferences
         let busy: Bool
         let removalNotice: String?
+        let update: UpdateState
     }
     private var lastSettings: SettingsState?
     private var connection: WorkspaceConnection?
@@ -124,7 +125,7 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
             connection = channel
             model.$slots.combineLatest(model.$currentSlot, model.$isSwitching)
                 .receive(on: RunLoop.main).sink { [weak self] _ in self?.updateAccounts() }.store(in: &observers)
-            model.$busy.combineLatest(model.$removalNotice)
+            model.$busy.combineLatest(model.$removalNotice, model.updater.$state)
                 .receive(on: RunLoop.main).sink { [weak self] _ in self?.updateSettings() }.store(in: &observers)
             NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
                 .receive(on: RunLoop.main).sink { [weak self] _ in
@@ -182,8 +183,13 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
             var preferences = WorkspaceSettingsPreferences(defaults: defaults)
             preferences.apply(change, savingTo: defaults)
             if case .switchOnQuotaStop = change { model.updateQuotaWatcher() }
+            if case .automaticallyCheckUpdates = change { model.updater.scheduleChecks() }
             updateSettings()
             updateAccounts()
+        case "checkForUpdates":
+            model.updater.check()
+        case "installUpdate":
+            if !model.busy { model.updater.install() }
         case "removeAccount":
             if let id = event.account, lastAccounts?.contains(where: { $0.id == id }) == true {
                 model.removeAccount(id)
@@ -231,10 +237,10 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
 
     private func updateSettings() {
         let state = SettingsState(preferences: WorkspaceSettingsPreferences(defaults: defaults),
-                                  busy: model.busy, removalNotice: model.removalNotice)
+                                  busy: model.busy, removalNotice: model.removalNotice, update: model.updater.state)
         guard state != lastSettings, let connection else { return }
         connection.send(WorkspaceDisplayCommand(kind: "settingsState", preferences: state.preferences,
-                                               settingsBusy: state.busy, removalNotice: state.removalNotice))
+                                               settingsBusy: state.busy, removalNotice: state.removalNotice, update: state.update))
         lastSettings = state
     }
 

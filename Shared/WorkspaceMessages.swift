@@ -16,6 +16,15 @@ struct WorkspaceAccountItem: Codable, Identifiable, Equatable, Sendable {
     var subscriptionIsRenewal: Bool? = nil
 }
 
+struct UpdateState: Codable, Sendable, Equatable {
+    var currentVersion: String = ""
+    var availableVersion: String? = nil
+    var checking = false
+    var installing = false
+    var message: String? = nil
+    var lastChecked: Date? = nil
+}
+
 struct WorkspaceDisplayCommand: Codable, Sendable {
     let kind: String
     var flow: UUID? = nil
@@ -29,6 +38,7 @@ struct WorkspaceDisplayCommand: Codable, Sendable {
     var preferences: WorkspaceSettingsPreferences? = nil
     var settingsBusy: Bool? = nil
     var removalNotice: String? = nil
+    var update: UpdateState? = nil
     var authenticator: WorkspaceAuthenticatorResult? = nil
     var backup: WorkspaceBackupResult? = nil
 }

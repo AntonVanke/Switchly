@@ -36,6 +36,10 @@ final class AppModel: ObservableObject {
     private let desktopSwitch: DesktopAccountSwitch
     private let taskContinuation: DesktopTaskContinuation
     private let preferences: UserDefaults
+    private(set) lazy var updater = SwitchlyUpdater(preferences: preferences) { [weak self] in
+        guard let self else { return false }
+        return !busy && pendingWebReleases == 0 && verificationExport == nil
+    }
     private var quotaWatcher: Task<Void, Never>?
     private var lastQuotaAttempt: (turn: String, at: Date)?
     private var lastAutomaticTurn: String?
@@ -702,7 +706,7 @@ final class AppModel: ObservableObject {
     }
 
     private func switchAccount(_ id: Int, waitForTask: Bool, quotaStop: QuotaStop?) {
-        guard storageHealthy, !busy else { return }
+        guard storageHealthy, !busy, !updater.state.installing else { return }
         guard let expected = state.accounts[id], let profile = state.profileID(for: id),
               accounts.hasProfile(for: profile), expected.signedIn else {
             notice = "请先授权此账号，再切换登录。"
@@ -1074,7 +1078,7 @@ final class AppModel: ObservableObject {
     }
 
     private func addAccount(matching accountID: Int?, using destination: LoginDestination) {
-        guard storageHealthy, operation == nil else { return }
+        guard storageHealthy, operation == nil, !updater.state.installing else { return }
         let expected = accountID.flatMap { state.accounts[$0] }
         let previousRefresh = refreshTask
         previousRefresh?.cancel()

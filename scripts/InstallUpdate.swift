@@ -1,29 +1,68 @@
 import AppKit
 import Darwin
 import Foundation
+import Security
 
 let fm = FileManager.default
 let target = URL(fileURLWithPath: "/Applications/Switchly.app", isDirectory: true)
 let legacy = URL(fileURLWithPath: "/Applications/GPT20X.app", isDirectory: true)
 let identifier = "local.gpt20x.switcher"
 
-func run(_ url: URL, _ args: [String], wait: Bool = true) throws {
+enum InstallError: Error {
+    case invalidBundle, watcherUnavailable
+}
+
+func run(_ url: URL, _ args: [String], watcher: Bool = false) throws {
     let process = Process()
     process.executableURL = url
     process.arguments = args
-    if !wait {
+    if watcher {
+        let ready = Pipe()
         process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
+        process.standardOutput = ready
         process.standardError = FileHandle.nullDevice
         process.currentDirectoryURL = URL(fileURLWithPath: "/")
+        try process.run()
+        guard try ready.fileHandleForReading.read(upToCount: 1) == Data([1]) else {
+            throw InstallError.watcherUnavailable
+        }
+        return
     }
     try process.run()
-    if wait {
-        process.waitUntilExit()
-        if process.terminationStatus != 0 {
-            throw NSError(domain: url.lastPathComponent, code: Int(process.terminationStatus))
-        }
+    process.waitUntilExit()
+    if process.terminationStatus != 0 {
+        throw NSError(domain: url.lastPathComponent, code: Int(process.terminationStatus))
     }
+}
+
+func validateRelease(_ staged: URL, replacing current: URL, expectedVersion: String) throws {
+    let executable = staged.appendingPathComponent("Contents/MacOS/Switchly")
+    guard let bundle = Bundle(url: staged), bundle.bundleIdentifier == identifier,
+          bundle.executableURL?.path == executable.path,
+          executable.resolvingSymlinksInPath().path == executable.path,
+          fm.isExecutableFile(atPath: executable.path),
+          bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == expectedVersion,
+          let installed = Bundle(url: current),
+          let version = installed.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+          UpdateVersion.isNewer(expectedVersion, than: version) else { throw InstallError.invalidBundle }
+
+    var oldCode: SecStaticCode?
+    var info: CFDictionary?
+    let signing = SecCSFlags(rawValue: UInt32(kSecCSSigningInformation))
+    guard SecStaticCodeCreateWithPath(current as CFURL, [], &oldCode) == errSecSuccess, let oldCode,
+          SecCodeCopySigningInformation(oldCode, signing, &info) == errSecSuccess,
+          let values = info as? [String: Any],
+          values[kSecCodeInfoIdentifier as String] as? String == identifier else { throw InstallError.invalidBundle }
+    var rule = "identifier \"\(identifier)\""
+    if let team = values[kSecCodeInfoTeamIdentifier as String] as? String {
+        rule += " and anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+    }
+    var code: SecStaticCode?
+    var requirement: SecRequirement?
+    let flags = SecCSFlags(rawValue: UInt32(kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate))
+    guard SecStaticCodeCreateWithPath(staged as CFURL, [], &code) == errSecSuccess, let code,
+          SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement,
+          SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else { throw InstallError.invalidBundle }
 }
 
 func installedCopy(_ url: URL) -> Bool {
@@ -140,7 +179,7 @@ func installedApp() -> NSRunningApplication? {
     }
 }
 
-func activate(_ update: PendingUpdate, oldPID: pid_t, start: String) throws {
+func activate(_ update: PendingUpdate, oldPID: pid_t, start: String, waitForExit: Bool) throws {
     var observedPID = oldPID
     var observedStart = start
     var askedToQuit = false
@@ -150,6 +189,9 @@ func activate(_ update: PendingUpdate, oldPID: pid_t, start: String) throws {
     while true {
         let done = try withInstallLock(in: update.directory) {
             try update.finishIfReady({
+                if waitForExit {
+                    return processStart(oldPID) != start && installedApp() == nil && !windowOpen()
+                }
                 if let old = installedApp(), let boot = processStart(old.processIdentifier) {
                     if old.processIdentifier != observedPID || boot != observedStart {
                         observedPID = old.processIdentifier
@@ -170,13 +212,13 @@ func activate(_ update: PendingUpdate, oldPID: pid_t, start: String) throws {
     }
 }
 
-func install(_ source: URL) throws {
+func install(_ source: URL, expectedVersion: String? = nil) throws {
     let directory = target.deletingLastPathComponent()
     try withInstallLock(in: directory) {
         let current = fm.fileExists(atPath: target.path) ? target : legacy
         guard Bundle(url: source)?.bundleIdentifier == identifier,
               Bundle(url: current)?.bundleIdentifier == identifier else {
-            throw NSError(domain: "Switchly", code: 1, userInfo: [NSLocalizedDescriptionKey: "应用标识不匹配"])
+            throw InstallError.invalidBundle
         }
         let stage = directory.appendingPathComponent(".gpt20x-update." + UUID().uuidString)
         let update = PendingUpdate(stage: stage, target: target, legacy: legacy,
@@ -185,9 +227,13 @@ func install(_ source: URL) throws {
         var handedOff = false
         defer { if !handedOff { update.cleanStage(afterSuccess: false) } }
         try run(URL(fileURLWithPath: "/usr/bin/ditto"), [source.path, update.staged.path])
-        try run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--verify", "--deep", "--strict", update.staged.path])
+        if let expectedVersion {
+            try validateRelease(update.staged, replacing: current, expectedVersion: expectedVersion)
+        } else {
+            try run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--verify", "--deep", "--strict", update.staged.path])
+        }
         let old = installedApp()
-        if old == nil && !windowOpen() {
+        if expectedVersion == nil && old == nil && !windowOpen() {
             try update.publish()
             _ = try update.finishIfReady({ installedApp() == nil && !windowOpen() }, launch: {
                 try run(URL(fileURLWithPath: "/usr/bin/open"), [$0.path])
@@ -201,10 +247,11 @@ func install(_ source: URL) throws {
         }
         let watcher = stage.appendingPathComponent("finish")
         try fm.copyItem(at: URL(fileURLWithPath: CommandLine.arguments[0]), to: watcher)
-        let pid = (old ?? installedApp())?.processIdentifier ?? 0
-        let args = ["--activate", stage.path, update.oldTarget.map(String.init) ?? "-",
+        let pid = expectedVersion == nil ? (old ?? installedApp())?.processIdentifier ?? 0 : getppid()
+        let activation = expectedVersion == nil ? "--activate" : "--after-quit"
+        let args = [activation, stage.path, update.oldTarget.map(String.init) ?? "-",
                     update.oldLegacy.map(String.init) ?? "-", String(pid), processStart(pid) ?? ""]
-        try run(watcher, args, wait: false)
+        try run(watcher, args, watcher: true)
         try update.publish()
         handedOff = true
         print("新版已准备，Switchly 退出后将自动更新。")
@@ -214,8 +261,16 @@ func install(_ source: URL) throws {
 #if INSTALL_UPDATE_CHECKS
 try runInstallUpdateChecks()
 #else
-let args = CommandLine.arguments
-if args.count == 7, args[1] == "--activate", let pid = pid_t(args[5]) {
+func main(_ args: [String]) throws {
+    if args.count == 4, args[1] == "--update" {
+        try install(URL(fileURLWithPath: args[2]), expectedVersion: args[3])
+        return
+    }
+    if args.count == 2 {
+        try install(URL(fileURLWithPath: args[1]))
+        return
+    }
+    guard args.count == 7, ["--activate", "--after-quit"].contains(args[1]), let pid = pid_t(args[5]) else { exit(2) }
     let stage = URL(fileURLWithPath: args[2]).standardizedFileURL
     let prefix = ".gpt20x-update."
     guard stage.deletingLastPathComponent().path == target.deletingLastPathComponent().standardizedFileURL.path,
@@ -224,11 +279,27 @@ if args.count == 7, args[1] == "--activate", let pid = pid_t(args[5]) {
           stage.resolvingSymlinksInPath().path == stage.path,
           URL(fileURLWithPath: args[0]).standardizedFileURL.path == stage.appendingPathComponent("finish").path
     else { exit(2) }
+    // The publisher still holds the install lock until this process acknowledges the handoff.
+    try FileHandle.standardOutput.write(contentsOf: Data([1]))
+    // Foundation's Process requires a live stdout descriptor when it launches /usr/bin/open.
+    _ = dup2(STDERR_FILENO, STDOUT_FILENO)
     try activate(PendingUpdate(stage: stage, target: target, legacy: legacy,
-                               oldTarget: UInt64(args[3]), oldLegacy: UInt64(args[4])), oldPID: pid, start: args[6])
-} else if args.count == 2 {
-    try install(URL(fileURLWithPath: args[1]))
-} else {
-    exit(2)
+                               oldTarget: UInt64(args[3]), oldLegacy: UInt64(args[4])),
+                 oldPID: pid, start: args[6], waitForExit: args[1] == "--after-quit")
+}
+
+do {
+    try main(CommandLine.arguments)
+} catch InstallError.invalidBundle {
+    fputs("应用标识、版本或签名不匹配。\n", stderr)
+    exit(4)
+} catch {
+    let failure = error as NSError
+    fputs(failure.localizedDescription + "\n", stderr)
+    if (failure.domain == NSCocoaErrorDomain && failure.code == NSFileWriteNoPermissionError)
+        || (failure.domain == NSPOSIXErrorDomain && [EACCES, EPERM, EROFS].contains(Int32(failure.code))) {
+        exit(3)
+    }
+    exit(1)
 }
 #endif

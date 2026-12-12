@@ -42,7 +42,7 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             try workspaceWindow.showWebsite(profile: profile, account: id, url: url, afterAuthorization: afterAuthorization)
             panel.performClose(nil)
         }
-        let controller = NSHostingController(rootView: SwitchPanel(model: model, showUsage: { [weak self] in
+        let controller = NSHostingController(rootView: SwitchPanel(model: model, updater: model.updater, showUsage: { [weak self] in
             guard let self else { return }
             do {
                 try workspaceWindow.showStats()
@@ -77,6 +77,7 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake),
                                                           name: NSWorkspace.didWakeNotification, object: nil)
         model.startMonitoring()
+        model.updater.scheduleChecks()
         workspaceWindow.restoreMissingPortraits()
         // AppKit attaches the status button to its window after finishing launch.
         DispatchQueue.main.async { [weak self] in self?.openPanel() }
@@ -90,6 +91,7 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if model.updater.state.installing { return .terminateCancel }
         if model.busy && (!model.isSwitching || model.waitingForTask) { model.cancelOperation() }
         guard model.busy || model.pendingWebReleases > 0 else { return .terminateNow }
         if deferredQuit == nil {

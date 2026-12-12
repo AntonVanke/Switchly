@@ -102,6 +102,7 @@ struct PanelSlot: Identifiable, Equatable {
 @MainActor
 struct SwitchPanel: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var updater: SwitchlyUpdater
     var showUsage: () -> Void = {}
     var showSettings: () -> Void = {}
     @AppStorage("hideAccountAddresses") private var hideAccountAddresses = false
@@ -195,13 +196,15 @@ struct SwitchPanel: View {
             }
             Menu {
                 Button("设置…", action: showSettings).keyboardShortcut(",", modifiers: .command)
+                Button("检查更新", action: updater.check)
+                    .disabled(updater.state.checking || updater.state.installing)
                 Divider()
                 Button("刷新账号与额度", action: model.refresh)
                     .disabled(model.busy || model.refreshing)
                 Divider()
                 Button("退出 Switchly") { NSApp.terminate(nil) }
                     .keyboardShortcut("q")
-                    .disabled(model.isSwitching)
+                    .disabled(model.isSwitching || updater.state.installing)
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.system(size: 16, weight: .medium))
@@ -387,11 +390,22 @@ struct SwitchPanel: View {
                 }
             } else {
                 symbolButton("gearshape", label: "设置…", action: showSettings)
+                if updater.showFeedback, let message = updater.state.message {
+                    if updater.state.checking || updater.state.installing {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(message).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                } else if let version = updater.state.availableVersion {
+                    Button("更新至 \(version) 并重启", action: updater.install)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(updater.state.checking || updater.state.installing)
+                }
                 Spacer()
                 LoginMenu(title: "添加账号…", symbol: "plus", browsers: model.loginBrowsers,
                           defaultShortcut: KeyboardShortcut("n", modifiers: .command)) { destination in
                     model.addAccount(using: destination)
                 }
+                .disabled(updater.state.installing)
             }
         }
         .padding(.horizontal, 4)
