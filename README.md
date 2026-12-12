@@ -4,7 +4,7 @@ Switchly 是 macOS 菜单栏里的 ChatGPT 账号管理器。它采用「切换�
 
 ## 安装
 
-[下载 Switchly v0.19.1 安装包（Apple Silicon）](https://github.com/AntonVanke/Switchly/releases/download/v0.19.1/Switchly.dmg)，适用于 macOS 14 或更高版本。
+[下载最新版 Switchly 安装包（Apple Silicon）](https://github.com/AntonVanke/Switchly/releases/latest/download/Switchly.dmg)，适用于 macOS 14 或更高版本。
 
 在 Mac 上从源码生成安装包，需要 Swift 6 和 Xcode 命令行工具。
 
@@ -16,6 +16,8 @@ open dist/Switchly.dmg
 把 Switchly 拖入「应用程序」文件夹，复制完成后从那里打开。
 
 ## 添加与切换
+
+<img src="docs/screenshots/accounts.png" width="486" alt="Switchly 菜单栏账号面板，显示当前登录账号、各账号剩余额度和下次重置时间">
 
 1. 打开 Switchly，点击菜单栏头像。列表会随识别到的账号增长。可验证的本机文件型 ChatGPT 登录会自动保存。点「添加账号…」或按 ⌘N，先登录 ChatGPT 网页版，再在同一窗口完成官方授权。完成后会回到已登录的网页。每个账号独立保存网页会话。也可选择系统默认浏览器、其他已安装浏览器，或复制官方登录链接。在这台 Mac 上完成授权并保持 Switchly 运行。等待期间可再次复制链接或改用另一浏览器。
 2. 点目标账号查看详情。蓝色选中行表示正在查看；「当前登录」标出实际检测到的本机 Codex 登录。
@@ -48,6 +50,8 @@ open dist/Switchly.dmg
 ## 支持范围与本机数据
 
 ### 用量统计
+
+![Switchly 用量统计界面，显示 Token 用量与每日活动热图](docs/screenshots/usage.png)
 
 点面板右上方的柱状图打开账号窗口。左侧栏包含「用量统计」「网页版」「2FA 验证码」和「设置」，前三项对应 ⌘1、⌘2、⌘3。可在「显示」菜单收起侧栏。窗口打开时，Dock 会显示 Switchly 图标。「用量统计」默认汇总全部账号，可在「今日用量」旁单选账号查看累计 Token、单日峰值、最长任务耗时、最长及当前连续天数。「网页版」单独记住上次打开的账号。每日热图、每周图和区间累计图使用官方个人资料返回的日期。跨账号统计按个人身份去重，先把同一天的 Token 合并，再计算已返回区间的峰值和连续天数。官方资料每五分钟刷新一次，也可手动刷新。上次成功读数缓存在 `~/Library/Application Support/GPT20X/usage-v1.json`。[官方个人资料用量接口](https://github.com/openai/codex/blob/main/codex-rs/backend-client/src/client.rs)
 
