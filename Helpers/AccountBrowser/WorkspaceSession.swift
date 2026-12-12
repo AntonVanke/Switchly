@@ -374,6 +374,7 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
         settingsModel.change = { BrowserSession.write(WorkspaceReply(kind: "setPreference", setting: $0)) }
         settingsModel.checkForUpdates = { BrowserSession.write(WorkspaceReply(kind: "checkForUpdates")) }
         settingsModel.installUpdate = { BrowserSession.write(WorkspaceReply(kind: "installUpdate")) }
+        settingsModel.showAccessibility = { BrowserSession.write(WorkspaceReply(kind: "showAccessibility")) }
         settingsModel.remove = { BrowserSession.write(WorkspaceReply(kind: "removeAccount", account: $0)) }
         settingsModel.showAuthenticator = { [weak self] in self?.showAuthenticator(for: $0) }
         settingsModel.audit.activityChanged = { [weak self] in self?.scheduleChecks() }

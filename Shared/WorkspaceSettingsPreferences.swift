@@ -31,6 +31,7 @@ enum WorkspaceSettingChange: Codable, Sendable {
     case showAccountPlan(Bool)
     case hideAccountAddresses(Bool)
     case switchOnQuotaStop(Bool)
+    case resumeAfterSwitch(Bool)
     case automaticallyCheckUpdates(Bool)
 }
 
@@ -43,6 +44,7 @@ struct WorkspaceSettingsPreferences: Codable, Equatable, Sendable {
     var showAccountPlan = true
     var hideAccountAddresses = false
     var switchOnQuotaStop = false
+    var resumeAfterSwitch = false
     var automaticallyCheckUpdates = true
 
     init() {}
@@ -58,6 +60,7 @@ struct WorkspaceSettingsPreferences: Codable, Equatable, Sendable {
         showAccountPlan = defaults.object(forKey: "showAccountPlan") as? Bool ?? showAccountPlan
         hideAccountAddresses = defaults.object(forKey: "hideAccountAddresses") as? Bool ?? hideAccountAddresses
         switchOnQuotaStop = defaults.bool(forKey: "switchOnQuotaStop")
+        resumeAfterSwitch = defaults.bool(forKey: "resumeAfterSwitch")
         automaticallyCheckUpdates = defaults.object(forKey: "automaticallyCheckUpdates") as? Bool ?? automaticallyCheckUpdates
     }
 
@@ -80,6 +83,7 @@ struct WorkspaceSettingsPreferences: Codable, Equatable, Sendable {
         case .showAccountPlan(let value): return set(&showAccountPlan, value, "showAccountPlan")
         case .hideAccountAddresses(let value): return set(&hideAccountAddresses, value, "hideAccountAddresses")
         case .switchOnQuotaStop(let value): return set(&switchOnQuotaStop, value, "switchOnQuotaStop")
+        case .resumeAfterSwitch(let value): return set(&resumeAfterSwitch, value, "resumeAfterSwitch")
         case .automaticallyCheckUpdates(let value): return set(&automaticallyCheckUpdates, value, "automaticallyCheckUpdates")
         }
     }

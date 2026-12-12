@@ -15,7 +15,7 @@ func tokenCount(_ count: Int64?) -> String {
 
 /// The official profile uses calendar-day labels without a time zone or time of day.
 enum UsageDay {
-    private static var calendar: Calendar {
+    fileprivate static var calendar: Calendar {
         var result = Calendar(identifier: .gregorian)
         result.timeZone = .gmt
         return result
@@ -42,6 +42,139 @@ enum UsageDay {
 struct UsageAccountSeries: Identifiable, Codable, Equatable, Sendable {
     let id: Int
     let daily: [String: Int64]?
+}
+
+private struct UsageSum {
+    private(set) var count = 0
+    private var tokens: Int64? = 0
+    var value: Int64? { count == 0 ? nil : tokens }
+
+    var average: Int64? {
+        guard let value else { return nil }
+        let divisor = Int64(count)
+        return value / divisor + (value % divisor * 2 >= divisor ? 1 : 0)
+    }
+
+    mutating func add(_ amount: Int64?) {
+        count += 1
+        guard let amount, let tokens else {
+            self.tokens = nil
+            return
+        }
+        let (sum, overflow) = tokens.addingReportingOverflow(amount)
+        self.tokens = overflow ? nil : sum
+    }
+}
+
+struct UsageAnalysis: Equatable, Sendable {
+    struct Point: Identifiable, Equatable, Sendable {
+        var id: String { key }
+        let key: String
+        let total: Int64?
+        let reportingCount: Int
+    }
+
+    struct Ranking: Identifiable, Equatable, Sendable {
+        let id: Int
+        let total: Int64?
+        let activeDays: Int
+        let reportedDays: Int
+        let share: Double?
+        let change: Double?
+    }
+
+    let points: [Point]
+    let total: Int64?
+    let activeDays: Int
+    let reportedDays: Int
+    let average: Int64?
+    let weekdayAverages: [Int64?]
+    let peak: Point?
+    let change: Double?
+    let comparableDays: Int
+    let rankings: [Ranking]
+    let isPartial: Bool
+
+    init(today: String, days: Int, accounts: [UsageAccountSeries]) {
+        var points: [Point] = []
+        var byAccount = Array(repeating: Period(), count: accounts.count)
+        var overall = Period()
+        var weekdays = Array(repeating: UsageSum(), count: 7)
+        let calendar = UsageDay.calendar
+        var comparableDays = 0
+        if let end = UsageDay.date(today), days > 0 {
+            for offset in (0..<days).reversed() {
+                let date = end.addingTimeInterval(-Double(offset) * 86_400)
+                let key = UsageDay.key(date, timeZone: .gmt)
+                let prior = UsageDay.key(date.addingTimeInterval(-Double(days) * 86_400), timeZone: .gmt)
+                var daily = UsageSum()
+                var comparable = false
+                for (index, account) in accounts.enumerated() {
+                    guard let amount = account.daily?[key] else { continue }
+                    daily.add(amount)
+                    byAccount[index].record(amount)
+                    // Match the same account and day offset, omitting the unfinished day.
+                    if offset > 0, let previous = account.daily?[prior] {
+                        byAccount[index].compare(amount, with: previous)
+                        overall.compare(amount, with: previous)
+                        comparable = true
+                    }
+                }
+                if comparable { comparableDays += 1 }
+                if daily.count > 0 {
+                    overall.record(daily.value)
+                    let mondayIndex = (calendar.component(.weekday, from: date) + 5) % 7
+                    weekdays[mondayIndex].add(daily.value)
+                }
+                points.append(Point(key: key, total: daily.value, reportingCount: daily.count))
+            }
+        }
+        self.points = points
+        let total = overall.sum.value
+        self.total = total
+        activeDays = overall.activeDays
+        reportedDays = overall.sum.count
+        average = overall.sum.average
+        weekdayAverages = weekdays.map(\.average)
+        let reported = points.filter { $0.total != nil }
+        peak = reported.count == overall.sum.count ? reported.max { ($0.total ?? 0) < ($1.total ?? 0) } : nil
+        change = overall.change
+        self.comparableDays = comparableDays
+        isPartial = total == nil || points.contains { $0.reportingCount < accounts.count }
+        rankings = zip(accounts, byAccount).map { account, period in
+            let amount = period.sum.value
+            let share: Double?
+            if let total, total > 0, let amount { share = Double(amount) / Double(total) }
+            else { share = nil }
+            return Ranking(id: account.id, total: amount, activeDays: period.activeDays,
+                           reportedDays: period.sum.count, share: share, change: period.change)
+        }.sorted {
+            if $0.total == $1.total { return $0.id < $1.id }
+            return ($0.total ?? -1) > ($1.total ?? -1)
+        }
+    }
+
+    private struct Period {
+        var sum = UsageSum()
+        var activeDays = 0
+        private var current = UsageSum()
+        private var previous = UsageSum()
+
+        mutating func record(_ amount: Int64?) {
+            sum.add(amount)
+            if let amount, amount > 0 { activeDays += 1 }
+        }
+
+        mutating func compare(_ amount: Int64, with prior: Int64) {
+            current.add(amount)
+            previous.add(prior)
+        }
+
+        var change: Double? {
+            guard let current = current.value, let previous = previous.value, previous > 0 else { return nil }
+            return Double(current - previous) / Double(previous)
+        }
+    }
 }
 
 #if !ACCOUNT_BROWSER
@@ -182,15 +315,7 @@ struct UsageAggregate: Equatable, Sendable {
     }
 
     private static func total(_ values: [Int64?]) -> Int64? {
-        guard !values.isEmpty else { return nil }
-        var total: Int64 = 0
-        for value in values {
-            guard let value else { return nil }
-            let (sum, overflow) = total.addingReportingOverflow(value)
-            guard !overflow else { return nil }
-            total = sum
-        }
-        return total
+        values.reduce(into: UsageSum()) { $0.add($1) }.value
     }
 
     private static func combinedDays(_ records: [AccountUsage]) -> [String: Int64]? {

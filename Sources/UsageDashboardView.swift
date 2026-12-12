@@ -7,6 +7,19 @@ private enum UsageScope: Hashable { case all, account(Int) }
 
 private enum ActivityMode: String, CaseIterable { case daily = "每日", weekly = "每周", cumulative = "区间累计" }
 
+private func monthDay(_ key: String) -> String {
+    String(key.suffix(5)).replacingOccurrences(of: "-", with: "/")
+}
+
+private func percentage(_ value: Double?, signed: Bool = false) -> String {
+    guard let value else { return "-" }
+    if value >= 100 { return "≥1 万%" }
+    if value != 0 && abs(value) < 0.0005 { return signed ? "≈0%" : "<0.1%" }
+    if !signed && value > 0.9995 && value < 1 { return ">99.9%" }
+    let formatted = value.formatted(.percent.precision(.fractionLength(0...1)))
+    return signed && value > 0 ? "+" + formatted : formatted
+}
+
 struct UsagePresentation: Codable, Equatable, Sendable {
     struct Values: Codable, Equatable, Sendable {
         let profileCount: Int
@@ -50,6 +63,7 @@ struct UsagePresentationView: View {
     private let account: Binding<Int?>?
     @UsageState private var scope: UsageScope? = .all
     @UsageState private var mode = ActivityMode.daily
+    @UsageState private var period = 30
 
     init(snapshot: UsagePresentation, account: Binding<Int?>? = nil, refresh: @escaping () -> Void) {
         self.snapshot = snapshot
@@ -69,6 +83,9 @@ struct UsagePresentationView: View {
         let selected = selectedAccount
         let usage = selected?.values ?? snapshot.all
         let targets = (selected.map { [$0] } ?? snapshot.accounts).filter(\.included)
+        let series = selected.map { [UsageAccountSeries(id: $0.id, daily: $0.values.daily)] } ?? snapshot.allSeries
+        let names = Dictionary(uniqueKeysWithValues: snapshot.accounts.map { ($0.id, $0.name) })
+        let analysis = UsageAnalysis(today: snapshot.today, days: period, accounts: series)
         HStack(spacing: 0) {
             if account == nil {
                 accountSidebar
@@ -79,11 +96,20 @@ struct UsagePresentationView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        todaySection(usage, day: snapshot.today)
-                        profileSection(usage, targets: targets)
+                    VStack(alignment: .leading, spacing: 22) {
+                        todaySection(usage, accounts: series.count)
+                        trendSection(analysis, series: series, names: names)
+                            .zIndex(1)
+                        if analysis.rankings.count > 1 && analysis.reportedDays > 0 {
+                            UsageComparison(rows: analysis.rankings, names: names)
+                        }
+                        if period > 7 && analysis.reportedDays > 0 {
+                            weekdaySection(analysis.weekdayAverages)
+                        }
                         Divider()
-                        activitySection(usage, selected: selected)
+                        profileSection(usage, targets: targets)
+                        activitySection(usage, series: series, names: names)
+                            .zIndex(1)
                     }
                     .frame(maxWidth: 1020, alignment: .leading)
                     .padding(.horizontal, 24)
@@ -142,7 +168,7 @@ struct UsagePresentationView: View {
         }
     }
 
-    private func todaySection(_ usage: UsagePresentation.Values, day: String) -> some View {
+    private func todaySection(_ usage: UsagePresentation.Values, accounts: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text("今日用量").font(.title3.weight(.semibold))
@@ -173,7 +199,7 @@ struct UsagePresentationView: View {
             }
             HStack(spacing: 18) {
                 readout("官方已报 Token", value: tokenCount(usage.reportedToday),
-                        help: "\(day) · \(usage.todayReportingProfiles)/\(usage.profileCount) 份资料已上报")
+                        help: "\(snapshot.today) · \(usage.todayReportingProfiles)/\(accounts) 个账号已上报")
                 Divider().frame(height: 38)
                 readout("本机估算 · 全账号", value: tokenCount(snapshot.localTokens),
                         help: snapshot.localHelp ?? "暂无本机任务记录")
@@ -186,10 +212,96 @@ struct UsagePresentationView: View {
     private func readout(_ label: String, value: String, help: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.callout).foregroundStyle(.secondary)
-            Text(value).font(.title.weight(.semibold)).monospacedDigit()
+            Text(value).font(.title.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .help(help).accessibilityElement(children: .combine)
+    }
+
+    private func trendSection(_ data: UsageAnalysis, series: [UsageAccountSeries], names: [Int: String]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Text("用量趋势").font(.title3.weight(.semibold)).fixedSize()
+                if let start = data.points.first?.key, let end = data.points.last?.key {
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(monthDay(start)) – \(monthDay(end))")
+                            .font(.callout).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                }
+                Spacer(minLength: 0)
+                Picker("统计区间", selection: $period) {
+                    ForEach([7, 30, 90], id: \.self) { days in Text("近 \(days) 天").tag(days) }
+                }
+                .pickerStyle(.segmented).controlSize(.small).labelsHidden().fixedSize()
+                .accessibilityIdentifier("switchly.usage.period")
+            }
+            if data.reportedDays > 0 {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { trendMetrics(data) }.frame(minWidth: 575)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3),
+                              alignment: .leading, spacing: 12) { trendMetrics(data) }
+                }
+                UsageTrendChart(data: data, accounts: series, names: names)
+                    .padding(.top, 4)
+            } else {
+                Text(snapshot.loading ? "正在读取…" : "这段时间暂无用量记录")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 90)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func trendMetrics(_ data: UsageAnalysis) -> some View {
+        metric(data.isPartial ? "已报合计" : "区间合计", tokenCount(data.total), help: data.total?.formatted())
+        metric("环比", percentage(data.change, signed: true),
+               help: "按同一账号两期均已上报的 \(data.comparableDays) 天对比，不含今天")
+        metric("日均用量", tokenCount(data.average), help: "虚线为已上报的 \(data.reportedDays) 天的平均用量")
+        metric("活跃天数", "\(data.activeDays) 天", help: "已上报 \(data.reportedDays) 天")
+        metric(data.peak.map { "峰值 · " + monthDay($0.key) } ?? "单日峰值",
+               tokenCount(data.peak?.total), help: data.peak?.total?.formatted())
+    }
+
+    private func weekdaySection(_ values: [Int64?]) -> some View {
+        let labels = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+        let peak = values.compactMap { $0 }.max() ?? 0
+        let captions = values.map(tokenCount)
+        let split = captions.contains { $0.count > 8 }
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Text("星期分布").font(.title3.weight(.semibold))
+                Text("日均 Token").font(.callout).foregroundStyle(.secondary)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                ForEach(values.indices, id: \.self) { index in
+                    let value = values[index]
+                    VStack(spacing: 6) {
+                        Group {
+                            if split {
+                                ViewThatFits(in: .horizontal) {
+                                    Text(captions[index]).fixedSize().frame(minWidth: 74)
+                                    VStack(spacing: 1) {
+                                        ForEach(captions[index].split(separator: " "), id: \.self) { Text($0) }
+                                    }
+                                }
+                            } else {
+                                Text(captions[index])
+                            }
+                        }
+                        .lineLimit(1).minimumScaleFactor(0.65)
+                        .font(.callout.weight(.medium)).monospacedDigit()
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(Color.teal.opacity(value == peak ? 1 : 0.52))
+                            .frame(height: 38 * Double(value ?? 0) / Double(max(peak, 1)))
+                        Text(labels[index]).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .help(value.map { $0.formatted() + " Token" } ?? "-")
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
     }
 
     private func profileSection(_ usage: UsagePresentation.Values, targets: [UsagePresentation.Account]) -> some View {
@@ -231,7 +343,7 @@ struct UsagePresentationView: View {
     private func metric(_ label: String, _ value: String, help: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.callout).foregroundStyle(.secondary)
-            Text(value).font(.body.weight(.semibold)).monospacedDigit()
+            Text(value).font(.body.weight(.semibold)).monospacedDigit().minimumScaleFactor(0.8)
         }
         .lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -239,7 +351,7 @@ struct UsagePresentationView: View {
         .help(help ?? "\(label) · \(value)")
     }
 
-    private func activitySection(_ usage: UsagePresentation.Values, selected: UsagePresentation.Account?) -> some View {
+    private func activitySection(_ usage: UsagePresentation.Values, series: [UsageAccountSeries], names: [Int: String]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Token 活动").font(.title3.weight(.semibold))
@@ -250,8 +362,7 @@ struct UsagePresentationView: View {
                 .pickerStyle(.segmented).controlSize(.small).labelsHidden().fixedSize()
             }
             if let daily = usage.daily, !daily.isEmpty {
-                UsageActivityChart(daily: daily, mode: mode, accounts: selected.map { [UsageAccountSeries(id: $0.id, daily: daily)] } ?? snapshot.allSeries,
-                                   names: Dictionary(uniqueKeysWithValues: snapshot.accounts.map { ($0.id, $0.name) }))
+                UsageActivityChart(daily: daily, mode: mode, accounts: series, names: names, today: snapshot.today)
             } else {
                 Text(snapshot.loading ? "正在读取…" : "暂无每日活动数据")
                     .font(.callout).foregroundStyle(.secondary)
@@ -269,19 +380,188 @@ struct UsagePresentationView: View {
     }
 }
 
+private struct UsageComparison: View {
+    let rows: [UsageAnalysis.Ranking]
+    let names: [Int: String]
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            table(compact: false).frame(minWidth: 572)
+            table(compact: true)
+        }
+        .accessibilityIdentifier("switchly.usage.accounts")
+    }
+
+    private func table(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Text("账号对比").font(.title3.weight(.semibold)).foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !compact { Text("活跃天数").frame(width: 70, alignment: .trailing) }
+                Text("已报用量").frame(width: 86, alignment: .trailing)
+                Text("占比").frame(width: compact ? 52 : 146, alignment: .trailing)
+                Text("环比").frame(width: 66, alignment: .trailing)
+                    .help("按同一账号两期均已上报的日期对比，不含今天")
+            }
+            .font(.callout).foregroundStyle(.secondary)
+            ForEach(rows) { row in
+                HStack(spacing: 12) {
+                    Text(names[row.id] ?? "账号 \(row.id)").truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .help(names[row.id] ?? "")
+                    if !compact {
+                        Text(row.reportedDays == 0 ? "-" : "\(row.activeDays) 天")
+                            .frame(width: 70, alignment: .trailing).help("已上报 \(row.reportedDays) 天")
+                    }
+                    Text(tokenCount(row.total)).fontWeight(.medium).minimumScaleFactor(0.75)
+                        .frame(width: 86, alignment: .trailing)
+                        .help(row.total.map { $0.formatted() + " Token" } ?? "-")
+                    HStack(spacing: 8) {
+                        if !compact {
+                            GeometryReader { frame in
+                                Capsule().fill(.quaternary)
+                                    .overlay(alignment: .leading) {
+                                        Capsule().fill(Color.teal)
+                                            .frame(width: frame.size.width * (row.share ?? 0))
+                                    }
+                            }
+                            .frame(width: 86, height: 5)
+                        }
+                        Text(percentage(row.share)).frame(width: 52, alignment: .trailing)
+                    }
+                    Text(percentage(row.change, signed: true)).minimumScaleFactor(0.8)
+                        .frame(width: 66, alignment: .trailing)
+                        .help(row.change?.formatted(.percent.precision(.fractionLength(0...2))) ?? "-")
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .lineLimit(1).monospacedDigit()
+    }
+}
+
+@MainActor @Observable
+private final class UsageDayHover {
+    private(set) var key: String?
+    private(set) var column = 0
+    private var dismissal: Task<Void, Never>?
+
+    func select(_ key: String?, column: Int = 0) {
+        dismissal?.cancel()
+        if self.key == key && self.column == column { return }
+        self.key = key
+        self.column = column
+    }
+
+    func overDetail(_ inside: Bool) {
+        dismissal?.cancel()
+        if !inside {
+            dismissal = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
+                self?.key = nil
+            }
+        }
+    }
+}
+
+private struct UsageTrendChart: View {
+    let data: UsageAnalysis
+    let accounts: [UsageAccountSeries]
+    let names: [Int: String]
+    @UsageState private var hover = UsageDayHover()
+
+    var body: some View {
+        let keys = data.points.map(\.key)
+        let labels = Set(ticks(keys))
+        Chart {
+            ForEach(data.points) { point in
+                if let total = point.total {
+                    if total == 0 {
+                        PointMark(x: .value("日期", point.key), y: .value("Token", 0.0))
+                            .symbolSize(10).foregroundStyle(Color.teal)
+                    } else {
+                        BarMark(x: .value("日期", point.key), y: .value("Token", Double(total)), width: .ratio(0.74))
+                            .cornerRadius(2)
+                            .foregroundStyle(Color.teal.gradient)
+                            .opacity(hover.key == nil || point.key == hover.key ? 1 : 0.46)
+                    }
+                }
+            }
+            if let value = data.average, value > 0 {
+                RuleMark(y: .value("日均用量", Double(value)))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    .foregroundStyle(Color.secondary.opacity(0.8))
+            }
+        }
+        .chartXScale(domain: keys)
+        .chartYScale(domain: 0...max(1, Double(data.points.compactMap(\.total).max() ?? 0) * 1.05))
+        .chartXAxis {
+            AxisMarks { mark in
+                if let key = mark.as(String.self), labels.contains(key) {
+                    AxisValueLabel { Text(monthDay(key)).monospacedDigit() }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { mark in
+                AxisGridLine()
+                if let value = mark.as(Double.self), let count = Int64(exactly: value) {
+                    AxisValueLabel { Text(tokenCount(count)).monospacedDigit() }
+                }
+            }
+        }
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let frame = proxy.plotFrame {
+                    let plot = geometry[frame]
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            if case .active(let position) = phase, plot.contains(position) {
+                                hover.select(proxy.value(atX: position.x - plot.minX, as: String.self))
+                            } else {
+                                hover.overDetail(false)
+                            }
+                        }
+                    if let key = hover.key, let x = proxy.position(forX: key),
+                       let point = data.points.first(where: { $0.key == key }) {
+                        let width = min(274, geometry.size.width)
+                        let interactive = accounts.count > 6
+                        let left = plot.minX + x + (interactive ? -width / 2 : x < plot.width / 2 ? 12 : -width - 12)
+                        Rectangle().fill(.secondary.opacity(0.6))
+                            .frame(width: 1, height: plot.height).offset(x: plot.minX + x, y: plot.minY)
+                            .allowsHitTesting(false)
+                        UsageDayDetail(key: key, total: point.total, accounts: accounts, names: names)
+                            .frame(width: width)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onHover(perform: hover.overDetail)
+                            .frame(height: interactive ? 0 : plot.height, alignment: .bottom)
+                            .offset(x: max(0, min(left, geometry.size.width - width)), y: plot.minY)
+                            .allowsHitTesting(interactive)
+                    }
+                }
+            }
+        }
+        .frame(height: 142)
+        .accessibilityIdentifier("switchly.usage.trend")
+        .onChange(of: keys) { hover.select(nil) }
+        .onDisappear { hover.select(nil) }
+    }
+
+    private func ticks(_ keys: [String]) -> [String] {
+        let intervals = min(6, keys.count - 1)
+        guard intervals > 0 else { return keys }
+        return (0...intervals).map { keys[$0 * (keys.count - 1) / intervals] }
+    }
+}
+
 private struct UsageActivityChart: View {
     let daily: [String: Int64]
     let mode: ActivityMode
     let accounts: [UsageAccountSeries]
     let names: [Int: String]
-    @UsageState private var hovered: DayCell?
-    @UsageState private var dismissal: Task<Void, Never>?
+    let today: String
+    @UsageState private var hover = UsageDayHover()
 
-    private struct DayCell: Equatable {
-        let date: Date
-        let key: String
-        let column: Int
-    }
     private var calendar: Calendar {
         var result = Calendar(identifier: .iso8601)
         result.timeZone = .gmt
@@ -311,7 +591,7 @@ private struct UsageActivityChart: View {
 
     private var heatmap: some View {
         let cal = calendar
-        let end = max(UsageDay.date(UsageDay.key(.now))!, daily.keys.max().flatMap(UsageDay.date) ?? .distantPast)
+        let end = UsageDay.date(today) ?? .now
         let week = cal.dateInterval(of: .weekOfYear, for: end)!.start
         let start = cal.date(byAdding: .weekOfYear, value: -52, to: week)!
         let peak = Double(daily.values.max() ?? 0)
@@ -329,14 +609,14 @@ private struct UsageActivityChart: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .opacity(date > end ? 0 : 1)
                                 .overlay {
-                                    if hovered?.key == key {
+                                    if hover.key == key {
                                         RoundedRectangle(cornerRadius: 2).strokeBorder(.primary, lineWidth: 1.5)
                                     }
                                 }
                                 .accessibilityLabel(description)
                                 .accessibilityHidden(date > end)
                                 .accessibilityAction {
-                                    hovered = DayCell(date: date, key: key, column: column)
+                                    hover.select(key, column: column)
                                 }
                         }
                     }
@@ -350,27 +630,23 @@ private struct UsageActivityChart: View {
                         .onContinuousHover { phase in
                             switch phase {
                             case .active(let point):
-                                dismissal?.cancel()
                                 let column = min(52, max(0, Int((point.x + 1) * 53 / (frame.size.width + 2))))
                                 let row = min(6, max(0, Int((point.y + 1) * 7 / (frame.size.height + 2))))
                                 let date = start.addingTimeInterval(Double(7 * column + row) * 86_400)
-                                let cell = date <= end ? DayCell(date: date, key: UsageDay.key(date, timeZone: .gmt), column: column) : nil
-                                if hovered != cell { hovered = cell }
+                                hover.select(date <= end ? UsageDay.key(date, timeZone: .gmt) : nil, column: column)
                             case .ended:
-                                dismissAfterExit()
+                                hover.overDetail(false)
                             }
                         }
                         .accessibilityHidden(true)
                         .overlay(alignment: .topLeading) {
-                            if let cell = hovered {
+                            if let key = hover.key {
                                 let width = min(frame.size.width, 274)
-                                let center = (CGFloat(cell.column) + 0.5) * (frame.size.width + 2) / 53 - 1
-                                detail(for: cell)
+                                let center = (CGFloat(hover.column) + 0.5) * (frame.size.width + 2) / 53 - 1
+                                UsageDayDetail(key: key, total: daily[key], accounts: accounts, names: names)
                                     .frame(width: width)
                                     .fixedSize(horizontal: false, vertical: true)
-                                    .onHover { inside in
-                                        if inside { dismissal?.cancel() } else { dismissAfterExit() }
-                                    }
+                                    .onHover(perform: hover.overDetail)
                                     .frame(height: 0, alignment: .bottom)
                                     .offset(x: max(0, min(center - width / 2, frame.size.width - width)), y: -3)
                             }
@@ -379,7 +655,7 @@ private struct UsageActivityChart: View {
             }
             .accessibilityIdentifier("gpt20x.usage.heatmap")
             .zIndex(1)
-            .onDisappear { dismissal?.cancel(); hovered = nil }
+            .onDisappear { hover.select(nil) }
             GeometryReader { geometry in
                 ForEach(0..<52, id: \.self) { column in
                     let weekStart = start.addingTimeInterval(Double(7 * column) * 86_400)
@@ -393,62 +669,6 @@ private struct UsageActivityChart: View {
                 }
             }
             .frame(height: 12).accessibilityHidden(true)
-        }
-    }
-
-    private func detail(for cell: DayCell) -> some View {
-        let weekday = cell.date.formatted(Date.FormatStyle(locale: Locale(identifier: "zh_CN"), timeZone: .gmt).weekday(.wide))
-        let partial = accounts.contains { $0.daily?[cell.key] == nil }
-        let rows = VStack(spacing: 0) {
-            ForEach(accounts) { account in
-                HStack(spacing: 8) {
-                    Text(names[account.id] ?? "账号 \(account.id)").lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    if let tokens = account.daily?[cell.key] {
-                        Text(tokenCount(tokens)).monospacedDigit()
-                            .help(tokens.formatted() + " Token")
-                    } else {
-                        Text("-").foregroundStyle(.secondary)
-                    }
-                }
-                .frame(height: 21)
-                .accessibilityElement(children: .combine)
-            }
-        }
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(cell.key).font(.headline)
-                Spacer()
-                Text(weekday).foregroundStyle(.secondary)
-            }
-            HStack {
-                Text(partial ? "已报合计" : "当日合计").foregroundStyle(.secondary)
-                Spacer()
-                Text(daily[cell.key].map { tokenCount($0) + " Token" } ?? "-")
-                    .help(daily[cell.key].map { $0.formatted() + " Token" } ?? "-")
-                    .fontWeight(.semibold).monospacedDigit()
-            }
-            Divider()
-            if accounts.count > 6 {
-                ScrollView { rows }.frame(height: 126)
-            } else {
-                rows
-            }
-        }
-        .font(.callout)
-        .padding(10)
-        .frame(maxWidth: .infinity)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary) }
-        .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
-        .accessibilityIdentifier("gpt20x.usage.dayDetail")
-    }
-
-    private func dismissAfterExit() {
-        dismissal?.cancel()
-        dismissal = Task { @MainActor in
-            do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
-            hovered = nil
         }
     }
 
@@ -466,5 +686,60 @@ private struct UsageActivityChart: View {
             }
         }
         return values.keys.sorted().map { Point(date: $0, day: UsageDay.key($0, timeZone: .gmt), tokens: values[$0]!) }
+    }
+}
+
+private struct UsageDayDetail: View {
+    let key: String
+    let total: Int64?
+    let accounts: [UsageAccountSeries]
+    let names: [Int: String]
+
+    var body: some View {
+        let weekday = UsageDay.date(key)?.formatted(Date.FormatStyle(locale: Locale(identifier: "zh_CN"), timeZone: .gmt).weekday(.wide)) ?? ""
+        let partial = accounts.contains { $0.daily?[key] == nil }
+        let rows = VStack(spacing: 0) {
+            ForEach(accounts) { account in
+                HStack(spacing: 8) {
+                    Text(names[account.id] ?? "账号 \(account.id)").lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    if let tokens = account.daily?[key] {
+                        Text(tokenCount(tokens)).monospacedDigit()
+                            .help(tokens.formatted() + " Token")
+                    } else {
+                        Text("-").foregroundStyle(.secondary)
+                    }
+                }
+                .frame(height: 21)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(key).font(.headline)
+                Spacer()
+                Text(weekday).foregroundStyle(.secondary)
+            }
+            HStack {
+                Text(partial ? "已报合计" : "当日合计").foregroundStyle(.secondary)
+                Spacer()
+                Text(total.map { tokenCount($0) + " Token" } ?? "-")
+                    .help(total.map { $0.formatted() + " Token" } ?? "-")
+                    .fontWeight(.semibold).monospacedDigit()
+            }
+            Divider()
+            if accounts.count > 6 {
+                ScrollView { rows }.frame(height: 126)
+            } else {
+                rows
+            }
+        }
+        .font(.callout)
+        .padding(10)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary) }
+        .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
+        .accessibilityIdentifier("gpt20x.usage.dayDetail")
     }
 }

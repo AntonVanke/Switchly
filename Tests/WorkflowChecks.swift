@@ -87,6 +87,24 @@ private func check(_ condition: @autoclosure () throws -> Bool, _ message: Strin
         try event("task_started", id: turn)
     }
 
+    var presses = [String]()
+
+    func indexBackground(source: String = "user") throws {
+        let path = rollout.path.replacingOccurrences(of: "'", with: "''")
+        try execute("state_5.sqlite", """
+            INSERT INTO threads VALUES ('\(thread)', '\(path)', 'Codex Desktop', '\(source)', 0);
+            """)
+        try execute("thread_history_1.sqlite", """
+            CREATE TABLE IF NOT EXISTS thread_turns(thread_id TEXT, status TEXT, started_at INTEGER, rollout_ordinal INTEGER);
+            INSERT INTO thread_turns VALUES ('\(thread)','inProgress',\(Int(Date().timeIntervalSince1970)),1);
+            """)
+        try event("task_started", id: turn, fields: ["turn_attribution": ["turn_trigger": "composer"]])
+    }
+
+    func enqueue() throws {
+        try execute("queue_1.sqlite", "CREATE TABLE queued_items(thread_id TEXT); INSERT INTO queued_items VALUES ('\(thread)');")
+    }
+
     func changeOwner(_ login: CodexAccountSnapshot) throws {
         let owner = DesktopTaskContinuation.ownerKey(login)!
         try execute(".codex-global-state.sqlite", """
@@ -307,8 +325,10 @@ private func checkDownloadRetries(in directory: URL) async throws {
         let lifecycle = FixtureDesktop(bundle: temp.appendingPathComponent("Dummy.app"))
         let switcher = DesktopAccountSwitch(lifecycle: lifecycle)
         let activeTask = FixtureTask(home: home)
+        let target = FixtureAccount(user: "manual-new").snapshot()
         let handoff = DesktopTaskContinuation(home: home) { link, reopened in
             guard reopened.process == lifecycle.process else { return false }
+            try? activeTask.openRoute(for: target)
             activeTask.links.append(link)
             return true
         }
@@ -444,7 +464,6 @@ private func checkDownloadRetries(in directory: URL) async throws {
         try check(model.currentSlot == 2 && lifecycle.quits == 1, "A new turn cancels the pending switch")
 
         try activeTask.event("task_started", id: ticket.turnID)
-        let target = FixtureAccount(user: "manual-new").snapshot()
         lifecycle.onLaunch = { try activeTask.changeOwner(target) }
         model.switchAccount(10, waitForTask: true)
         try await waitForSwitchRequest()
@@ -472,6 +491,18 @@ private func checkDownloadRetries(in directory: URL) async throws {
         }
         let natural = await recoveredByDesktop.resume(ticket, login: target, desktop: result)
         try check(natural == .running, "A new lifecycle event for the same turn confirms native recovery")
+        try activeTask.event("turn_aborted", id: ticket.turnID, fields: ["reason": "shutdown"])
+        let delayed = DesktopTaskContinuation(home: home) { _, _ in true }
+        let startEvent = Task { @MainActor in
+            try await Task.sleep(for: .milliseconds(220))
+            try activeTask.event("task_started", id: UUID().uuidString.lowercased(),
+                                 fields: ["turn_attribution": ["turn_trigger": "resume_interrupted_task"]])
+        }
+        let resumed = await delayed.resume(ticket, login: target, desktop: result)
+        try await startEvent.value
+        try check(resumed == .running, "Desktop may resume the same conversation asynchronously under a new turn ID")
+        let recaptured = await delayed.capture(login: target, process: live)
+        try check(recaptured != nil, "A resumed task stays eligible for the next switch")
         try activeTask.event("task_started", id: UUID().uuidString.lowercased())
         let different = await handoff.resume(ticket, login: target, desktop: result)
         try check(different == .noAction && activeTask.links.count == 2, "Leave a newer turn alone")
@@ -532,6 +563,8 @@ private func checkDownloadRetries(in directory: URL) async throws {
         reopened.refresh()
         try await wait { !reopened.refreshing }
         try check(reopened.currentSlot == nil, "A verified sign-out still clears the current account")
+        DesktopResumeControlChecks.run()
+        try await resumeChecks(in: temp.appendingPathComponent("Resume"))
         try await automaticQuotaSwitch(in: temp.appendingPathComponent("AutoSwitch"), executable: URL(fileURLWithPath: CommandLine.arguments[0]))
         try quotaSchedule()
         try displayPeriods()
@@ -562,6 +595,54 @@ private func checkDownloadRetries(in directory: URL) async throws {
     }
 
     @MainActor
+    private static func resumeChecks(in home: URL) async throws {
+        let login = FixtureAccount(user: "resume").snapshot()
+        let desktop = DesktopSwitchResult(wasRunning: true, bundle: home, process: .init(pid: 987, launched: .now))
+        let task = FixtureTask(home: home)
+        try task.prepare(source: login)
+        let controls = DesktopTaskContinuation.Controls(hasAccess: { true }, press: { _, id, verify in
+            guard verify() else { return false }
+            await MainActor.run { task.presses.append(id) }
+            return true
+        }, timeout: .seconds(1))
+        let continuation = DesktopTaskContinuation(home: home, controls: controls) { _, _ in true }
+        guard let ticket = await continuation.capture(login: login, process: desktop.process) else {
+            throw CheckFailure("No foreground task to resume")
+        }
+        let child = FixtureTask(home: home)
+        try child.indexBackground(source: "subagent")
+        let ended = FixtureTask(home: home)
+        try ended.indexBackground()
+        try ended.event("task_complete", id: ended.turn)
+        let other = FixtureTask(home: home)
+        try other.indexBackground()
+        let additional = await continuation.backgroundTasks(login: login, process: desktop.process, excluding: task.thread)
+        try check(additional.map(\.threadID) == [other.thread], "A stale history row or subagent cannot trigger background recovery")
+
+        let disabled = DesktopTaskContinuation(home: home, controls: .init(hasAccess: { false }, press: controls.press)) { _, _ in true }
+        let denied = await disabled.resume(ticket, login: login, desktop: desktop, automatically: true)
+        try check(denied == .permission && task.presses.isEmpty, "Missing Accessibility access does not prevent navigation")
+        let uncertain = await continuation.resume(ticket, login: login, desktop: desktop, automatically: true)
+        try check(uncertain == .unconfirmed && task.presses == [task.thread], "An unconfirmed press is never repeated or announced as success")
+        try task.enqueue()
+        let queued = await continuation.resume(ticket, login: login, desktop: desktop, automatically: true)
+        try check(queued == .interrupted && task.presses.count == 1, "A queued message must be left alone")
+        try task.event("turn_aborted", id: ticket.turnID, fields: ["reason": "interrupted"])
+        let stopped = await continuation.resume(ticket, login: login, desktop: desktop, automatically: true)
+        try check(stopped == .interrupted && task.presses.count == 1, "An explicit stop cannot be overridden")
+        try task.event("task_complete", id: ticket.turnID)
+        let finished = await continuation.resume(ticket, login: login, desktop: desktop, automatically: true)
+        try check(finished == .opened && task.presses.count == 1, "A completed task only reopens")
+        let changed = DesktopTaskContinuation(home: home, controls: controls) { _, _ in
+            try? other.event("task_started", id: UUID().uuidString.lowercased())
+            return true
+        }
+        try task.selectRoute(other.thread)
+        let superseded = await changed.resume(additional[0], login: login, desktop: desktop, automatically: true)
+        try check(superseded == .opened && task.presses.count == 1, "A new user turn does not count as a native resume")
+    }
+
+    @MainActor
     private static func automaticQuotaSwitch(in root: URL, executable: URL) async throws {
         let fm = FileManager.default
         let home = root.appendingPathComponent("source")
@@ -584,13 +665,32 @@ private func checkDownloadRetries(in directory: URL) async throws {
         let lifecycle = FixtureDesktop(bundle: root.appendingPathComponent("Dummy.app"))
         let task = FixtureTask(home: home)
         try task.prepare(source: source.snapshot())
-        let continuation = DesktopTaskContinuation(home: home) { url, desktop in
-            guard desktop.process == lifecycle.process, url.absoluteString == "codex://threads/" + task.thread else { return false }
+        let other = FixtureTask(home: home)
+        try other.indexBackground()
+        let controls = DesktopTaskContinuation.Controls(hasAccess: { true }, press: { process, id, verify in
+            guard verify() else { return false }
+            return await MainActor.run {
+                guard process == lifecycle.process, [other.thread, task.thread].contains(id) else { return false }
+                task.presses.append(id)
+                let page = id == task.thread ? task : other
+                try? page.event("task_started", id: UUID().uuidString.lowercased(),
+                                fields: ["turn_attribution": ["turn_trigger": "resume_interrupted_task"]])
+                return true
+            }
+        })
+        let continuation = DesktopTaskContinuation(home: home, controls: controls) { url, desktop in
+            guard desktop.process == lifecycle.process else { return false }
             task.links.append(url)
             try? task.openRoute(for: target.snapshot())
+            try? task.selectRoute(url.lastPathComponent)
             return true
         }
+        lifecycle.onQuit = {
+            try other.event("turn_aborted", id: other.turn,
+                            fields: ["reason": "interrupted", "completed_at": Int(Date().timeIntervalSince1970)])
+        }
         lifecycle.onLaunch = { try task.changeOwner(target.snapshot()) }
+        prefs.set(true, forKey: "resumeAfterSwitch")
         let model = AppModel(store: store, accounts: accounts, originalHome: home,
                              desktopSwitch: DesktopAccountSwitch(lifecycle: lifecycle), taskContinuation: continuation,
                              preferences: prefs)
@@ -639,8 +739,10 @@ private func checkDownloadRetries(in directory: URL) async throws {
         try await wait { !model.busy }
         let switchedLogin = try await accounts.readOriginal(home: home)
         try check(lifecycle.quits == 1 && lifecycle.launches == 1 && model.currentSlot == 2 &&
-                  switchedLogin.userID == target.user && task.links.map(\.absoluteString) == ["codex://threads/" + task.thread],
-                  "An enabled, confirmed quota stop switches once and opens its original conversation")
+                  switchedLogin.userID == target.user && task.links.map(\.lastPathComponent) == [other.thread, task.thread],
+                  "A confirmed quota stop switches once and returns to the original conversation last")
+        try check(task.presses == [other.thread, task.thread] && model.notice == "已继续 2 个本地对话。",
+                  "Expected background and selected resume, got \(task.presses.map { $0 == task.thread ? "selected" : "background" }), \(model.notice ?? "-")")
         await model.checkAutomaticSwitch(armedAt: armed)
         try check(lifecycle.quits == 1 && !model.busy, "The same interruption never schedules a second switch")
         let files = fm.enumerator(at: root, includingPropertiesForKeys: nil)
@@ -655,6 +757,9 @@ private func checkDownloadRetries(in directory: URL) async throws {
         defaults.set("week", forKey: "quotaPeriod")
         defaults.set(false, forKey: "showResetTime")
         var settings = WorkspaceSettingsPreferences(defaults: defaults)
+        try check(!settings.resumeAfterSwitch && settings.apply(.resumeAfterSwitch(true), savingTo: defaults)
+                  && WorkspaceSettingsPreferences(defaults: defaults).resumeAfterSwitch,
+                  "Desktop control is opt-in and persists across launches")
         try check(settings.quotaPeriod == "week" && !settings.showResetTime && settings.showExpiryDate,
                   "Settings reuse the existing menu app preferences")
         let outgoing = WorkspaceReply(kind: "setPreference", setting: .hideAccountAddresses(true))

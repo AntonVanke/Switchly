@@ -15,6 +15,7 @@ final class WorkspaceSettingsModel: ObservableObject {
     var change: (WorkspaceSettingChange) -> Void = { _ in }
     var checkForUpdates: () -> Void = {}
     var installUpdate: () -> Void = {}
+    var showAccessibility: () -> Void = {}
     var remove: (Int) -> Void = { _ in }
     var showAuthenticator: (WorkspaceAccountItem) -> Void = { _ in }
     var openWebAccount: (WorkspaceAccountItem, Bool) -> Void = { _, _ in }
@@ -150,6 +151,13 @@ struct WorkspaceSettingsView: View {
             Toggle("任务因额度用尽中断时，自动切换账号并打开原会话",
                    isOn: model.binding(\.switchOnQuotaStop, change: WorkspaceSettingChange.switchOnQuotaStop))
                 .help("自动切换会重开 ChatGPT，未发送的文字和附件可能丢失。")
+            Toggle("切换后继续正在执行的本地对话",
+                   isOn: model.binding(\.resumeAfterSwitch, change: WorkspaceSettingChange.resumeAfterSwitch))
+                .help("使用辅助功能逐个点按 ChatGPT 的「继续」，最后回到原会话。")
+                .disabled(model.busy)
+            if model.preferences.resumeAfterSwitch {
+                Button("辅助功能设置…", action: model.showAccessibility)
+            }
         }
         if model.accounts.isEmpty {
             ContentUnavailableView("暂无账号", systemImage: "person.2")

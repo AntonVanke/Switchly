@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Combine
 
 @MainActor
@@ -181,11 +182,19 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         case "setPreference":
             guard let change = event.setting else { return }
             var preferences = WorkspaceSettingsPreferences(defaults: defaults)
-            preferences.apply(change, savingTo: defaults)
+            let changed = preferences.apply(change, savingTo: defaults)
+            if changed, case .resumeAfterSwitch(true) = change {
+                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            }
             if case .switchOnQuotaStop = change { model.updateQuotaWatcher() }
             if case .automaticallyCheckUpdates = change { model.updater.scheduleChecks() }
             updateSettings()
             updateAccounts()
+        case "showAccessibility":
+            if defaults.bool(forKey: "resumeAfterSwitch"),
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
         case "checkForUpdates":
             model.updater.check()
         case "installUpdate":

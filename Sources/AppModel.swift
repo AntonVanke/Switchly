@@ -760,8 +760,21 @@ final class AppModel: ObservableObject {
                 }
                 var verifiedLogin: CodexAccountSnapshot?
                 var interrupted = tracked
+                var originalThread: String?
+                var background = [DesktopTaskContinuation.Pending]()
+                var requestedQuitAt: Date?
+                let resumeEnabled = preferences.bool(forKey: "resumeAfterSwitch")
                 let reopened = try await desktopSwitch.perform(onProgress: { self.switchProgress = $0 },
                                                                beforeQuit: { process in
+                    if resumeEnabled, origin.signedIn, let process,
+                       let selected = self.taskContinuation.selectedLocalThreadID(login: origin) {
+                        originalThread = selected
+                        background = await self.taskContinuation.backgroundTasks(login: origin, process: process, excluding: selected)
+                        if self.taskContinuation.selectedLocalThreadID(login: origin) != selected {
+                            background = []
+                            originalThread = nil
+                        }
+                    }
                     if let quotaStop {
                         guard self.preferences.bool(forKey: "switchOnQuotaStop"), process == quotaStop.process,
                               let stopped = await self.taskContinuation.quotaInterruptedTask(login: origin, process: quotaStop.process, since: quotaStop.armedAt),
@@ -784,11 +797,18 @@ final class AppModel: ObservableObject {
                             interrupted = await self.taskContinuation.quotaInterruptedTask(login: origin, process: process)
                         }
                     }
+                    if resumeEnabled { requestedQuitAt = .now }
                 }) {
                     let storage = try await LocalAccountSwitch.prepare(accounts: self.accounts, originalHome: self.originalHome,
                         targetProfile: profile, target: expected, expectedOriginal: origin,
                         backupDirectory: self.store.directory.appendingPathComponent("SwitchRecovery", isDirectory: true))
                     return DesktopActivationTransaction(activate: {
+                        if let requestedQuitAt {
+                            background = background.map { $0.afterQuit(requestedAt: requestedQuitAt) }
+                            if !waitForTask, quotaStop == nil {
+                                interrupted = interrupted?.afterQuit(requestedAt: requestedQuitAt)
+                            }
+                        }
                         // ChatGPT has now exited. Preserve its last login, including any
                         // credentials refreshed between panel display and normal quit.
                         if origin.signedIn { try await self.saveDepartingLogin(origin) }
@@ -801,11 +821,17 @@ final class AppModel: ObservableObject {
                        rollback: { try await storage.rollback() }, finish: { storage.finish() })
                 }
                 if let verifiedLogin { receivedLogin(verifiedLogin) }
-                if let interrupted, let verifiedLogin {
-                    switchProgress = "正在返回原会话…"
-                    let result = await taskContinuation.resume(interrupted, login: verifiedLogin, desktop: reopened,
-                                                               verifySelection: quotaStop != nil)
-                    notice = quotaStop != nil && result == .opened ? "已切换并打开原会话，原任务已停止。" : result.message
+                if interrupted != nil || !background.isEmpty, let verifiedLogin {
+                    let available = AccountRecommendation.availability(of: AccountRecord(snapshot: verifiedLogin), at: .now)
+                    let automatically: Bool
+                    if case .usable(let remaining) = available, (remaining ?? 0) > 0 {
+                        automatically = resumeEnabled && preferences.bool(forKey: "resumeAfterSwitch")
+                    } else {
+                        automatically = false
+                    }
+                    switchProgress = automatically ? "正在恢复本地对话…" : "正在返回原会话…"
+                    notice = await taskContinuation.recover(selected: interrupted, others: background, original: originalThread,
+                        login: verifiedLogin, desktop: reopened, automatically: automatically, waited: waitForTask)
                 } else {
                     notice = "已切换账号。"
                 }

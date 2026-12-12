@@ -49,6 +49,8 @@ import Foundation
         precondition(detail.series.map(\.id) == [3, 4, 7])
         precondition(detail.series.map { $0.daily?[day] } == [5, 0, nil])
         precondition(detail.reportedToday == 5 && detail.daily?[day] == 5)
+        let distinct = UsageAnalysis(today: day, days: 30, accounts: detail.series)
+        precondition(distinct.total == 13 && distinct.rankings.map(\.id) == [3, 4, 7])
         let mismatched = UsageAggregate(accounts: [(7, unread, first)], today: day)
         precondition(mismatched.series.count == 1 && mismatched.series[0].daily == nil && mismatched.daily == nil)
         let zero = try account(bob, 0, [])
@@ -66,8 +68,57 @@ import Foundation
         precondition(overflow.lifetimeTokens == nil && overflow.daily == nil)
         let cache = try JSONDecoder().decode(AccountUsage.self, from: JSONEncoder().encode(first))
         precondition(cache == first)
+        checkAnalysis()
         try await checkRPC(expected: alice)
-        print("Usage checks passed: profile identity around RPC, nullable metrics, duplicate workspaces, daily union, leap day and partial coverage.")
+        print("Usage checks passed: RPC identity, duplicate workspaces, reporting gaps, trends, period comparisons and account shares.")
+    }
+
+    private static func checkAnalysis() {
+        let week = UsageAnalysis(today: "2024-03-02", days: 7, accounts: [
+            .init(id: 1, daily: nil),
+            .init(id: 2, daily: ["2024-02-19": 0, "2024-02-26": 0]),
+            .init(id: 3, daily: ["2024-02-18": 10, "2024-02-21": 10, "2024-02-22": 20,
+                                 "2024-02-25": 10, "2024-02-29": 10]),
+            .init(id: 4, daily: ["2024-02-18": 10, "2024-02-19": 10, "2024-02-23": 100, "2024-02-24": 5,
+                                 "2024-02-25": 20, "2024-02-26": 0, "2024-02-28": 3, "2024-03-02": 100,
+                                 "2024-03-03": 999])
+        ])
+        precondition(week.points.map(\.total) == [30, 0, nil, 3, 10, nil, 100])
+        precondition(week.weekdayAverages == [0, nil, 3, 10, nil, 100, 30])
+        precondition(week.points.map(\.reportingCount) == [2, 2, 0, 1, 1, 0, 1])
+        precondition(week.points[4].key == "2024-02-29" && week.peak?.key == "2024-03-02")
+        precondition(week.total == 143 && week.activeDays == 4 && week.reportedDays == 5)
+        precondition(week.isPartial && week.average == 29 && week.comparableDays == 3 && week.change == -0.2)
+        precondition(week.rankings.map(\.id) == [4, 3, 2, 1])
+        precondition(week.rankings.map(\.total) == [123, 20, 0, nil])
+        precondition(week.rankings.map(\.activeDays) == [3, 2, 0, 0])
+        precondition(week.rankings.map(\.reportedDays) == [4, 2, 1, 0])
+        precondition(week.rankings.map(\.share) == [123.0 / 143, 20.0 / 143, 0, nil])
+        precondition(week.rankings.map(\.change) == [0, -1.0 / 3, nil, nil])
+
+        let end = UsageDay.date("2025-01-01")!
+        let days = Dictionary(uniqueKeysWithValues: (0..<180).map { offset in
+            (UsageDay.key(end.addingTimeInterval(-Double(offset) * 86_400), timeZone: .gmt), Int64(offset < 90 ? 2 : 1))
+        })
+        let quarter = UsageAnalysis(today: "2025-01-01", days: 90, accounts: [.init(id: 1, daily: days)])
+        precondition(quarter.points.first?.key == "2024-10-04" && quarter.points.last?.key == "2025-01-01")
+        precondition(!quarter.isPartial && quarter.change == 1 && quarter.comparableDays == 89)
+        precondition(quarter.weekdayAverages == Array(repeating: 2, count: 7))
+        let sparse = UsageAnalysis(today: "2025-01-01", days: 30, accounts: [
+            .init(id: 1, daily: ["2024-12-11": 7, "2024-12-25": 0, "2025-01-01": 1])
+        ])
+        precondition(sparse.weekdayAverages == [nil, nil, 3, nil, nil, nil, nil])
+        let empty = UsageAnalysis(today: "2025-01-01", days: 30, accounts: [])
+        precondition(empty.points.count == 30 && empty.total == nil && empty.average == nil && empty.peak == nil)
+        let zero = UsageAnalysis(today: "2025-01-01", days: 7, accounts: [.init(id: 1, daily: ["2025-01-01": 0])])
+        precondition(zero.total == 0 && zero.average == 0 && zero.peak?.total == 0)
+        precondition(zero.rankings.first?.share == nil && zero.change == nil && zero.comparableDays == 0)
+        let overflow = UsageAnalysis(today: "2025-01-01", days: 7, accounts: [
+            .init(id: 1, daily: ["2025-01-01": .max, "2024-12-31": 1]),
+            .init(id: 2, daily: ["2025-01-01": 1])
+        ])
+        precondition(overflow.total == nil && overflow.points.last?.total == nil && overflow.average == nil)
+        precondition(overflow.peak == nil && overflow.rankings.allSatisfy { $0.share == nil })
     }
 
     private static func checkRPC(expected: UsageIdentity) async throws {
