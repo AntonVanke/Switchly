@@ -4,6 +4,8 @@ Switchly 是 macOS 菜单栏里的 ChatGPT 账号管理器。它采用「切换�
 
 ## 安装
 
+[下载 Switchly v0.19.1 安装包（Apple Silicon）](https://github.com/AntonVanke/Switchly/releases/download/v0.19.1/Switchly.dmg)，适用于 macOS 14 或更高版本。
+
 在 Mac 上从源码生成安装包，需要 Swift 6 和 Xcode 命令行工具。
 
 ```sh
