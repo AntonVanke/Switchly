@@ -3,12 +3,13 @@ import Combine
 import CryptoKit
 
 enum UpdateFailure: LocalizedError {
-    case release, download, checksum, location, permissions, incompatible, installation
+    case release, download, timeout, checksum, location, permissions, incompatible, installation
 
     var errorDescription: String? {
         switch self {
         case .release: "暂时无法获取 GitHub 发行版"
         case .download: "下载失败，请重试"
+        case .timeout: "多次下载超时，请稍后重试"
         case .checksum: "安装包校验失败，请重新下载"
         case .location: "请先将 Switchly 移到「应用程序」再打开"
         case .permissions: "没有权限替换应用，请手动安装"
@@ -119,14 +120,35 @@ struct GitHubUpdate: Sendable {
         guard digest == sha256 else { throw UpdateFailure.checksum }
     }
 
-    func downloadAndStage(installer: URL, onDownload: @MainActor @Sendable () -> Void) async throws {
-        let (file, response) = try await Self.session.download(from: url)
+    static func downloadWithRetry(_ download: () async throws -> (URL, URLResponse),
+                                  onRetry: (Int, Int) async -> Void) async throws -> (URL, URLResponse) {
+        let maxRetries = 2
+        var retries = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                return try await download()
+            } catch let error as URLError where error.code == .timedOut {
+                guard retries < maxRetries else { throw UpdateFailure.timeout }
+                retries += 1
+                await onRetry(retries, maxRetries)
+                try await Task.sleep(for: .seconds(retries))
+            }
+        }
+    }
+
+    func downloadAndStage(installer: URL, onStatus: @MainActor @Sendable (String) -> Void) async throws {
+        let (file, response) = try await Self.downloadWithRetry {
+            try await Self.session.download(from: url)
+        } onRetry: { retry, total in
+            await onStatus("下载超时，正在重试（\(retry)/\(total)）…")
+        }
         let fm = FileManager.default
         defer { try? fm.removeItem(at: file) }
         guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.scheme == "https" else {
             throw UpdateFailure.download
         }
-        await onDownload()
+        await onStatus("正在校验并安装…")
         try verify(file)
         try Task.checkCancellation()
         let work = fm.temporaryDirectory.appendingPathComponent("Switchly-" + UUID().uuidString, isDirectory: true)
@@ -255,8 +277,8 @@ final class SwitchlyUpdater: ObservableObject {
                     return
                 }
                 state.message = "正在下载 \(selected.version)…"
-                try await selected.downloadAndStage(installer: installer) { [weak self] in
-                    self?.state.message = "正在校验并安装…"
+                try await selected.downloadAndStage(installer: installer) { [weak self] message in
+                    self?.state.message = message
                 }
                 state.message = "正在重启…"
                 state.installing = false

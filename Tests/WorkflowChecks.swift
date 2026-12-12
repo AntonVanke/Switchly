@@ -248,6 +248,41 @@ private func checkGitHubUpdates(in directory: URL) throws {
     } catch UpdateFailure.checksum {}
 }
 
+private func checkDownloadRetries(in directory: URL) async throws {
+    let file = directory.appendingPathComponent("Switchly.dmg")
+    let response = URLResponse(url: file, mimeType: nil, expectedContentLength: 3, textEncodingName: nil)
+    var attempts = 0
+    var retries = [Int]()
+    let result = try await GitHubUpdate.downloadWithRetry {
+        attempts += 1
+        if attempts < 3 { throw URLError(.timedOut) }
+        return (file, response)
+    } onRetry: { retry, _ in retries.append(retry) }
+    try check(attempts == 3 && retries == [1, 2] && result.0 == file, "Recover after two download timeouts")
+
+    attempts = 0
+    do {
+        _ = try await GitHubUpdate.downloadWithRetry {
+            attempts += 1
+            throw URLError(.timedOut)
+        } onRetry: { _, _ in }
+        throw CheckFailure("Expected a timeout after the retry limit")
+    } catch UpdateFailure.timeout {
+        try check(attempts == 3, "Bound the number of download attempts")
+    }
+
+    attempts = 0
+    do {
+        _ = try await GitHubUpdate.downloadWithRetry {
+            attempts += 1
+            throw URLError(.cancelled)
+        } onRetry: { _, _ in }
+        throw CheckFailure("Expected a cancelled download")
+    } catch let error as URLError where error.code == .cancelled {
+        try check(attempts == 1, "Do not restart a cancelled download")
+    }
+}
+
 @main enum WorkflowChecks {
     @MainActor
     static func main() async throws {
@@ -263,6 +298,7 @@ private func checkGitHubUpdates(in directory: URL) throws {
         try fm.createDirectory(at: home, withIntermediateDirectories: true)
         try fm.createDirectory(at: profiles, withIntermediateDirectories: true)
         try checkGitHubUpdates(in: temp)
+        try await checkDownloadRetries(in: temp)
         let accounts = CodexAccounts(baseDirectory: profiles, executable: URL(fileURLWithPath: CommandLine.arguments[0]))
         let store = WorkspaceStore(directory: temp.appendingPathComponent("State"))
         let consent = profiles.appendingPathComponent("accept")
