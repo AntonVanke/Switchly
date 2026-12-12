@@ -85,6 +85,7 @@ final class AppModel: ObservableObject {
     private var captureAttempt = [Int: Date]()
     private var removingWebsites = Set<UUID>()
     private lazy var usageDashboard = UsageDashboard(accounts: accounts, home: originalHome, directory: store.directory)
+    private(set) lazy var remote = RemoteControl(model: self, defaults: preferences)
 
     init(store: WorkspaceStore = WorkspaceStore(), accounts: CodexAccounts = CodexAccounts(),
          originalHome: URL? = nil, desktopSwitch: DesktopAccountSwitch? = nil,
@@ -701,12 +702,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func switchAccount(_ id: Int, waitForTask: Bool = false) {
-        switchAccount(id, waitForTask: waitForTask, quotaStop: nil)
+    func switchAccount(_ id: Int, waitForTask: Bool = false, allowResume: Bool = true) {
+        switchAccount(id, waitForTask: waitForTask, quotaStop: nil, allowResume: allowResume)
     }
 
-    private func switchAccount(_ id: Int, waitForTask: Bool, quotaStop: QuotaStop?) {
+    private func switchAccount(_ id: Int, waitForTask: Bool, quotaStop: QuotaStop?, allowResume: Bool = true) {
         guard storageHealthy, !busy, !updater.state.installing else { return }
+        guard waitForTask || !remote.hasStandaloneWork else {
+            notice = "手机发起的任务仍在执行，请选择任务结束后切换。"
+            return
+        }
         guard let expected = state.accounts[id], let profile = state.profileID(for: id),
               accounts.hasProfile(for: profile), expected.signedIn else {
             notice = "请先授权此账号，再切换登录。"
@@ -738,6 +743,16 @@ final class AppModel: ObservableObject {
             await previousRefresh?.value
             await previousCapture?.value
             do {
+                if waitForTask && remote.hasStandaloneWork {
+                    waitingForTask = true
+                    switchProgress = "正在等待手机发起的任务结束…"
+                    defer { waitingForTask = false }
+                    while remote.hasStandaloneWork {
+                        try await Task.sleep(for: .milliseconds(500))
+                    }
+                    try Task.checkCancellation()
+                    remote.prepareSwitch()
+                }
                 guard let (origin, live) = try await switchLogins(id: id, profile: profile, expected: expected) else { return }
                 if let quotaStop {
                     guard state.accounts[quotaStop.account]?.matches(origin) == true,
@@ -763,7 +778,7 @@ final class AppModel: ObservableObject {
                 var originalThread: String?
                 var background = [DesktopTaskContinuation.Pending]()
                 var requestedQuitAt: Date?
-                let resumeEnabled = preferences.bool(forKey: "resumeAfterSwitch")
+                let resumeEnabled = allowResume && preferences.bool(forKey: "resumeAfterSwitch")
                 let reopened = try await desktopSwitch.perform(onProgress: { self.switchProgress = $0 },
                                                                beforeQuit: { process in
                     if resumeEnabled, origin.signedIn, let process,

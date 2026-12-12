@@ -1,0 +1,67 @@
+import {useState, type CSSProperties} from 'react'
+import {Brain, CheckCheck, ChevronDown, ChevronRight, CircleHelp, CircleAlert, Folder, MessagesSquare, Pause, Plus, RefreshCw, Search, SquarePen, Terminal} from 'lucide-react'
+import {type Phase, type Thread, running, useThreads} from './data'
+import {IconButton, Segments, Problem, shortTime} from './ui'
+
+export const phases = {
+  idle: ['已完成',CheckCheck,'mid'], running:['正在执行',Terminal,'jade'], thinking:['正在思考',Brain,'violet'],
+  waiting:['等待回答',CircleHelp,'amber'], reconnecting:['网络重连',RefreshCw,'bad'], failed:['执行异常',CircleAlert,'bad'],
+  paused:['已暂停',Pause,'mid']
+} as const
+export type Selection = Pick<Thread,'id'|'title'|'project'|'cwd'>
+export const newSelection = (project = '', cwd?:string):Selection => ({id:'',title:'新对话',project,cwd})
+export function Status({state}: {state:Phase}) {
+  const [text,Icon,tone]=phases[state] || phases.idle
+  return <span className="row" style={{color:'var(--'+tone+')',gap:4}}><Icon />{text}</span>
+}
+
+type Props={list:ReturnType<typeof useThreads>, open:(t:Selection)=>void, create:()=>void, online:boolean}
+export function Conversations({list, open, create, online}:Props) {
+  const [filter,setFilter]=useState(0)
+  const [closed,setClosed]=useState<string[]>([])
+  const [query,setQuery]=useState<string|null>(null)
+  const grouped=new Map<string, Thread[]>()
+  const q=query?.toLowerCase().trim()
+  for(const t of list.rows) {
+    if(filter===1 && t.state!=='waiting' || filter===2&&!running(t.state))continue
+    if(q && ![t.project,t.title,t.snippet].join(' ').toLowerCase().includes(q))continue
+    const group=t.project?t.cwd||t.project:''
+    if(!grouped.has(group))grouped.set(group,[])
+    grouped.get(group)!.push(t)
+  }
+  const projects=Array.from(grouped.entries()).sort(([a],[b])=>Number(!a)-Number(!b))
+  return <>
+    <div className="heading spread"><h1 className="pageTitle">对话</h1><div className="row">
+      <IconButton icon={Search} label="搜索对话" onClick={()=>{setFilter(0);setQuery('')}} />
+      <IconButton icon={SquarePen} label="新建对话" kind="circle" onClick={create} disabled={!online} />
+    </div></div>
+    {query!==null?<div className="search row inset"><Search /><input aria-label="搜索项目与对话" autoFocus placeholder="搜索项目与对话" value={query} onChange={e=>setQuery(e.target.value)}/><button className="link" onClick={()=>setQuery(null)}>取消</button></div>
+      :<Segments inset current={filter} select={setFilter} options={['全部',<>待处理 <b className="count">{list.rows.filter(t=>t.state==='waiting').length}</b></>, '运行中 '+list.rows.filter(t=>running(t.state)).length]} />}
+    <div className="scroll groups">
+      {list.error && <Problem message={list.error} retry={()=>void list.refresh()} />}
+      {projects.map(([id,threads],index)=>{
+        const project=threads[0].project
+        const folded=closed.includes(id)&&!q
+        return <section key={id}>
+          <div className="sect" style={{'--folder':'var(--'+(id?['blue','violet','jade'][index%3]:'mid')+')'} as CSSProperties}>
+            <button className="groupBtn" aria-expanded={!folded} onClick={()=>setClosed(folded?closed.filter(x=>x!==id):[...closed,id])}>
+              {id?<Folder />:<MessagesSquare />}<b className="txt">{project||'未归入项目'}</b>
+              <span className="tiny">{folded?<ChevronRight/>:<ChevronDown/>}</span></button>
+            {(!project||threads[0].cwd)&&<IconButton icon={Plus} kind="" label={'新建对话 '+project} disabled={!online} onClick={()=>open(newSelection(project,project?threads[0].cwd:undefined))} />}
+          </div>
+          {!folded&&threads.map(t=>{
+            const [label,Icon,tone]=phases[t.state]||phases.idle
+            return <button key={t.id} className="conv" style={{'--tone':'var(--'+tone+')'} as CSSProperties} onClick={()=>open(t)}>
+              <span className="mark"><Icon /></span><div className="grow">
+                <div className="spread"><span className="ct txt">{t.title||'未命名对话'}</span><span className="when">{shortTime(t.updatedAt)}</span></div>
+                <div className="snippet txt"><strong>{label}</strong>{t.snippet&&' · '+t.snippet}</div>
+              </div>
+            </button>
+          })}
+        </section>
+      })}
+      {!projects.length&&!list.error&&<div className="empty">{list.busy?'正在同步…':!online?'等待 Mac 连接':q?'未找到对话':filter===1?'暂无待处理请求':filter===2?'暂无运行中的对话':'暂无对话'}</div>}
+      {list.cursor&&<button disabled={!online||list.busy} className="link wide" onClick={()=>list.refresh(list.cursor)}>载入更多</button>}
+    </div>
+  </>
+}

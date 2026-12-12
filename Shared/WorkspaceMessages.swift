@@ -36,6 +36,13 @@ struct UpdateState: Codable, Sendable, Equatable {
     var lastChecked: Date? = nil
 }
 
+struct RemoteSettingsState: Codable, Sendable, Equatable {
+    var host = ""
+    var status = "未配对"
+    var paired = false
+    var pairingURL: String?
+}
+
 struct WorkspaceDisplayCommand: Codable, Sendable {
     let kind: String
     var flow: UUID? = nil
@@ -52,6 +59,7 @@ struct WorkspaceDisplayCommand: Codable, Sendable {
     var update: UpdateState? = nil
     var authenticator: WorkspaceAuthenticatorResult? = nil
     var backup: WorkspaceBackupResult? = nil
+    var remote: RemoteSettingsState? = nil
 }
 
 enum VerificationBackupAction: String, Codable, Identifiable, Sendable {
@@ -105,4 +113,6 @@ struct WorkspaceReply: Codable, Sendable {
     var badge: WebAvatarBadge? = nil
     var authenticator: WorkspaceAuthenticatorRequest? = nil
     var backup: WorkspaceBackupRequest? = nil
+    var relayHost: String? = nil
+    var relayToken: String? = nil
 }

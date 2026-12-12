@@ -1,0 +1,211 @@
+import {useEffect,useLayoutEffect,useRef,useState} from 'react'
+import {ArrowUp,Box,Check,ChevronDown,ChevronLeft,Command,Ellipsis,Folder,Image,Layers,ListChecks,Paperclip,Plus,RefreshCw,Square,SquarePen,X,Zap} from 'lucide-react'
+import {client} from './transport'
+import {type Draft,type Options,running,useHistory,useQuery} from './data'
+import {Status,type Selection, newSelection} from './Conversations'
+import {Message, Prompt} from './Items'
+import {IconButton, Problem, Row, Segments, Sheet, errorText} from './ui'
+
+const photoTypes = 'image/png,image/jpeg,image/gif,image/webp'
+const supported = photoTypes + ',.pdf,.txt,.csv,.json,.md,.markdown'
+const levels:Record<string,string>={low:'低', medium:'中', high:'高', xhigh:'极高', ultra:'超高', minimal:'最低', none:'关闭'}
+const normalizeDepth=(d:string)=>levels[d]||d
+function encode(file:File){
+  return new Promise<{name:string,mime:string,data:string}>((resolve,reject)=>{
+    const reader = new FileReader()
+    reader.onload=()=>resolve({name:file.name,mime:file.type,data:String(reader.result).split(',')[1]})
+    reader.onerror=()=>reject(new Error('无法读取附件'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function Attachment({file,remove}:{file:File,remove:()=>void}) {
+  const [url,setUrl]=useState('')
+  useEffect(()=>{
+    if(!photoTypes.split(',').includes(file.type))return
+    const src=URL.createObjectURL(file)
+    setUrl(src)
+    return ()=>URL.revokeObjectURL(src)
+  },[file])
+  return <button className="toolChip" onClick={remove} aria-label={'移除 '+file.name}>
+    {url?<img className="thumb" src={url} alt={file.name}/>:<><Paperclip/><span className="txt">{file.name}</span></>}<X/>
+  </button>
+}
+
+type Props={online:boolean, target:Selection, back:()=>void, draft:Draft, change:(d:Draft)=>void, open:(s:Selection)=>void, refresh:()=>void}
+export function Chat({online,target,back,draft,change,open,refresh}:Props){
+  const {id:threadId,cwd,project}=target
+  const history=useHistory(threadId,online)
+  const options=useQuery<Options>('options',online)
+  const [sheet,setSheet]=useState<'more'|'activity'|'model'|'add'|''>('')
+  const [working,setWorking]=useState(false)
+  const [receipt,setReceipt]=useState('')
+  const [error,setError]=useState('')
+  const feed=useRef<HTMLDivElement>(null)
+  const text=useRef<HTMLTextAreaElement>(null)
+  const fileInput=useRef<HTMLInputElement>(null)
+  const follow=useRef(true)
+  const anchor=useRef(0)
+  const [jump,setJump]=useState(false)
+  const mounted=useRef(true)
+  useEffect(()=>()=>{mounted.current=false},[])
+  useEffect(()=>{
+    if(!receipt)return
+    const timer=setTimeout(()=>setReceipt(''),1800)
+    return ()=>clearTimeout(timer)
+  },[receipt])
+  const close=()=>setSheet('')
+  const items=history.data?.items||[]
+  const phase=history.data?.state || 'idle'
+  const active=running(phase)
+  const remoteTurn=active&&!history.data?.turnId
+  const ready=!!(draft.text.trim()||draft.files.length)
+  const models=options.value?.models||[]
+  const chosen=models.find(m=>m.id===draft.model)||models.find(m=>m.isDefault)||models[0]
+  const tools=options.value?.tools||[]
+  const tool=tools.find(t=>t.id===draft.tool)
+  const patch=(d:Partial<Draft>)=>change({...draft,...d})
+  const scrollEnd=()=>{const el=feed.current;if(el){el.scrollTop=el.scrollHeight;follow.current=true;setJump(false)}}
+  useLayoutEffect(()=>{
+    const ta=text.current
+    if(ta){ta.style.height='38px';ta.style.height=Math.max(ta.scrollHeight,38)+'px'}
+    if(follow.current)scrollEnd()
+  },[draft.text,draft.files])
+  useLayoutEffect(()=>{
+    const el=feed.current
+    if(!el)return
+    if(anchor.current){el.scrollTop+=el.scrollHeight-anchor.current;anchor.current=0}
+    else if(follow.current)scrollEnd()
+  },[history.data])
+
+  const run=async(method:string,params:Record<string,unknown>)=>{
+    if(working)return
+    setWorking(true);setError('');setReceipt('')
+    try {
+      const result=await client.request(method,{threadId:threadId||undefined,...params})
+      setReceipt(method==='send'?'Mac 已收到消息':method==='answer'?'已提交回答':'已请求停止')
+      if(method==='send'){
+        patch({text:'',files:[],tool:undefined})
+        if(!threadId&&mounted.current)open({...target,id:result.threadId,title:draft.text.trim().slice(0,48)||draft.files[0]?.name||'新对话'})
+      }
+      follow.current=true
+      void history.refresh()
+      refresh()
+    }catch(e){setError(errorText(e))}
+    finally {setWorking(false)}
+  }
+  const send=async()=>{
+    if(!ready||working||!online||remoteTurn)return
+    setWorking(true)
+    try {
+      const files=await Promise.all(draft.files.map(encode))
+      if(!mounted.current)return
+      await run('send',{
+        text:draft.text.trim(), files:files.length?files:undefined, cwd:threadId?undefined:cwd,
+        ...(active?{}:{model:draft.model,depth:draft.depth,fast:draft.fast,tool:draft.tool})
+      })
+    }catch(e){setError(errorText(e));setWorking(false)}
+  }
+  const pick=(types:string)=>{
+    close()
+    const file=fileInput.current!
+    file.accept=types;file.value='';file.click()
+  }
+  const addFiles=(files:FileList|null)=>{
+    if(!files)return
+    const next=[...draft.files,...Array.from(files)]
+    if(next.length>16){setError('一次最多附加 16 个文件');return}
+    if(next.some(f=>!photoTypes.split(',').includes(f.type)&&!/\.(pdf|txt|md|markdown|json|csv)$/i.test(f.name))){
+      setError('支持 PNG、JPEG、GIF、WebP、PDF、TXT、Markdown、CSV 和 JSON');return
+    }
+    if(next.reduce((s,f)=>s+f.size,0)>8*1024*1024){setError('附件合计不能超过 8 MB');return}
+    setError('');patch({files:next})
+  }
+  const logs=items.filter(i=>i.kind==='activity'||i.kind==='error')
+  const last=logs.at(-1)
+  return <>
+    <div className="spread chatHead">
+      <IconButton icon={ChevronLeft} label="返回对话" onClick={back} kind=""/>
+      <button className="grow" onClick={()=>setSheet('activity')}>
+        <span className="grow"><span className="chatTitle txt">{target.title}</span>
+          <span className="crumb"><span className="txt">{project||'未归入项目'}</span>
+            {history.data&&<>· <Status state={phase}/></>}<ChevronDown/>
+          </span>
+        </span>
+      </button>
+      <IconButton icon={Ellipsis} label="对话选项" onClick={()=>setSheet('more')} kind=""/>
+    </div>
+    <div className="scroll feed" ref={feed} onScroll={e=>{
+      const el=e.currentTarget
+      follow.current=el.scrollHeight-el.clientHeight-el.scrollTop<56
+      setJump(!follow.current)
+    }}>
+      {history.data?.cursor&&<button className="link wide" disabled={history.busy||!online} onClick={()=>{
+        anchor.current=feed.current?.scrollHeight||0
+        void history.refresh(history.data?.cursor)
+      }}>载入更早的消息</button>}
+      {history.error&&<Problem message={history.error} retry={()=>void history.refresh()} />}
+      {threadId&&!history.data&&history.busy&&<div className="empty">正在同步…</div>}
+      {!threadId&&<div className="empty"><Folder/> {project||'未归入项目'}</div>}
+      {items.map(i=>(i.kind==='question'||i.kind==='approval') ?
+        <Prompt item={i} key={i.id} disabled={!online||working||!i.requestId} answer={a=>void run('answer',{requestId:i.requestId,...a})}/> :
+        <Message item={i} key={i.id}/>)}
+      {active&&<button className="activity status" onClick={()=>setSheet('activity')}><Status state={phase}/><span className="txt">{last?.title}</span><ChevronDown/></button>}
+    </div>
+    {remoteTurn&&<div className="notice">此任务暂时仅可查看，请在 Mac 上操作</div>}
+    {working&&<div role="status" className="notice live">等待 Mac 确认…</div>}
+    {receipt&&!error&&<div role="status" className="notice live"><Check/>{receipt}</div>}
+    {error&&<Problem message={error}/>}
+    <div className="composerWrap">
+      {jump&&<IconButton kind="round jump" label="回到最新消息" icon={ChevronDown} onClick={scrollEnd}/>}
+      <div className="composer">
+        <input type="file" ref={fileInput} hidden multiple onChange={e=>addFiles(e.target.files)}/>
+        {(draft.files.length>0||tool)&&<div className="picks">
+          {draft.files.map((f,k)=><Attachment file={f} key={k} remove={()=>patch({files:draft.files.filter((_,i)=>i!==k)})}/>)}
+          {tool&&<button className="toolChip" onClick={()=>patch({tool:undefined})}><Command/><span className="txt">{tool.name}</span><X/></button>}
+        </div>}
+        <textarea ref={text} rows={1} value={draft.text} disabled={working} aria-label="消息" onChange={e=>patch({text:e.target.value})}
+          placeholder={remoteTurn?'写下草稿…':active?'引导当前任务…':'和 ChatGPT 对话…'}
+          onKeyDown={e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.nativeEvent.isComposing){e.preventDefault();void send()}}}/>
+        <div className="tools">
+          <IconButton icon={Plus} label="附件与插件" disabled={working} onClick={()=>setSheet('add')}/>
+          <div className="grow"/>
+          <button className="model" onClick={()=>setSheet('model')} disabled={working} aria-label="模型、速度和思考深度">
+            <span className="txt">{chosen?.name||'模型'}</span>{draft.fast&&<Zap/>}{draft.depth&&<i>{normalizeDepth(draft.depth)}</i>}<ChevronDown/>
+          </button>
+          {active&&!ready&&!remoteTurn?<IconButton kind="circle stop" icon={Square} label="停止执行" disabled={working||!online} onClick={()=>run('stop',{turnId:history.data?.turnId})}/>
+            :<IconButton kind="circle send" icon={working?RefreshCw:ArrowUp} label="发送" onClick={send} disabled={!online||!ready||working||remoteTurn}/>}
+        </div>
+      </div>
+    </div>
+    {sheet==='add'&&<Sheet title="附件与工具" close={close}>
+      <Row icon={Image} title="照片或拍摄" onClick={()=>pick(photoTypes)}/>
+      <Row icon={Paperclip} title="上传文件" desc="合计不超过 8 MB" onClick={()=>pick(supported)}/>
+      <h4>插件与工具</h4>
+      {options.error&&<Problem message={options.error} retry={()=>void options.run()}/>}
+      {!tools.length&&!options.error&&<div className="details">{options.busy?'正在读取…':'Mac 未提供可用工具'}</div>}
+      {tools.map(t=><Row key={t.id} disabled={active} icon={Command} title={t.name} checked={draft.tool===t.id} onClick={()=>{patch({tool:draft.tool===t.id?undefined:t.id});close()}}/>)}
+    </Sheet>}
+    {sheet==='model'&&<Sheet title="模型与推理" close={close}>
+      {active&&<div className="details">当前任务结束后可更改模型</div>}
+      {options.error&&<Problem message={options.error} retry={()=>void options.run()}/>}
+      {!models.length&&!options.error&&<div className="details">{options.busy?'正在读取…':'使用 Mac 当前设置'}</div>}
+      {models.map(m=><Row key={m.id} disabled={active} icon={Box} title={m.name} checked={m===chosen}
+        onClick={()=>patch({model:m.id,depth:undefined,fast:undefined})}/>)}
+      {!active&&chosen?.fast&&<><h4>速度</h4><Segments options={['标准','快速']} current={draft.fast?1:0} select={n=>patch({model:chosen.id,fast:n===1})}/></>}
+      {!active&&!!chosen?.depths.length&&<><h4>思考深度</h4>
+        <Segments options={chosen.depths.map(normalizeDepth)} current={chosen.depths.indexOf(draft.depth||'')} select={n=>patch({model:chosen.id,depth:chosen.depths[n]})}/></>}
+      <div className="cta"><button className="primary" onClick={close}><Check/>完成</button></div>
+    </Sheet>}
+    {sheet==='more'&&<Sheet title={target.title} close={close}>
+      <Row icon={ListChecks} title="活动详情" onClick={()=>setSheet('activity')}/>
+      <Row icon={Layers} title="模型与推理" desc={chosen?.name} onClick={()=>setSheet('model')}/>
+      <Row icon={SquarePen} title="新建对话" desc={project||'未归入项目'} onClick={()=>{close();open(newSelection(project,cwd))}}/>
+      {threadId&&<Row icon={RefreshCw} title="同步最新消息" onClick={()=>{close();void history.refresh()}}/>}
+    </Sheet>}
+    {sheet==='activity'&&<Sheet title="活动详情" close={close}>
+      {history.data&&<Status state={phase}/>}
+      {logs.length?logs.slice().reverse().map(i=><Message key={i.id} item={i}/>):<div className="details">暂无活动记录</div>}
+    </Sheet>}
+  </>
+}

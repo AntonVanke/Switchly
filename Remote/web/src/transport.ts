@@ -1,0 +1,186 @@
+type Message = Record<string, any>
+type Status = 'unpaired'|'connecting'|'offline'|'waiting'|'online'|'duplicate'|'error'
+type Pending = {resolve:(value:any)=>void;reject:(reason:Error)=>void;timer:number}
+const enc = new TextEncoder(), dec = new TextDecoder()
+function concat(...chunks:Uint8Array[]) {
+  const bytes = new Uint8Array(chunks.reduce((sum,c)=>sum+c.length,0))
+  let offset = 0
+  for (const c of chunks) { bytes.set(c,offset);offset+=c.length }
+  return bytes
+}
+function sign(secret:CryptoKey, tag:number, ...body:Uint8Array[]) {
+  return crypto.subtle.sign('HMAC',secret,concat(Uint8Array.of(tag),...body))
+}
+function iv(seq:number) {
+  const bytes = new Uint8Array(12)
+  new DataView(bytes.buffer).setBigUint64(4,BigInt(seq))
+  return bytes
+}
+async function keyStore(value?:CryptoKey|null):Promise<CryptoKey|null> {
+  const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+    const open=indexedDB.open('switchly-device',1)
+    open.onupgradeneeded=()=>open.result.createObjectStore('pairing')
+    open.onsuccess=()=>resolve(open.result)
+    open.onerror=()=>reject(open.error)
+  })
+  try {
+    return await new Promise<CryptoKey|null>((resolve,reject)=>{
+      const txn=db.transaction('pairing',value===undefined?'readonly':'readwrite')
+      const store=txn.objectStore('pairing')
+      const op=value===undefined?store.get('key'):value?store.put(value,'key'):store.delete('key')
+      txn.oncomplete=()=>resolve(value===undefined?op.result??null:value)
+      txn.onabort=()=>reject(txn.error)
+    })
+  } finally { db.close() }
+}
+
+class Session {
+  sendKey?:CryptoKey
+  receiveKey?:CryptoKey
+  sent=0
+  received=0
+  sending=Promise.resolve()
+  receiving=Promise.resolve()
+  async handshake(secret:CryptoKey,hello:Uint8Array){
+    if(hello.length!==65||hello[0]!==1||!await crypto.subtle.verify('HMAC',secret,hello.slice(33),hello.slice(0,33)))throw new Error()
+    const mac=hello.slice(1,33), phone=crypto.getRandomValues(new Uint8Array(32))
+    const make=async (tag:number,usage:KeyUsage)=>crypto.subtle.importKey('raw',await sign(secret,tag,mac,phone),'AES-GCM',false,[usage])
+    this.sendKey=await make(3,'encrypt')
+    this.receiveKey=await make(4,'decrypt')
+    return concat(Uint8Array.of(2),phone,new Uint8Array(await sign(secret,2,mac,phone)))
+  }
+  async decrypt(frame:Uint8Array){
+    const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:iv(++this.received)},this.receiveKey!,frame.slice())
+    return JSON.parse(dec.decode(clear))
+  }
+  encrypt(bytes:Uint8Array){
+    return crypto.subtle.encrypt({name:'AES-GCM',iv:iv(++this.sent)},this.sendKey!,bytes.slice())
+  }
+}
+
+class RemoteClient {
+  status:Status='unpaired'
+  private ws?:WebSocket
+  private active?:Session
+  private generation=0
+  private retry=0
+  private wake?:number
+  private heartbeat?:number
+  private listeners=new Set<(event:Message)=>void>()
+  private waiting=new Map<string,Pending>()
+  subscribe(fn:(event:Message)=>void){this.listeners.add(fn);return ()=>{this.listeners.delete(fn)}}
+  private emit(e:Message){for(const fn of this.listeners)fn(e)}
+  private set(s:Status){this.status=s;this.emit({event:'connection',status:s})}
+  private invalidate(){
+    this.active=undefined
+    for(const p of this.waiting.values()){clearTimeout(p.timer);p.reject(new Error('连接已断开，请核对最新进度'))}
+    this.waiting.clear()
+  }
+  disconnect(){
+    this.generation++
+    clearTimeout(this.wake);clearInterval(this.heartbeat)
+    this.invalidate()
+    this.ws?.close();this.ws=undefined
+    this.set('offline')
+  }
+  async unpair(){this.disconnect();await keyStore(null);this.set('unpaired')}
+  async pair(link:string){
+    const raw=link.trim()
+    if(!raw.startsWith('#')&&raw.includes('://')&&new URL(raw).origin!==location.origin)throw new Error('配对地址与当前域名不同')
+    const match=raw.match(/(?:^|#pair=)([a-fA-F0-9]{64})$/)
+    if(!match)throw new Error('请粘贴 Mac 上的配对链接')
+    const bytes=Uint8Array.from(match[1].match(/../g)!,s=>parseInt(s,16))
+    const secret=await crypto.subtle.importKey('raw',bytes,{name:'HMAC',hash:'SHA-256'},false,['verify','sign'])
+    bytes.fill(0)
+    this.disconnect()
+    await keyStore(secret)
+    await this.connect()
+  }
+  async connect(){
+    const fragment=location.hash
+    if(fragment.startsWith('#pair=')){
+      history.replaceState(null,'',location.pathname+location.search)
+      try{await this.pair(fragment)}catch{this.set('error')}
+      return
+    }
+    this.disconnect()
+    const epoch=this.generation
+    this.set('connecting')
+    try{
+      const secret=await keyStore()
+      if(epoch!==this.generation)return
+      if(!secret){this.set('unpaired');return}
+      const channel=Array.from(new Uint8Array(await sign(secret,0)),x=>x.toString(16).padStart(2,'0')).join('')
+      if(epoch!==this.generation)return
+      const socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws')
+      this.ws=socket;socket.binaryType='arraybuffer'
+      const valid=()=>epoch===this.generation&&this.ws===socket
+      const timeout=window.setTimeout(()=>{if(valid()&&this.status==='connecting')socket.close()},15000)
+      socket.onopen=()=>{if(valid())socket.send(JSON.stringify({role:'phone',channel}))}
+      socket.onmessage=({data})=>{
+        if(!valid())return
+        if(typeof data==='string'){
+          const msg=JSON.parse(data)
+          if(msg.type!=='peer')return
+          clearTimeout(timeout);clearInterval(this.heartbeat);this.invalidate()
+          this.set('waiting')
+          if(msg.online){
+            const s=new Session()
+            this.active=s
+            this.heartbeat=window.setInterval(()=>{
+              if(this.status!=='online'){socket.close();return}
+              void this.request('ping').catch(()=>socket.close())
+            },20000)
+          }
+          return
+        }
+        const s=this.active
+        if(!s)return
+        s.receiving=s.receiving.then(async()=>{
+          if(!valid()||this.active!==s)return
+          const frame=new Uint8Array(data)
+          if(!s.receiveKey){
+            const answer=await s.handshake(secret,frame)
+            if(valid()&&this.active===s)socket.send(answer)
+            return
+          }
+          const result=await s.decrypt(frame)
+          if(!valid()||this.active!==s)return
+          if(result.event==='ready'){this.retry=0;this.set('online')}
+          else if(result.event)this.emit(result)
+          else {
+            const p=this.waiting.get(result.id);if(!p)return
+            this.waiting.delete(result.id);clearTimeout(p.timer)
+            if(result.error)p.reject(new Error(result.error))
+            else p.resolve(result.result)
+          }
+        }).catch(()=>{if(valid()&&this.active===s)socket.close()})
+      }
+      socket.onclose=ev=>{
+        clearTimeout(timeout)
+        if(!valid())return
+        this.ws=undefined;this.invalidate();clearInterval(this.heartbeat)
+        this.set(ev.code===4009?'duplicate':'offline')
+        this.wake=window.setTimeout(()=>void this.connect(),ev.code===4009?15000:Math.min(15000,1000*2**this.retry++))
+      }
+    }catch{if(epoch===this.generation)this.set('error')}
+  }
+  request(method:string,params:Record<string,unknown>={}):Promise<any>{
+    const socket=this.ws,s=this.active
+    if(!socket||!s?.sendKey||this.status!=='online')return Promise.reject(new Error('Mac 未连接'))
+    const id=crypto.randomUUID(), bytes=enc.encode(JSON.stringify({id,method,params}))
+    if(bytes.length>16*1024*1024-16)return Promise.reject(new Error('附件过大，请分批发送'))
+    return new Promise((resolve,reject)=>{
+      const timer=window.setTimeout(()=>{
+        this.waiting.delete(id);reject(new Error('未收到回复，请核对最新进度'))
+      },method==='ping'?10000:45000)
+      this.waiting.set(id,{resolve,reject,timer})
+      s.sending=s.sending.then(async()=>{
+        if(this.active!==s||!this.waiting.has(id))return
+        const msg=await s.encrypt(bytes)
+        if(this.active===s)socket.send(msg)
+      }).catch(()=>socket.close())
+    })
+  }
+}
+export const client=new RemoteClient()

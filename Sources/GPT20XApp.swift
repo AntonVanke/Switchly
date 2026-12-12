@@ -77,6 +77,7 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake),
                                                           name: NSWorkspace.didWakeNotification, object: nil)
         model.startMonitoring()
+        model.remote.restore()
         model.updater.scheduleChecks()
         workspaceWindow.restoreMissingPortraits()
         // AppKit attaches the status button to its window after finishing launch.
@@ -88,6 +89,7 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         avatarTask?.cancel()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         model.stopMonitoring()
+        model.remote.shutdown()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

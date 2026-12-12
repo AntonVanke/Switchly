@@ -1,0 +1,232 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"regexp"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"golang.org/x/time/rate"
+)
+
+const (
+	maxFrame      = 16 << 20
+	mac           = 0
+	phone         = 1
+	heartbeat     = 20 * time.Second
+	idle          = 65 * time.Second
+	transferLimit = 60 * time.Second
+)
+
+var channelPattern = regexp.MustCompile("^[0-9a-f]{64}$")
+
+type relay struct {
+	mu        sync.Mutex
+	rooms     map[string]*room
+	slots     chan struct{}
+	upgrades  *rate.Limiter
+	bandwidth *rate.Limiter
+}
+
+type room struct {
+	refs  int // Protected by relay.mu to keep all socket I/O outside the global lock.
+	mu    sync.Mutex
+	peers [2]*websocket.Conn
+}
+
+func newRelay() *relay {
+	return &relay{
+		rooms:     make(map[string]*room),
+		slots:     make(chan struct{}, 128),
+		upgrades:  rate.NewLimiter(8, 40),
+		bandwidth: rate.NewLimiter(16<<20, 4*maxFrame),
+	}
+}
+
+func (h *relay) acquire(channel string) (*room, func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := h.rooms[channel]
+	if r == nil {
+		r = &room{}
+		h.rooms[channel] = r
+	}
+	r.refs++
+	return r, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		r.refs--
+		if r.refs == 0 {
+			delete(h.rooms, channel)
+		}
+	}
+}
+
+func reject(ws *websocket.Conn, code int, reason string) {
+	ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second))
+}
+
+func status(ws *websocket.Conn, online bool) bool {
+	ws.SetWriteDeadline(time.Now().Add(4 * time.Second))
+	if err := ws.WriteJSON(map[string]any{"type": "peer", "online": online}); err != nil {
+		ws.Close()
+		return false
+	}
+	return true
+}
+
+func (r *room) join(role int, ws *websocket.Conn) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.peers[role] != nil {
+		reject(ws, 4009, "role occupied")
+		return false
+	}
+	other := r.peers[1-role]
+	if !status(ws, other != nil) {
+		return false
+	}
+	r.peers[role] = ws
+	if other != nil {
+		status(other, true)
+	}
+	return true
+}
+
+func (r *room) leave(role int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.peers[role] = nil
+	if other := r.peers[1-role]; other != nil {
+		status(other, false)
+	}
+}
+
+// Serialize status changes and binary messages per pair. Streaming bounds memory
+// and applies backpressure to the sender even for large encrypted attachments.
+func (r *room) forward(role int, src io.Reader, limit *rate.Limiter, buf []byte) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	other := r.peers[1-role]
+	if other == nil {
+		return true
+	}
+	other.SetWriteDeadline(time.Now().Add(transferLimit))
+	dst, err := other.NextWriter(websocket.BinaryMessage)
+	if err != nil {
+		other.Close()
+		return false
+	}
+	for {
+		n, readErr := src.Read(buf)
+		if n > 0 {
+			if !limit.AllowN(time.Now(), n) {
+				reject(r.peers[role], websocket.CloseTryAgainLater, "rate limited")
+				other.Close()
+				return false
+			}
+			if _, err := dst.Write(buf[:n]); err != nil {
+				other.Close()
+				return false
+			}
+		}
+		if readErr == io.EOF {
+			return dst.Close() == nil
+		}
+		if readErr != nil {
+			// An incomplete authenticated frame must never be delivered as complete.
+			other.Close()
+			return false
+		}
+	}
+}
+
+func ping(ws *websocket.Conn, done <-chan struct{}) {
+	ticker := time.NewTicker(heartbeat)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
+				ws.Close()
+				return
+			}
+		}
+	}
+}
+
+func (h *relay) connect(w http.ResponseWriter, req *http.Request, authorized bool) {
+	if !h.upgrades.Allow() {
+		http.Error(w, "rate limited", http.StatusTooManyRequests)
+		return
+	}
+	select {
+	case h.slots <- struct{}{}:
+		defer func() { <-h.slots }()
+	default:
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
+	upgrader := websocket.Upgrader{
+		HandshakeTimeout: 5 * time.Second,
+		CheckOrigin:      func(*http.Request) bool { return true }, // Validated against the configured public origin in routes.
+	}
+	ws, err := upgrader.Upgrade(w, req, nil)
+	if err != nil {
+		return
+	}
+	defer ws.Close()
+	ws.SetReadDeadline(time.Now().Add(8 * time.Second))
+	ws.SetReadLimit(1024)
+	kind, data, err := ws.ReadMessage()
+	var hello struct{ Role, Channel string }
+	if err != nil || kind != websocket.TextMessage || json.Unmarshal(data, &hello) != nil ||
+		!channelPattern.MatchString(hello.Channel) || (hello.Role != "phone" && hello.Role != "mac") {
+		reject(ws, websocket.ClosePolicyViolation, "invalid handshake")
+		return
+	}
+	role := phone
+	if hello.Role == "mac" {
+		if !authorized {
+			reject(ws, websocket.ClosePolicyViolation, "authorization required")
+			return
+		}
+		role = mac
+	}
+	r, release := h.acquire(hello.Channel)
+	defer release()
+	if !r.join(role, ws) {
+		return
+	}
+	defer r.leave(role)
+	ws.SetReadLimit(maxFrame)
+	ws.SetPongHandler(func(string) error { return ws.SetReadDeadline(time.Now().Add(idle)) })
+	ws.SetReadDeadline(time.Now().Add(idle))
+	done := make(chan struct{})
+	defer close(done)
+	go ping(ws, done)
+	messages := rate.NewLimiter(180, 360)
+	buf := make([]byte, 32<<10)
+	for {
+		kind, src, err := ws.NextReader()
+		if err != nil {
+			return
+		}
+		if kind != websocket.BinaryMessage {
+			reject(ws, websocket.CloseUnsupportedData, "expected binary")
+			return
+		}
+		if !messages.Allow() {
+			reject(ws, websocket.CloseTryAgainLater, "rate limited")
+			return
+		}
+		if !r.forward(role, src, h.bandwidth, buf) {
+			return
+		}
+	}
+}

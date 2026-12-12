@@ -3,7 +3,10 @@ import SwiftUI
 
 @MainActor
 final class WorkspaceSettingsModel: ObservableObject {
-    enum Pane: String { case display, accounts, updates }
+    enum Pane: String { case display, accounts, remote, updates }
+    @Published var remote = RemoteSettingsState()
+    var pair: (String, String) -> Void = { _, _ in }
+    var revoke: () -> Void = {}
 
     @Published var pane: Pane = .display
     @Published var preferences = WorkspaceSettingsPreferences()
@@ -51,6 +54,7 @@ struct WorkspaceSettingsView: View {
                 Picker("设置分类", selection: $model.pane) {
                     Text("显示").tag(WorkspaceSettingsModel.Pane.display)
                     Text("账号").tag(WorkspaceSettingsModel.Pane.accounts)
+                    Text("手机控制").tag(WorkspaceSettingsModel.Pane.remote)
                     Text("更新").tag(WorkspaceSettingsModel.Pane.updates)
                 }
                 .labelsHidden().pickerStyle(.segmented).fixedSize()
@@ -61,6 +65,7 @@ struct WorkspaceSettingsView: View {
                 switch model.pane {
                 case .display: displaySections
                 case .accounts: accountSection
+                case .remote: RemoteSettingsView(model: model)
                 case .updates: updateSection
                 }
             }

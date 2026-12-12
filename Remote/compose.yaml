@@ -1,0 +1,32 @@
+name: switchly-remote
+services:
+  relay:
+    build: .
+    environment:
+      SWITCHLY_DOMAIN: ${SWITCHLY_DOMAIN:?Set SWITCHLY_DOMAIN to your hostname}
+      SWITCHLY_MAC_TOKEN: ${SWITCHLY_MAC_TOKEN:-}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SWITCHLY_HTTP_PORT:-18080}:8080"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      - relay
+    environment:
+      SWITCHLY_DOMAIN: ${SWITCHLY_DOMAIN:?Set SWITCHLY_DOMAIN to your hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+volumes:
+  caddy_data:
+  caddy_config:

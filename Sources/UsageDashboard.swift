@@ -11,6 +11,8 @@ struct UsageTarget: Equatable, Sendable {
 
 @MainActor
 final class UsageDashboard: ObservableObject {
+    private var visibleOnMac = false
+    private var visibleOnPhone = false
     @Published private(set) var reports: [Int: AccountUsage] = [:]
     @Published private(set) var failed = Set<Int>()
     @Published private(set) var loading = false
@@ -47,7 +49,8 @@ final class UsageDashboard: ObservableObject {
         return (try? JSONDecoder().decode([Int: AccountUsage].self, from: bytes)) ?? [:]
     }
 
-    func open(targets: [UsageTarget], isSwitching: Bool) {
+    func open(targets: [UsageTarget], isSwitching: Bool, mobile: Bool = false) {
+        if mobile { visibleOnPhone = true } else { visibleOnMac = true }
         configure(targets, isSwitching: isSwitching, force: true)
         guard localTask == nil else { return }
         localTask = Task { [weak self, meter] in
@@ -133,7 +136,9 @@ final class UsageDashboard: ObservableObject {
         } catch { return } // A failed optional cache write leaves the live report usable.
     }
 
-    func stop() {
+    func stop(mobile: Bool = false) {
+        if mobile { visibleOnPhone = false } else { visibleOnMac = false }
+        guard !visibleOnMac && !visibleOnPhone else { return }
         generation = UUID()
         officialTask?.cancel()
         localTask?.cancel()

@@ -31,6 +31,7 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         let busy: Bool
         let removalNotice: String?
         let update: UpdateState
+        let remote: RemoteSettingsState
     }
     private var lastSettings: SettingsState?
     private var connection: WorkspaceConnection?
@@ -49,6 +50,7 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         self.defaults = defaults
         self.model = model
         self.executable = executable
+        model.remote.onChange = { [weak self] in self?.updateSettings() }
     }
 
     func showSettings() throws { try present(WorkspaceDisplayCommand(kind: "settings")) }
@@ -158,6 +160,10 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
 
     private func receive(_ event: WorkspaceReply) {
         switch event.kind {
+        case "remotePair":
+            model.remote.pair(host: event.relayHost ?? "", token: event.relayToken ?? "")
+        case "remoteRevoke":
+            model.remote.revoke()
         case "verificationBackup":
             guard let request = event.backup, let channel = connection else { return }
             model.handleVerificationBackup(request, showingOwnerCheck: { [weak self, weak channel] showing in
@@ -246,10 +252,12 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
 
     private func updateSettings() {
         let state = SettingsState(preferences: WorkspaceSettingsPreferences(defaults: defaults),
-                                  busy: model.busy, removalNotice: model.removalNotice, update: model.updater.state)
+                                  busy: model.busy, removalNotice: model.removalNotice, update: model.updater.state,
+                                  remote: model.remote.state)
         guard state != lastSettings, let connection else { return }
         connection.send(WorkspaceDisplayCommand(kind: "settingsState", preferences: state.preferences,
-                                               settingsBusy: state.busy, removalNotice: state.removalNotice, update: state.update))
+                                               settingsBusy: state.busy, removalNotice: state.removalNotice,
+                                               update: state.update, remote: state.remote))
         lastSettings = state
     }
 

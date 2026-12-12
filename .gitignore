@@ -4,3 +4,8 @@
 *.switchly2fa
 accounts-v2.json
 auth.json
+Remote/.env
+Remote/relay/switchly-relay
+Remote/web/node_modules/
+Remote/web/dist/
+Remote/web/*.tsbuildinfo

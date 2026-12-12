@@ -21,6 +21,14 @@ open dist/Switchly.dmg
 
 点击「… → 检查更新」可随时手动检查。「设置 → 更新」可查看当前版本、上次检查时间，或关闭自动检查。使用 v0.19.2 及更早版本的用户需先手动安装一次[最新版](https://github.com/AntonVanke/Switchly/releases/latest/download/Switchly.dmg)。
 
+## 手机控制
+
+在自己的服务器上[部署 Switchly Remote](Remote/README.md)，然后在 Mac 打开「设置 → 手机控制」，填写中继域名，点「生成配对码」。用手机相机扫码，或将配对链接粘贴到手机网页。Mac 和 Switchly 需保持在线。配对链接包含设备密钥，请勿分享。
+
+手机可查看账号额度、重置时间和用量趋势，切换 Mac 上的账号，查看本地 Codex 项目与对话，发消息、附加图片或文件，以及回答已转发的问题和审批。模型、推理档位、速度和工具取决于本机 Codex 提供的选项。
+
+实时控制取决于桌面端是否共享当前任务。无法接入共享服务时，Switchly 通过独立的 Codex 进程处理手机任务。其他进程独占的活动任务可查看已保存的进度，待处理请求需在原窗口回答。普通 ChatGPT 网页聊天、部分桌面专用组件和后台通知尚未接入。
+
 ## 添加与切换
 
 <img src="docs/screenshots/accounts.png" width="486" alt="Switchly 菜单栏账号面板，显示当前登录账号、各账号剩余额度和下次重置时间">

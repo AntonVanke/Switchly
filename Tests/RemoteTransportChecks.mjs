@@ -1,0 +1,50 @@
+import { strict as assert } from 'node:assert'
+import { client } from '../Remote/web/src/transport.ts'
+
+const port=Number(process.argv[2])
+assert.ok(port>0 && port<65536)
+const link = new URL('http://127.0.0.1:'+port+'/#pair='+Buffer.from(Array.from({length:32},(_,i)=>i)).toString('hex'))
+globalThis.window=globalThis
+globalThis.location=link
+globalThis.history={replaceState(){ link.hash='' }}
+let key
+globalThis.indexedDB={open(){
+  const db={close(){},transaction(){
+    const tx={objectStore:()=>({
+      get(){return {result:key}},put(v){key=v;return {}},delete(){key=null;return {}}
+    })}
+    queueMicrotask(()=>tx.oncomplete())
+    return tx
+  }}
+  const op={result:db}
+  queueMicrotask(()=>op.onsuccess())
+  return op
+}}
+let notifications=0
+client.subscribe(e=>{if(e.event==='thread') notifications++})
+const wait=async()=>{
+  for(let i=0;i<100;i++){
+    if(client.status==='online')return
+    await new Promise(resolve=>setTimeout(resolve,100))
+  }
+  throw new Error('Connection timed out in state '+client.status)
+}
+try{
+  await client.connect()
+  await wait()
+  assert.equal(key.extractable,false)
+  assert.equal(link.hash,'')
+  const payload={text:'测试',data:'A'.repeat(2**20)}
+  assert.deepEqual(await client.request('echo',payload),payload)
+  const tests=Array.from({length:8},(_,i)=>({index:i}))
+  assert.deepEqual(await Promise.all(tests.map(x=>client.request('echo',x))),tests)
+  assert.equal(notifications,9)
+  client.disconnect()
+  await new Promise(resolve=>setTimeout(resolve,250))
+  await client.connect()
+  await wait()
+  assert.deepEqual(await client.request('echo',{reconnect:true}),{reconnect:true})
+  await client.unpair()
+  assert.equal(key,null)
+  console.log('Mobile + relay + Swift passed, including file, reconnect and unpair')
+}finally{ client.disconnect() }

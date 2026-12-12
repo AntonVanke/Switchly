@@ -10,6 +10,10 @@ fi
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/gpt20x-check.XXXXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 compiler=(/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macosx14.0")
+"${compiler[@]}" Sources/RemoteWire.swift Tests/RemoteWireChecks.swift -o "$scratch/remote-wire-check"
+"$scratch/remote-wire-check"
+"${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteCodexChecks.swift -o "$scratch/remote-codex-check"
+"$scratch/remote-codex-check"
 
 cp scripts/InstallUpdate.swift "$scratch/main.swift"
 /usr/bin/xcrun swiftc -D INSTALL_UPDATE_CHECKS "$scratch/main.swift" Shared/UpdateVersion.swift Sources/DockShortcuts.swift Tests/InstallUpdateChecks.swift -o "$scratch/update-check"

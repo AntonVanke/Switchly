@@ -1,0 +1,15 @@
+**
+!relay/
+!relay/*.go
+!relay/go.mod
+!relay/go.sum
+!web/
+!web/package.json
+!web/package-lock.json
+!web/index.html
+!web/tsconfig*.json
+!web/vite.config.*
+!web/src/
+!web/src/**
+!web/public/
+!web/public/**
