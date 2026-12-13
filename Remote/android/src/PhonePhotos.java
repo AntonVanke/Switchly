@@ -139,8 +139,8 @@ final class PhonePhotos {
             JSONArray keys = new JSONArray();
             Uri root = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
             Bundle args = new Bundle();
-            args.putStringArray(android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS, new String[]{MediaStore.Images.Media.DATE_ADDED,MediaStore.Images.Media._ID});
-            args.putInt(android.content.ContentResolver.QUERY_ARG_SORT_DIRECTION,android.content.ContentResolver.QUERY_SORT_DIRECTION_DESCENDING);
+            args.putString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER,
+                MediaStore.Images.Media.DATE_ADDED + " DESC, " + MediaStore.Images.Media._ID + " DESC");
             args.putInt(android.content.ContentResolver.QUERY_ARG_LIMIT,60);
             try (Cursor cursor = app.getContentResolver().query(root,new String[]{MediaStore.Images.Media._ID},args,null)) {
                 while (cursor != null && cursor.moveToNext() && keys.length() < 60) {
