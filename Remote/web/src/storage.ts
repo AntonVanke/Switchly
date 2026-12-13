@@ -1,9 +1,12 @@
-import type {Draft} from './data'
+import type {Draft,History,Thread} from './data'
 import type {Selection} from './Conversations'
 
 const enc=new TextEncoder(),dec=new TextDecoder()
 const lifetime=7*86400_000
-const maxSize=64*1024*1024
+const maxSize=192*1024*1024
+const chunkSize=1024*1024
+type Manifest={revision:string,parts:number[]}
+type CacheRecord<T>={value:T,savedAt:number}
 const hex=(bytes:ArrayBuffer)=>Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('')
 type Envelope={iv:Uint8Array<ArrayBuffer>,bytes:ArrayBuffer}
 type ImageInfo={id:string,used:number,size:number}
@@ -39,9 +42,11 @@ export class DeviceStorage{
   private open(){
     if(this.removed)throw Error('已解除配对')
     return this.db??=new Promise<IDBDatabase>((resolve,reject)=>{
-      const op=indexedDB.open(this.name,1)
+      const op=indexedDB.open(this.name,2)
       op.onupgradeneeded=()=>{
-        for(const store of ['drafts','files','images','usage'])op.result.createObjectStore(store)
+        for(const store of ['drafts','files','images','usage','chunks','recent','activity']){
+          if(!op.result.objectStoreNames.contains(store))op.result.createObjectStore(store)
+        }
       }
       op.onerror=()=>{this.db=undefined;reject(op.error)}
       op.onsuccess=()=>{
@@ -89,7 +94,7 @@ export class DeviceStorage{
     const target:Selection=JSON.parse(dec.decode(await this.unseal('@editor',meta)))
     const name=target.id||'new:'+(target.cwd||'')
     const draft=await this.draft(name)
-    if(draft&&(draft.text||draft.files.length||draft.tool))return {target,name,draft}
+    if(draft&&(draft.text||draft.files.length||draft.tool||draft.plan))return {target,name,draft}
   }
 
   async draft(name:string):Promise<Draft|undefined>{
@@ -97,14 +102,27 @@ export class DeviceStorage{
     const id=await this.draftID(name)
     const [meta,attachments]=await transaction(await this.open(),['drafts','files'],'readonly',tx=>{
       const header=tx.objectStore('drafts').get(id),files=tx.objectStore('files').get(id)
-      return ()=>[header.result,files.result] as [Envelope|undefined,Envelope[]|undefined]
+      return ()=>[header.result,files.result] as [Envelope|undefined,Manifest|Envelope[]|undefined]
     })
     if(!meta)return
     const header:Saved=JSON.parse(dec.decode(await this.unseal(id,meta)))
-    const files=await Promise.all(header.files.map(async(f,i)=>{
-      const data=await this.unseal(id+'/'+i,attachments![i])
-      return new File([data],f.name,{type:f.type,lastModified:f.lastModified})
-    }))
+    const files:File[]=[]
+    for(const [i,f] of header.files.entries()){
+      const parts:BlobPart[]=[]
+      if(!attachments)throw Error('附件已失效')
+      if(Array.isArray(attachments))parts.push(await this.unseal(id+'/'+i,attachments[i]))
+      else{
+        for(let p=0;p<attachments.parts[i];p++){
+          const key=id+'/'+attachments.revision+'/'+i+'/'+p
+          const chunk=await transaction(await this.open(),['chunks'],'readonly',tx=>{
+            const op=tx.objectStore('chunks').get(key)
+            return ()=>op.result as Envelope
+          })
+          parts.push(new Blob([await this.unseal(key,chunk)]))
+        }
+      }
+      files.push(new File(parts,f.name,{type:f.type,lastModified:f.lastModified}))
+    }
     this.savedFiles.set(name,files)
     return {...header,files}
   }
@@ -113,21 +131,51 @@ export class DeviceStorage{
       if(this.writers.get(name)!==task)return
       const id=await this.draftID(name)
       const {files,...rest}=draft
-      const keep=!!(rest.text||files.length||rest.tool||rest.model)
+      const keep=!!(rest.text||files.length||rest.tool||rest.model||rest.plan)
       const meta=keep?await this.seal(id,enc.encode(JSON.stringify({...rest,
         files:files.map(({name,type,lastModified})=>({name,type,lastModified}))}))):undefined
       const prev=this.savedFiles.get(name)
       const changed=!prev||prev.length!==files.length||files.some((file,i)=>file!==prev[i])
-      const data=changed?await Promise.all(files.map(async(f,i)=>
-        this.seal(id+'/'+i,new Uint8Array(await f.arrayBuffer())))):undefined
-      const write=async()=>transaction(await this.open(),['drafts','files'],'readwrite',tx=>{
-        const headers=tx.objectStore('drafts'),attachments=tx.objectStore('files')
-        if(meta)headers.put(meta,id)
-        else headers.delete(id)
-        if(data?.length)attachments.put(data,id)
-        else if(!files.length)attachments.delete(id)
-        return ()=>{}
-      })
+      const db=await this.open()
+      const range=(revision:string)=>IDBKeyRange.bound(id+'/'+revision+'/',id+'/'+revision+'/\uffff')
+      const write=async()=>{
+        const revision=crypto.randomUUID()
+        const parts:number[]=[]
+        try{
+          if(changed)for(const [i,file] of files.entries()){
+            parts.push(Math.ceil(file.size/chunkSize))
+            for(let p=0;p<parts[i];p++){
+              const key=id+'/'+revision+'/'+i+'/'+p
+              const bytes=await file.slice(p*chunkSize,(p+1)*chunkSize).arrayBuffer()
+              const payload=await this.seal(key,new Uint8Array(bytes))
+              await transaction(db,['chunks'],'readwrite',tx=>{
+                tx.objectStore('chunks').put(payload,key)
+                return ()=>{}
+              })
+            }
+          }
+          await transaction(db,['drafts','files','chunks'],'readwrite',tx=>{
+            const headers=tx.objectStore('drafts'),attachments=tx.objectStore('files')
+            if(meta)headers.put(meta,id)
+            else headers.delete(id)
+            if(changed||!files.length){
+              const old=attachments.get(id)
+              old.onsuccess=()=>{
+                if(old.result?.revision)tx.objectStore('chunks').delete(range(old.result.revision))
+              }
+              if(files.length)attachments.put({revision,parts},id)
+              else attachments.delete(id)
+            }
+            return ()=>{}
+          })
+        }catch(error){
+          await transaction(db,['chunks'],'readwrite',tx=>{
+            tx.objectStore('chunks').delete(range(revision))
+            return ()=>{}
+          }).catch(()=>{})
+          throw error
+        }
+      }
       try{await write()}catch(e){
         if(!(e instanceof DOMException&&e.name==='QuotaExceededError'))throw e
         await this.clearImages()
@@ -137,6 +185,64 @@ export class DeviceStorage{
       else this.savedFiles.delete(name)
     }).finally(()=>{if(this.writers.get(name)===task)this.writers.delete(name)})
     this.writers.set(name,task)
+    return task
+  }
+
+  private async readRecent<T>(name:string){
+    const id=await this.draftID('recent/'+name)
+    const data=await transaction(await this.open(),['recent'],'readonly',tx=>{
+      const op=tx.objectStore('recent').get(id)
+      return ()=>op.result as Envelope|undefined
+    })
+    if(!data)return
+    const entry:CacheRecord<T>=JSON.parse(dec.decode(await this.unseal(id,data)))
+    if(Date.now()-entry.savedAt<=lifetime)return entry
+  }
+  recentThreads(){return this.readRecent<Thread[]>('@threads')}
+  recentPage(id:string){return this.readRecent<History>(id)}
+  async detail(thread:string,key:string){
+    return (await this.readRecent<string>('detail/'+thread+'/'+key))?.value
+  }
+  rememberDetail(thread:string,key:string,text:string){
+    return this.remember('detail/'+thread+'/'+key,text)
+  }
+  remember(name:string,value:History|Thread[]|string,savedAt=Date.now(),partial=false){
+    const key='recent/'+name
+    const task=(this.writers.get(key)??Promise.resolve()).catch(()=>{}).then(async()=>{
+      if(this.writers.get(key)!==task)return
+      const id=await this.draftID(key)
+      if(partial&&typeof value!=='string'&&!Array.isArray(value)){
+        const old=await this.recentPage(name).catch(()=>undefined)
+        if(old&&old.savedAt>=savedAt)return
+        if(old&&value.items.length){
+          const first=value.items[0].id
+          const index=old.value.items.findIndex(i=>i.id===first)
+          if(index>0)value={...value,items:[...old.value.items.slice(0,index),...value.items]}
+        }
+      }
+      const bytes=enc.encode(JSON.stringify({savedAt,value}))
+      const payload=await this.seal(id,bytes)
+      const size=payload.bytes.byteLength
+      await transaction(await this.open(),['recent','activity'],'readwrite',tx=>{
+        const activity=tx.objectStore('activity'),pages=tx.objectStore('recent')
+        const rows=activity.getAll()
+        rows.onsuccess=()=>{
+          const entries=rows.result as ImageInfo[]
+          if(entries.some(e=>e.id===id&&e.used>savedAt))return
+          let total=size
+          for(const item of entries.sort((a,b)=>b.used-a.used)){
+            if(item.id===id)continue
+            if(Date.now()-item.used>lifetime||total+item.size>64*1024*1024){
+              activity.delete(item.id);pages.delete(item.id)
+            }else total+=item.size
+          }
+          pages.put(payload,id)
+          activity.put({id,used:savedAt,size},id)
+        }
+        return ()=>{}
+      })
+    }).finally(()=>{if(this.writers.get(key)===task)this.writers.delete(key)})
+    this.writers.set(key,task)
     return task
   }
 
@@ -170,7 +276,7 @@ export class DeviceStorage{
         let total=size,count=1
         for(const item of (rows.result as ImageInfo[]).sort((a,b)=>b.used-a.used)){
           if(item.id===id)continue
-          if(now-item.used>lifetime||total+item.size>maxSize||count>=512){
+          if(now-item.used>lifetime||total+item.size>maxSize||count>=2048){
             usage.delete(item.id);images.delete(item.id)
           }else{total+=item.size;count++}
         }

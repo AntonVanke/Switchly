@@ -47,6 +47,30 @@ struct RemoteWireChecks {
         precondition(envelope != other && !envelope.contains("draft accepted"))
         let duplicate = try recent.encode()
         precondition(duplicate == nil)
+        let activity = (0..<150).map { i -> [String:Any] in
+            ["id":"activity\(i)", "kind":"activity","text":"命令", "detail":String(repeating:"a", count:1200)]
+        }
+        let answer: [String:Any] = ["id":"q","kind":"question","questions":[["id":"1","question":"日期？"]],
+                                     "answered":"今天","answers":["1":"今天"],"requestId":"private"]
+        precondition(recent.record(method:"thread", params:["threadId":id],result:["items":activity + [answer]]))
+        let full = try recent.encode(limit:2 << 20)!
+        let rootObject = try JSONSerialization.jsonObject(with:full) as! [String:Any]
+        let pages = rootObject["pages"] as! [String:[String:Any]]
+        let history = pages[id]!["items"] as! [[String:Any]]
+        precondition(full.count > 128 << 10 && history.count == 151)
+        precondition(history.last?["answered"] as? String == "今天" && history.last?["requestId"] == nil)
+        precondition(recent.record(method:"threads", params:[:], result:["threads":[["id":id,"project":"Studio","state":"paused"]]]))
+        let followUp = ["id":"follow-up","kind":"assistant","text":"new reply"]
+        precondition(recent.record(method:"thread",params:["threadId":id,"prefetch":true],result:["items":[answer,followUp]]))
+        let warmed = try JSONSerialization.jsonObject(with:recent.encode(limit:2 << 20)!) as! [String:Any]
+        let page = (warmed["pages"] as! [String:[String:Any]])[id]!
+        let merged = page["items"] as! [[String:Any]]
+        precondition(merged.count == 152 && merged.last?["id"] as? String == "follow-up")
+        precondition(page["state"] as? String == "paused" && page["project"] as? String == "Studio")
+        precondition(recent.record(method:"thread",params:["threadId":id],result:["items":activity]))
+        let compatible = try recent.encode()!
+        let wrapped = try mac.snapshot(compatible)
+        precondition(wrapped.utf8.count < 128 << 10)
         print("Remote encryption, replay, snapshot filtering and integrity checks passed")
         if CommandLine.arguments.count == 2 {
             let port = Int(CommandLine.arguments[1])!

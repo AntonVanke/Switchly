@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useRef, useState} from 'react'
-import {client} from './transport'
+import {cachedHistory,client} from './transport'
 import {errorText} from './ui'
 
 export type Phase = 'idle'|'running'|'thinking'|'waiting'|'reconnecting'|'failed'|'paused'
@@ -11,13 +11,14 @@ export type Item = {
   id:string, kind:'user'|'assistant'|'activity'|'question'|'approval'|'error'|'image', text:string,
   streaming?:boolean, category?:'read'|'command'|'change'|'image', files?:string[],
   attachments?:Attachment[],resource?:string,detailKey?:string,blocks?:Record<string,{language:string,lines:number}>,
-  title?:string, detail?:string, src?:string, requestId?:string, answered?:string, questions?:Question[], decisions?:string[]
+  title?:string, detail?:string, src?:string, requestId?:string, answered?:string, answers?:Record<string,string>, replyTo?:string, questions?:Question[], decisions?:string[]
 }
 export type History = TaskTime & {
   items:Item[], state:Phase, turnId?:string, cursor?:string, project?:string, revision?:string,
-  model?:string, fast?:boolean, depth?:string, canQueue?:boolean, canSteer?:boolean, steerTurnId?:string, queued?:string[]
+  model?:string, fast?:boolean, depth?:string, canQueue?:boolean, canSteer?:boolean, steerTurnId?:string, resumeTurnId?:string, queued?:string[]
 }
-export type Options = {models:{id:string, name:string, depths:string[], fast:boolean, isDefault?:boolean}[], tools:{id:string, name:string}[]}
+export type Tool = {id:string,name:string,description?:string,category?:'app'|'skill'|'plugin'}
+export type Options = {plan?:boolean,models:{id:string, name:string, depths:string[], fast:boolean, isDefault?:boolean}[], tools?:Tool[]}
 export type Unit = '5h'|'7d'|'month'
 export type Account = {
   id:number, name:string, plan:string, current:boolean, authorized:boolean, recommended:boolean, expiresAt?:number,
@@ -25,11 +26,11 @@ export type Account = {
 }
 export type Accounts = {accounts:Account[], busy:boolean, progress:string, notice?:string, autoSwitch:boolean, resumeEnabled:boolean, host:string}
 export type Usage = {series:{id:number, daily:Record<string,number>}[], loading:boolean, localToday?:number}
-export type Draft = {text:string, model?:string, depth?:string, fast?:boolean, tool?:string, files:File[]}
+export type Draft = {text:string, model?:string, depth?:string, fast?:boolean, tool?:string, toolName?:string, plan?:boolean, files:File[]}
 
 export const running = (s:Phase) => ['running','thinking','reconnecting'].includes(s)
 
-export function useQuery<T>(method:string, enabled:boolean, period = 0, cacheMs = 0) {
+export function useQuery<T>(method:string, enabled:boolean, period = 0, cacheMs = 0, threadId?:string) {
   const [value, setValue] = useState<T>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -39,13 +40,13 @@ export function useQuery<T>(method:string, enabled:boolean, period = 0, cacheMs 
     const seq = ++serial.current
     setBusy(true)
     try {
-      const data:T = await client.request(name,params)
+      const data:T = await (name==='models'?client.request('options',{modelsOnly:true}):client.request(name,threadId?{...params,threadId}:params))
       if(seq === serial.current){ setValue(data); fetched.current=Date.now(); setError('') }
       return data
     } catch(e) {
       if(seq === serial.current) setError(errorText(e))
     } finally { if(seq === serial.current) setBusy(false) }
-  }, [method])
+  }, [method,threadId])
   useEffect(() => {
     if(!enabled){setBusy(false);return}
     const listener=()=>{if (!document.hidden && Date.now()-fetched.current>=cacheMs) void run()}
@@ -82,8 +83,82 @@ function updateList(rows:Thread[], e:ThreadEvent) {
 }
 function byTime(a:Thread,b:Thread){return b.updatedAt-a.updatedAt}
 
-export function useThreads(online:boolean) {
+function useLocalHistory(name:string,value?:Thread[]|History) {
+  const local=client.local
+  const flush=useRef<()=>void>(()=>{})
+  const timer=useRef<number|undefined>(undefined)
+  useEffect(()=>{
+    const save=()=>{
+      clearTimeout(timer.current)
+      timer.current=undefined
+      flush.current()
+      flush.current=()=>{}
+    }
+    const hidden=()=>{if(document.hidden)save()}
+    document.addEventListener('visibilitychange',hidden)
+    window.addEventListener('pagehide',save)
+    flush.current=()=>{}
+    return ()=>{
+      save()
+      document.removeEventListener('visibilitychange',hidden)
+      window.removeEventListener('pagehide',save)
+    }
+  },[local,name])
+  useEffect(()=>{
+    if(!name||!value||!local)return
+    const savedAt=Date.now()
+    flush.current=()=>{
+      void local.remember(name,Array.isArray(value)?value:cachedHistory(value,savedAt),savedAt).then(()=>{
+        if(Array.isArray(value))client.noteLocalIndex(value,savedAt,local)
+      }).catch(()=>{})
+    }
+    if(timer.current===undefined)timer.current=window.setTimeout(()=>{
+      timer.current=undefined
+      flush.current()
+      flush.current=()=>{}
+    },document.hidden?0:450)
+  },[local,name,value])
+}
+
+function useWarmHistory(rows:Thread[],online:boolean,selected?:string) {
+  const local=client.local
+  const latest=useRef(rows)
+  latest.current=rows
+  useEffect(()=>{
+    if(!online||!local)return
+    let stopped=false,timer:number
+    const saved=new Map<string,number>()
+    async function step(){
+      if(stopped||!local)return
+      const now=Date.now()
+      const row=!document.hidden&&latest.current.slice(0,24).find(t=>
+        t.id!==selected&&!t.cachedAt&&t.updatedAt*1000>now-7*86400_000&&
+        !running(t.state)&&(saved.get(t.id)??0)<t.updatedAt)
+      if(row){
+        saved.set(row.id,row.updatedAt)
+        try{
+          const previous=await local.recentPage(row.id)
+          if(!stopped&&!document.hidden&&(!previous||previous.savedAt<row.updatedAt*1000)){
+            const page:History=await client.request('thread',{threadId:row.id,prefetch:true},10000)
+            if(!stopped&&page.items?.length){
+              const value=cachedHistory({...page,project:row.project,state:row.state},now)
+              await local.remember(row.id,value,now,true)
+            }
+          }
+        }catch{}
+      }
+      if(!stopped)timer=window.setTimeout(step,row?950:10000)
+    }
+    timer=window.setTimeout(step,1700)
+    return ()=>{stopped=true;clearTimeout(timer)}
+  },[online,local,selected])
+}
+
+export function useThreads(online:boolean,selected?:string) {
   const [rows,setRows]=useState<Thread[]>(()=>client.recent?.threads||[])
+  const [warm,setWarm]=useState(false)
+  useWarmHistory(rows,online&&warm,selected)
+  useLocalHistory('@threads',rows.length&&!rows[0].cachedAt?rows:undefined)
   useEffect(()=>client.subscribe(e=>{
     if(e.event==='recent')setRows(prev=>prev.some(t=>!t.cachedAt)?prev:client.recent?.threads||[])
   }),[])
@@ -100,10 +175,11 @@ export function useThreads(online:boolean) {
     loading.current=updates
     setBusy(true)
     try{
-      const page:Page<{threads:Thread[],cursor?:string}>=await client.request('threads',more?{cursor:more}:check?{revision:revision.current}:{})
+      const page:Page<{threads:Thread[],cursor?:string,canPrefetch?:boolean}>=await client.request('threads',more?{cursor:more}:check?{revision:revision.current}:{})
       if(loading.current!==updates)return
       revision.current=!more&&!updates.size?page.revision:undefined
       if(!page.unchanged){
+        if(!more)setWarm(!!page.canPrefetch)
         if(more)paged.current=true
         if(more||!paged.current)setCursor(page.cursor)
         if(!paged.current)known.current.clear()
@@ -122,6 +198,8 @@ export function useThreads(online:boolean) {
     if(!online)return
     const poll=()=>{if(!document.hidden)void refresh(undefined,true)}
     void refresh()
+    const background=()=>{if(document.hidden)void refresh(undefined,true)}
+    window.addEventListener('switchly:sync',background)
     const timer=setInterval(poll,10000)
     let missing:number|undefined
     document.addEventListener('visibilitychange',poll)
@@ -135,6 +213,7 @@ export function useThreads(online:boolean) {
     })
     return ()=>{
       clearInterval(timer);clearTimeout(missing);unsubscribe()
+      window.removeEventListener('switchly:sync',background)
       document.removeEventListener('visibilitychange',poll)
       loading.current=undefined
     }
@@ -185,11 +264,29 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
   const [synced,setSynced]=useState(false)
   const paged=useRef(false)
   const latest=useRef(data)
-  useEffect(()=>client.subscribe(e=>{
-    if(e.event!=='recent'||latest.current&&!latest.current.cachedAt)return
-    latest.current=client.recent?.pages[threadId]
-    setData(latest.current)
-  }),[threadId])
+  useLocalHistory(threadId,synced&&!data?.cachedAt?data:undefined)
+  const local=client.local
+  useEffect(()=>{
+    if(!threadId)return
+    let live=true
+    const restore=(page?:History)=>{
+      const prior=latest.current
+      if(!live||!page?.cachedAt||prior&&!prior.cachedAt)return
+      if(prior?.cachedAt){
+        const [newer,older]=prior.cachedAt>page.cachedAt?[prior,page]:[page,prior]
+        const overlap=older.items.findIndex(row=>row.id===newer.items[0]?.id)
+        if(overlap>0)page={...newer,items:merge(older.items.slice(0,overlap),newer.items)}
+        else if(newer===prior)return
+      }
+      latest.current=page
+      setData(page)
+    }
+    void local?.recentPage(threadId).then(entry=>{
+      if(entry)restore(cachedHistory(entry.value,entry.savedAt))
+    }).catch(()=>{})
+    const off=client.subscribe(e=>{if(e.event==='recent')restore(client.recent?.pages[threadId])})
+    return ()=>{live=false;off()}
+  },[threadId,local])
   const loading=useRef<ThreadEvent[]|undefined>(undefined)
   const refetch=useRef<''|'check'|'full'>('')
   const lastEvent=useRef(0)
@@ -224,9 +321,12 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
         apply({...prev,cursor:page.cursor,revision:undefined,items:merge(page.items,prev.items)})
       }else{
         let next=page as History
-        if(prev&&paged.current){
+        if(prev&&(paged.current||prev.cachedAt&&page.cursor)){
           const overlap=prev.items.findIndex(i=>i.id===page.items[0]?.id)
-          if(overlap>=0)next={...page,cursor:prev.cursor,items:merge(prev.items.slice(0,overlap),page.items)}
+          if(overlap>0){
+            paged.current=true
+            next={...page,cursor:prev.cachedAt?page.cursor:prev.cursor,revision:undefined,items:merge(prev.items.slice(0,overlap),page.items)}
+          }
           else paged.current=false
         }
         apply(updates.reduce(updateHistory,next))
@@ -259,8 +359,7 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
       const e=message as ThreadEvent
       lastEvent.current=Date.now()
       loading.current?.push(e)
-      if(latest.current&&!latest.current.cachedAt||e.item)apply(updateHistory(
-        latest.current&&!latest.current.cachedAt?latest.current:{items:[],state:e.state||'idle'},e))
+      if(latest.current||e.item)apply(updateHistory(latest.current??{items:[],state:e.state||'idle'},e))
       if((e.refresh||!latest.current||!e.item)&&!delayed)delayed=window.setTimeout(()=>{
         delayed=undefined
         if(loading.current&&!refetch.current)refetch.current='check'

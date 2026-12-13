@@ -1,0 +1,132 @@
+import {useEffect,useRef,useState} from 'react'
+import {Check,Download,RefreshCw} from 'lucide-react'
+import type {Thread,Phase} from './data'
+import {client} from './transport'
+import {Sheet} from './ui'
+
+export const installed=navigator.userAgent.match(/SwitchlyAndroid\/(\d+\.\d+\.\d+)/)?.[1]
+export const androidApp=!!installed
+const names={
+  idle:'检查更新',checking:'正在检查更新',current:'已是最新版本',available:'发现新版本',
+  downloading:'正在下载',verifying:'正在验证安装包',ready:'下载完成',permission:'请允许安装应用',
+  invalid:'安装包验证失败',failed:'下载失败',installFailed:'无法打开安装程序',error:'检查更新失败'
+}
+type DownloadState={phase:keyof typeof names,size:number,bytes:number}
+type Phone=Window&{switchlyUpdate?:string,switchlyAlerts?:boolean,switchlyDownload?:DownloadState,switchlyThread?:string}
+const phone=window as Phone
+let channel:MessagePort|undefined
+const pendingAlerts=new Map<string,string>()
+function alertTask(id:string,state:string){
+  if(channel)channel.postMessage(id+':'+state)
+  else pendingAlerts.set(id,state)
+}
+if(androidApp)window.addEventListener('message',e=>{
+  if(e.data!=='switchly:events'||!e.ports.length||e.source)return
+  channel?.close()
+  channel=e.ports[0]
+  channel.start()
+  for(const [id,state] of pendingAlerts)alertTask(id,state)
+  pendingAlerts.clear()
+})
+
+export function useAndroidUpdate(){
+  const read=()=>({latest:phone.switchlyUpdate||'',download:phone.switchlyDownload,alerts:!!phone.switchlyAlerts})
+  const [value,set]=useState(read)
+  useEffect(()=>{
+    if(!androidApp)return
+    const refresh=()=>set(read())
+    window.addEventListener('switchly:update',refresh)
+    refresh()
+    return ()=>window.removeEventListener('switchly:update',refresh)
+  },[])
+  return value
+}
+export const checkForUpdates=()=>window.dispatchEvent(new Event('switchly:check'))
+const update=()=>location.assign('switchly://install')
+const check=()=>location.assign('switchly://updates')
+const mb=(size:number)=>(size/1048576).toFixed(1)+' MB'
+
+export function UpdateSheet(){
+  const [open,setOpen]=useState(false)
+  const {latest,download}=useAndroidUpdate()
+  useEffect(()=>{
+    function show(){
+      setOpen(true)
+      if(!latest||download?.phase==='error')check()
+      else if(!['checking','downloading','verifying'].includes(download?.phase||''))update()
+    }
+    window.addEventListener('switchly:check',show)
+    return ()=>window.removeEventListener('switchly:check',show)
+  },[latest,download?.phase])
+  if(!open)return null
+  const phase=(!download||download.phase==='idle')?(latest?'available':'checking'):download.phase
+  const progress=phase==='downloading'&&download
+  const busy=!!progress||phase==='checking'||phase==='verifying'
+  const percent=progress&&progress.size>0?Math.min(100,Math.floor(progress.bytes*100/progress.size)):undefined
+  const repeat=['failed','invalid','installFailed'].includes(phase)
+  const ready=['ready','permission'].includes(phase)
+  return <Sheet title="软件更新" close={()=>setOpen(false)}>
+    <div className="updatePanel">
+      <img alt="" src="/icon-192.png"/>
+      <h2>Switchly</h2>
+      <div className="muted">v{installed}{latest?' → v'+latest:''}</div>
+      <div className="updateState" role="status">
+        {phase==='current'?<Check/>:busy?<RefreshCw className="spinning"/>:null}
+        {names[phase]}{percent!==undefined?' · '+percent+'%':''}
+      </div>
+      {!!progress&&<><progress max={100} value={percent}/><div className="muted">{mb(progress.bytes)}{progress.size>0?' / '+mb(progress.size):''}</div></>}
+    </div>
+    {!busy&&(phase==='current'?<button className="primary wide" onClick={()=>setOpen(false)}>完成</button>:
+      <button className="primary wide" onClick={phase==='error'||!latest?check:update}>
+        {phase==='error'||repeat?<RefreshCw/>:<Download/>}
+        {phase==='error'?'重新检查':repeat?'重试':ready?'继续安装':'下载并安装'}
+      </button>)}
+    {latest&&<button className="link wide" onClick={()=>location.assign('https://github.com/AntonVanke/Switchly/releases/tag/v'+latest)}>查看更新内容</button>}
+  </Sheet>
+}
+
+const active=(state:Phase)=>['running','thinking','reconnecting','waiting'].includes(state)
+export function useTaskAlerts(rows:Thread[],selected:string|undefined,enabled:boolean,open:(t:Thread)=>void){
+  const last=useRef(new Map<string,Phase>())
+  const current=useRef({rows,selected,open})
+  current.current={rows,selected,open}
+  useEffect(()=>{
+    if(!androidApp)return
+    const reveal=()=>{
+      const id=phone.switchlyThread
+      const t=current.current.rows.find(t=>t.id===id)
+      if(!t)return
+      delete phone.switchlyThread
+      current.current.open(t)
+    }
+    reveal()
+    window.addEventListener('switchly:open',reveal)
+    return ()=>window.removeEventListener('switchly:open',reveal)
+  },[rows])
+  useEffect(()=>{
+    if(!enabled){last.current.clear();pendingAlerts.clear();return}
+    const heartbeat=()=>{client.resume(true);window.dispatchEvent(new Event('switchly:sync'))}
+    window.addEventListener('switchly:heartbeat',heartbeat)
+    return ()=>window.removeEventListener('switchly:heartbeat',heartbeat)
+  },[enabled])
+  useEffect(()=>{
+    if(!enabled)return
+    const seen=last.current
+    for(const {id,state,cachedAt} of rows){
+      if(cachedAt)continue
+      const previous=seen.get(id)
+      seen.set(id,state)
+      if(previous===state)continue
+      if(id===selected&&!document.hidden){if(previous==='waiting')alertTask(id,'clear');continue}
+      if(state==='waiting'||(previous&&active(previous)&&!active(state)))alertTask(id,state)
+      else if(previous==='waiting')alertTask(id,'clear')
+    }
+  },[enabled,rows,selected])
+  useEffect(()=>{
+    if(!enabled||!selected)return
+    const clear=()=>{if(!document.hidden)alertTask(selected,'clear')}
+    clear()
+    document.addEventListener('visibilitychange',clear)
+    return ()=>document.removeEventListener('visibilitychange',clear)
+  },[enabled,selected])
+}

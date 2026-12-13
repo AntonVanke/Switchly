@@ -12,7 +12,8 @@ enum DesktopResumeControl {
         let matches = buttons.filter { (attribute($0, "AXDOMClassList") as [String]?)?.contains("size-token-button-composer") == true }
         guard matches.count == 1, let button = matches.first,
               isResumeButton(button, in: frame), inMainConversation(button, web: web),
-              isExposed(button, in: app, window: window), stillSelected(),
+              attribute(button, kAXWindowAttribute) == window,
+              (attribute(app, kAXFrontmostAttribute) != true || isExposed(button, in: app, window: window)), stillSelected(),
               isDesktop(process), focusedWindow(app) == window,
               matchesRoute(web, threadID), isResumeButton(button, in: frame) else { return false }
         // A timeout may follow a delivered press. Never dispatch twice.
@@ -32,8 +33,9 @@ enum DesktopResumeControl {
     }
 
     private static func focusedWindow(_ app: AXUIElement) -> AXUIElement? {
-        guard attribute(app, kAXFrontmostAttribute) == true,
-              let window: AXUIElement = attribute(app, kAXFocusedWindowAttribute),
+        let windows: [AXUIElement] = attribute(app, kAXWindowsAttribute) ?? []
+        let selected: AXUIElement? = attribute(app, kAXFocusedWindowAttribute) ?? attribute(app, kAXMainWindowAttribute)
+        guard let window = selected ?? (windows.count == 1 ? windows.first : nil),
               attribute(window, kAXSubroleAttribute) == kAXStandardWindowSubrole,
               attribute(window, kAXMinimizedAttribute) == false,
               (attribute(window, "AXSheets") as [AXUIElement]?)?.isEmpty != false else { return nil }
@@ -57,17 +59,7 @@ enum DesktopResumeControl {
     }
 
     static func matchesRoute(_ url: URL?, threadID: String) -> Bool {
-        guard let url else { return true }
-        if url.scheme == "codex", url.host == "threads" {
-            return url.path.lowercased() == "/" + threadID
-        }
-        for path in [url.path, url.fragment ?? ""] {
-            let parts = path.split(whereSeparator: { "/?#".contains($0) })
-            if let route = parts.firstIndex(where: { $0 == "local" || $0 == "threads" }) {
-                return parts.dropFirst(route + 1).first?.lowercased() == threadID
-            }
-        }
-        return true
+        DesktopProjects.matchesRoute(url, threadID: threadID)
     }
 
     private static func matchesRoute(_ web: AXUIElement, _ threadID: String) -> Bool {

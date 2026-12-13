@@ -76,3 +76,9 @@ dialog.photoEditor[open]{display:flex;flex-direction:column;position:fixed;inset
 .swatches button:after{content:"";position:absolute;inset:-9px}
 .photoEditor [role=alert]{text-align:center;color:#ffbb5d}
 .goEdit{font-weight:600;min-height:40px}
+.editorTools .insertText{display:flex;align-items:center;gap:10px;max-width:100%}
+.insertText textarea{flex:1;min-width:0;padding:10px 12px;border:1px solid #ffffff30;background:#ffffff13;border-radius:14px;line-height:1.4;color:white;font-size:16px;outline:0;resize:none}
+.insertText textarea:focus{border-color:#54d7bf89}
+.insertText input{max-width:26%;min-width:0;accent-color:#54d7bf}
+.insertText .ic{height:38px;width:38px;color:#191a1b;background:#54d7bf}
+.editorTools .spread button{min-width:0;flex:1}

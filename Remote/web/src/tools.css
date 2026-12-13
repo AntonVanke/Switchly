@@ -1,0 +1,27 @@
+.toolMenu .search,.searchBar .search{--is:17px;min-height:42px;border-radius:15px;padding:0 12px;box-shadow:inset 0 0 0 1px transparent;transition:background .18s,box-shadow .18s}
+.searchBar{flex:none;gap:12px}
+.searchBar .search:focus-within,.toolMenu .search:focus-within{color:var(--jade);box-shadow:inset 0 0 0 1.2px color-mix(in srgb,var(--teal) 62%,transparent);background:color-mix(in srgb,var(--mint) 44%,var(--soft))}
+.searchBar .search input,.toolMenu .search input{appearance:none;flex:1;min-width:0;width:100%;border:0;outline:none;box-shadow:none;border-radius:0;background:transparent;color:var(--ink);font-size:16px;padding:0;line-height:1.4;caret-color:var(--jade)}
+.search input::-webkit-search-cancel-button{appearance:none}
+.search input::placeholder{color:var(--dim);font-size:14px}
+.search button{--is:13px;border-radius:50%;background:var(--alt);color:var(--mid);height:22px;width:22px}
+.searchBar .link{min-height:42px;font-size:14px}
+.toolMenu{padding-top:10px}
+.toolMenu .actions{padding:8px 0;border-bottom:1px solid var(--line)}
+.toolRow{min-height:46px;padding:6px 3px;width:100%;justify-content:flex-start;text-align:left;gap:11px;--is:18px;border-radius:10px}
+.toolRow b{font-size:14px;font-weight:550}
+.toolRow .txt,.toolRow small,.serverEntry small{font-size:12px;font-weight:400;color:var(--mid)}
+.toolRow .lucide-chevron-right{width:14px;color:var(--dim)}
+.kinds{display:flex;gap:5px;padding:13px 0 9px;position:sticky;top:0;background:var(--pop);z-index:1}
+.kinds button{padding:7px 14px;border-radius:18px;color:var(--mid);font-size:13px}
+.kinds [aria-pressed=true],.toolRow[aria-pressed=true]{color:var(--jade);background:var(--mint)}
+.toolLine{display:flex;align-items:center;gap:6px;border-bottom:1px solid var(--line)}
+.toolLine .toolRow{min-height:59px;min-width:0;flex:1;overflow-wrap:anywhere}
+.toolLine .toolRow small{display:block;margin-top:2px;line-height:1.5}
+.toolLine:not(.expanded) small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.toolLine .explain{min-height:44px;width:34px;color:var(--dim);--is:16px}
+.toolLine .explain[aria-expanded=true]{color:var(--jade)}
+.serverEntry{padding:6px 0;border-bottom:1px solid var(--line)}
+.serverEntry summary{display:flex;gap:10px}
+.serverEntry div{font:13px/1.5 ui-monospace,monospace;overflow-wrap:anywhere;padding:5px 0 5px 28px;color:var(--mid)}
+.objective{width:100%;resize:none;background:var(--soft);margin:14px 0;border-radius:16px;border:0;padding:14px;font-size:16px}

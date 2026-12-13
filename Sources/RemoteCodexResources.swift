@@ -7,11 +7,11 @@ final class RemoteCodexResources {
     typealias Object = [String: Any]
     private enum Source: Hashable, Sendable {
         case file(String), encoded(String), text(String), preview(URL)
-        case attachment(String, Int, String?), recovered(Data)
+        case attachment(String, Int, String?), displayed(String, String?), recovered(Data)
         var cost: Int {
             switch self {
             case .encoded(let value), .text(let value): value.utf8.count
-            case .file, .preview, .attachment: 128
+            case .file, .preview, .attachment, .displayed: 128
             case .recovered(let data): data.count
             }
         }
@@ -27,12 +27,12 @@ final class RemoteCodexResources {
     private let root: URL
     private let archive: DesktopImageArchive
     private let documents: [String]
-    private var openedDocuments = false
 
     init(home: URL, userHome: String = NSHomeDirectory()) {
         archive = DesktopImageArchive(home: home)
         root = home.appendingPathComponent("visualizations").standardizedFileURL.resolvingSymlinksInPath()
-        documents = [userHome + "/Documents/", userHome + "/Library/Mobile Documents/com~apple~CloudDocs/Documents/"]
+        let protected = ["/Documents/", "/Desktop/", "/Downloads/", "/Library/Mobile Documents/com~apple~CloudDocs/"]
+        documents = protected.map { userHome + $0 }
     }
 
     func clear() {
@@ -63,14 +63,25 @@ final class RemoteCodexResources {
     }
 
     func image(_ item: Object, thread: String, message: String? = nil, position: Int = 0) -> String? {
-        if let path = item["path"] as? String, path.hasPrefix("/"), path.utf8.count < 4096 {
+        let original = item["path"] as? String
+        let path = original.flatMap { value in
+            if value.hasPrefix("file:///"), let url = URL(string: value), url.isFileURL { return url.path }
+            return value
+        }
+        if let path, path.hasPrefix("/"), path.utf8.count < 4096 {
             if let message { return register(.attachment(message, position, path), thread: thread) }
             if let token = order.last(where: { token in
                 guard let entry = entries[token], entry.thread == thread,
                       case .attachment(_, _, let original) = entry.source else { return false }
                 return original == path
             }) { return token }
+            if let id = item["id"] as? String, item["type"] as? String == "imageView" {
+                return register(.displayed(id, path), thread: thread)
+            }
             return register(.file(path), thread: thread)
+        }
+        if let id = item["id"] as? String, item["archived"] as? Bool == true || item["type"] as? String == "imageView" {
+            return register(.displayed(id, nil), thread: thread)
         }
         if let uri = item["url"] as? String ?? item["image_url"] as? String ?? item["result"] as? String,
            uri.utf8.count <= 16_000_000, !uri.isEmpty {
@@ -87,7 +98,14 @@ final class RemoteCodexResources {
     }
 
     func viewedImage(_ path: String, thread: String) -> String? {
-        tokens[Entry(thread: thread, source: .file(path))]
+        order.last { token in
+            guard let entry = entries[token], entry.thread == thread else { return false }
+            switch entry.source {
+            case .file(let original): return original == path
+            case .displayed(_, let original), .attachment(_, _, let original): return original == path
+            default: return false
+            }
+        }
     }
 
     func detail(_ text: String, thread: String) -> String {
@@ -121,25 +139,28 @@ final class RemoteCodexResources {
             } else {
                 throw RemoteCodexError.detail("图片已不可用")
             }
+        } else if case .displayed(let id, let path) = entry.source {
+            if let data = await archive.displayed(thread: thread, item: id) { source = .recovered(data) }
+            else if let path { source = .file(path) }
+            else { throw RemoteCodexError.detail("图片已不可用") }
         } else {
             source = entry.source
         }
         if case .file(let path) = source, isDocument(path) {
-            if !openedDocuments && !full && params["automatic"] as? Bool == true { return ["tap": true] }
+            if params["automatic"] as? Bool == true { return ["tap": true] }
             let pair = try await Task.detached(priority: .userInitiated) {
                 let url = URL(fileURLWithPath: path, isDirectory: false)
                 let data = try Self.read(url, limit: 40 << 20, document: true)
                 return (try Self.render(data, full: full), full ? try? Self.render(data, full: false) : nil)
             }.value
             guard entries[token] != nil else { throw RemoteCodexError.disconnected }
-            openedDocuments = true
             var response: Object = ["src": pair.0]
             response["thumbnail"] = pair.1
             return response
         }
         let result = try await Task.detached(priority: full ? .userInitiated : .utility) {
             switch source {
-            case .attachment: throw RemoteCodexError.detail("图片已不可用")
+            case .attachment, .displayed: throw RemoteCodexError.detail("图片已不可用")
             case .recovered(let data): return ("src", try Self.render(data, full: full))
             case .text(let value): return ("text", value)
             case .preview(let url):
@@ -157,14 +178,15 @@ final class RemoteCodexResources {
     }
 
     private func isDocument(_ path: String) -> Bool {
-        let normalized = DesktopProjects.normalized(path).lowercased()
+        let location = DesktopProjects.normalized(path).lowercased()
+        let normalized = location.hasPrefix("/system/volumes/data/") ? String(location.dropFirst("/system/volumes/data".count)) : location
         return documents.contains { normalized.hasPrefix($0.lowercased()) }
     }
 
     private static func read(_ url: URL, limit: Int, document: Bool = false) throws -> Data? {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if fd < 0, document, errno == EPERM || errno == EACCES {
-            throw RemoteCodexError.detail("在 Mac「隐私与安全性 → 文件与文件夹」允许 Switchly 访问文稿")
+            throw RemoteCodexError.detail("在 Mac「隐私与安全性 → 文件与文件夹」允许 Switchly 访问图片所在文件夹")
         }
         guard fd >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -183,18 +205,18 @@ final class RemoteCodexResources {
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = properties[kCGImagePropertyPixelWidth] as? Int, let h = properties[kCGImagePropertyPixelHeight] as? Int,
               w > 0, h > 0, w <= 80_000_000 / h else { throw unavailable }
-        if full, data.count <= 6 << 20, [.png, .jpeg, .gif, .webP].contains(type), let mime = type.preferredMIMEType {
+        if full, data.count <= (type == .gif ? 6 << 20 : 768 << 10), [.png, .jpeg, .gif, .webP].contains(type), let mime = type.preferredMIMEType {
             return "data:\(mime);base64," + data.base64EncodedString()
         }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                         kCGImageSourceCreateThumbnailWithTransform: true,
-                                        kCGImageSourceThumbnailMaxPixelSize: full ? 2560 : 256]
+                                        kCGImageSourceThumbnailMaxPixelSize: full ? 2400 : 384]
         let output = NSMutableData()
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
               let writer = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else {
             throw unavailable
         }
-        CGImageDestinationAddImage(writer, image, [kCGImageDestinationLossyCompressionQuality: full ? 0.9 : 0.76] as CFDictionary)
+        CGImageDestinationAddImage(writer, image, [kCGImageDestinationLossyCompressionQuality: full ? 0.86 : 0.79] as CFDictionary)
         guard CGImageDestinationFinalize(writer) else { throw unavailable }
         return "data:image/jpeg;base64," + (output as Data).base64EncodedString()
     }

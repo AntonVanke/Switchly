@@ -29,8 +29,8 @@ function Thumbnail({photo,selected,toggle,open}:{photo:Photo,selected:boolean,to
   </div>
 }
 
-type Props={close:()=>void,add:(files:File[])=>boolean,remaining:number,shot?:File}
-export function PhotoPicker({close,add,remaining,shot}:Props){
+type Props={close:()=>void,add:(files:File[])=>boolean,shot?:File}
+export function PhotoPicker({close,add,shot}:Props){
   const {dialog,dismiss,dragProps}=useSheet(close)
   const library=useRef<HTMLInputElement>(null)
   const camera=useRef<HTMLInputElement>(null)
@@ -42,7 +42,6 @@ export function PhotoPicker({close,add,remaining,shot}:Props){
   const [fetching,setFetching]=useState(false)
   const [viewer,setViewer]=useState<{photo:Photo,file:File,preview:boolean}>()
   const live=useRef(true)
-  const max=Math.min(remaining,16)
   const selectedPhotos=selected.map(id=>photos.find(p=>p.id===id)!).filter(Boolean)
   useLayoutEffect(()=>{
     live.current=true
@@ -54,7 +53,7 @@ export function PhotoPicker({close,add,remaining,shot}:Props){
     const captured=(e:Event)=>{
       const id=(e as CustomEvent<string>).detail
       setPhotos(prev=>[{id},...prev])
-      select(prev=>prev.length<max?[...prev,id]:prev)
+      select(prev=>[...prev,id])
     }
     const failed=()=>setError('相机不可用，请从相册选择')
     window.addEventListener('switchly:photos',recent)
@@ -68,16 +67,15 @@ export function PhotoPicker({close,add,remaining,shot}:Props){
       window.removeEventListener('switchly:camera-error',failed)
       location.assign('switchly://photos-close')
     }
-  },[max])
+  },[])
   const choose=(files:FileList|null)=>{
     if(!files?.length)return
-    const entries=Array.from(files).slice(0,max-selected.length).map(file=>({id:crypto.randomUUID(),file}))
-    setError(entries.length!==files.length?'最多添加 '+remaining+' 张照片':'')
+    const entries=Array.from(files).map(file=>({id:crypto.randomUUID(),file}))
+    setError('')
     setPhotos(prev=>[...entries,...prev])
     select(prev=>[...prev,...entries.map(p=>p.id)])
   }
   const toggle=(id:string)=>{
-    if(!selected.includes(id)&&selected.length>=max){setError('最多添加 '+remaining+' 张照片');return}
     setError('')
     select(selected.includes(id)?selected.filter(i=>i!==id):[...selected,id])
   }
@@ -98,7 +96,6 @@ export function PhotoPicker({close,add,remaining,shot}:Props){
       }
       if(!live.current)return
       if(add(files))close()
-      else setError('附件合计不能超过 8 MB')
     }catch(e){setError(errorText(e))}
     finally{setBusy(false)}
   }

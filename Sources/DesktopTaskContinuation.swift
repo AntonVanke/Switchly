@@ -291,7 +291,7 @@ struct DesktopTaskContinuation: Sendable {
     @MainActor private static func openInDesktop(_ url: URL, _ desktop: DesktopSwitchResult) async -> Bool {
         guard (try? DesktopProcess.current(pid: desktop.process.pid)) == desktop.process else { return false }
         let config = NSWorkspace.OpenConfiguration()
-        config.activates = true
+        config.activates = NSRunningApplication(processIdentifier: desktop.process.pid)?.isActive == true
         config.createsNewApplicationInstance = false
         config.promptsUserIfNeeded = false
         let opened = try? await NSWorkspace.shared.open([url], withApplicationAt: desktop.bundle, configuration: config)

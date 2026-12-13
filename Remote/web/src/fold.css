@@ -1,0 +1,43 @@
+#root:has(.deck.split){width:min(100%,1280px)}
+.split{--rail:clamp(248px,34%,370px);--hinge:0px}
+.split .homeScreen{right:auto;width:var(--rail);border-right:1px solid var(--line);background:var(--paper);pointer-events:auto;visibility:visible;transform:none;opacity:1;transition:transform .32s var(--glide)}
+.split .chatScreen,.foldStart{left:calc(var(--rail) + var(--hinge));transition:left .32s var(--glide);min-width:0;animation:none;box-shadow:none}
+.split.collapsed .chatScreen{left:0}
+.split.collapsed .homeScreen{transform:translateX(-100%);pointer-events:none}
+.foldStart{position:absolute;top:0;right:0;bottom:0;display:grid;place-items:center;background:var(--soft)}
+.foldNew{background:var(--paper);color:var(--ink);padding:14px 24px;border-radius:22px;gap:10px;box-shadow:0 2px 16px #00000009}
+.split .homeScreen .top{padding:12px 12px 4px;gap:8px}
+.split .heading{padding:12px 13px}
+.split .pageTitle{font-size:22px}
+.split .homeScreen .inset{margin-inline:12px}
+.split .homeScreen .seg button{font-size:12px;white-space:nowrap}
+.split .homeScreen .mark{width:28px;height:28px;border-radius:10px;--is:15px}
+.split .homeScreen .conv{gap:8px;padding:9px;border-radius:14px}
+.split .conv[aria-current]{background:var(--mint);color:var(--jade)}
+.split .groups{padding-inline:7px}
+.split .tabs{padding-inline:0}
+.split .tabs button{font-size:11px}
+.split .chatBody{width:100%;max-width:920px;margin:auto}
+.split .chatHead{animation:none}
+.split .chatHead>.grow{overflow:hidden}
+.split .homeScreen .search{padding-inline:9px}
+.split .homeScreen .search input::placeholder{font-size:12px}
+.split .homeScreen .quick{font-size:12px}
+.split .composer{max-height:60dvh}
+@media(min-width:680px){
+  dialog.sheet{width:min(94vw,540px);max-height:88dvh;margin: auto auto max(18px,env(safe-area-inset-bottom));border-radius:26px}
+  dialog.sheet:has(.previewBody){width:min(96vw,1080px);height:92dvh}
+  .split .chatBody .composerWrap{padding-inline:16px}
+  .split .feed{padding-inline:20px}
+}
+@media(horizontal-viewport-segments:2){
+  .split:not(.collapsed){--rail:env(viewport-segment-width 0 0, 34%);--hinge:calc(env(viewport-segment-left 1 0, 34%) - env(viewport-segment-right 0 0, 34%))}
+}
+@media(vertical-viewport-segments:2){
+  .chatBody .composerWrap{max-height:calc(env(viewport-segment-height 0 1, 48dvh) - 12px)}
+  .chatBody .feed{max-height:calc(env(viewport-segment-height 0 0, 50dvh) - 68px)}
+  dialog.sheet{max-height:calc(env(viewport-segment-height 0 1, 48dvh) - 8px);margin-bottom:0}
+}
+@media(prefers-reduced-motion:reduce){
+  .split :is(.chatScreen,.homeScreen),.foldStart{transition:none}
+}

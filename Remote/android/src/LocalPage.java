@@ -52,6 +52,10 @@ final class LocalPage extends WebViewClient {
         }
         if ("switchly://updates".equals(uri.toString())) {
             app.checkForUpdates();
+        } else if ("switchly://install".equals(uri.toString())) {
+            app.downloadUpdate();
+        } else if ("switchly://alerts/on".equals(uri.toString()) || "switchly://alerts/off".equals(uri.toString())) {
+            app.changeAlerts("/on".equals(uri.getPath()));
         } else if ("switchly://permissions".equals(uri.toString())) {
             app.showPermissions();
         } else if ("switchly://pair".equals(uri.buildUpon().fragment(null).build().toString())) {
@@ -116,5 +120,6 @@ final class LocalPage extends WebViewClient {
     @Override public void onPageFinished(WebView view, String url) {
         if (first) { view.clearHistory(); first = false; }
         app.publishUpdate();
+        app.connectEvents(host);
     }
 }

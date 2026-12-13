@@ -19,6 +19,7 @@ struct RemoteCodexChecks {
         var sent = false
         var queued: [Object] = []
         var queueStarted = false
+        let resume = FileManager.default.fileExists(atPath:"paused")
         let fixture = FileManager.default.fileExists(atPath: "state_5.sqlite")
         func open() -> Bool { FileManager.default.fileExists(atPath: "active-fixture") }
         while let line = readLine() {
@@ -55,6 +56,11 @@ struct RemoteCodexChecks {
                     precondition(!subscribed)
                     subscribed = true
                 }
+                if method == "thread/start" {
+                    let safeRoot = FileManager.default.urls(for:.applicationSupportDirectory, in:.userDomainMask)[0]
+                        .appendingPathComponent("Switchly/Chats", isDirectory:true)
+                    precondition(p["cwd"] as? String == safeRoot.path)
+                }
                 var copy = t
                 if open() { copy["status"] = ["type": "active"] }
                 result = ["thread": copy]
@@ -88,6 +94,8 @@ struct RemoteCodexChecks {
                 try write(["method": "thread/closed", "params": ["threadId": thread]])
                 try Data().write(to: URL(fileURLWithPath: "released"))
                 continue
+            case "thread/turns/list" where resume:
+                result = ["data":[["id":"paused", "status":"interrupted"]]]
             case "thread/turns/list":
                 result = ["data": [["id": fixture ? turn : "old", "status": open() ? "inProgress" : "completed"]]]
             case "thread/items/list":
@@ -105,8 +113,15 @@ struct RemoteCodexChecks {
                 let plugin: Object = ["id": "demo", "name": "demo", "installed": true, "enabled": true]
                 result = ["marketplaces": [["plugins": [plugin]]]]
             case "app/installed": break
+            case "skills/list":
+                precondition((p["cwds"] as? [String])?.count == 1)
+                let skill: Object = ["name":"create","description":"创建表格","enabled":true,"path":"/private/fixture"]
+                result = ["data":[["skills":[skill]]]]
+            case "collaborationMode/list": result = ["data":[["mode":"plan"]]]
+            case "mcpServerStatus/list": result = ["data":[["name":"demo","tools":["calendar":["description":"测试"]]] as Object]]
             case "turn/start" where local && !fixture:
                 precondition(subscribed)
+                if resume { precondition((p["input"] as? [Object])?.isEmpty == true) }
                 if !sent {
                     sent = true
                     try write(["id":id, "result":["turn":["id":turn]]])
@@ -135,6 +150,7 @@ struct RemoteCodexChecks {
                     continue
                 }
             case "turn/start":
+                precondition((p["collaborationMode"] as? Object)?["mode"] as? String == "plan")
                 precondition(!sent && p["model"] as? String == "sample" && p["serviceTierForTurn"] as? String == "fast")
                 let inputs = p["input"] as! [Object]
                 precondition(inputs.count == 3 && inputs[1]["path"] as? String == "plugin://demo")
@@ -181,13 +197,23 @@ struct RemoteCodexChecks {
         }
         let list = try await call("threads")
         precondition((list["threads"] as? [Object])?.first?["project"] as? String == "测试项目")
+        precondition(list["canPrefetch"] as? Bool == true)
+        let warm = try await call("thread", ["threadId":thread,"prefetch":true])
+        precondition((warm["items"] as? [Object])?.count == 2 && warm["canSteer"] == nil && warm["turnId"] == nil)
         let history = try await call("thread", ["threadId": thread])
         let items = history["items"] as! [Object]
         precondition(items.count == 2 && items[0]["kind"] as? String == "user" && history["cursor"] as? String == "previous")
         precondition(!String(describing: history).contains("hidden"))
-        _ = try await call("options")
+        let quick = try await call("options", ["modelsOnly":true])
+        precondition(quick["tools"] == nil)
+        let menu = try await call("options")
+        let entries = menu["tools"] as! [[String:String]]
+        let skill = entries.first { $0["category"] == "skill" }!
+        precondition(skill["description"] == "创建表格" && !String(describing:menu).contains("/private/fixture"))
+        let servers = try await call("servers")
+        precondition((servers["servers"] as? [Object])?.count == 1)
         let started = try await call("send", [
-            "threadId": thread, "text": "开始", "model": "sample", "depth": "high", "fast": true,
+            "threadId": thread, "plan":true, "text": "开始", "model": "sample", "depth": "high", "fast": true,
             "files": [["name": "photo.png", "data": "dGVzdA=="]], "tool": "plugin://demo"
         ])
         precondition(started["turnId"] as? String == turn)
@@ -197,7 +223,12 @@ struct RemoteCodexChecks {
         do { _ = try await call("answer", answer); preconditionFailure() } catch RemoteCodexError.detail {}
         var decision: Object = ["threadId": thread, "requestId": try await request("approval"), "decision": "acceptForSession"]
         do { _ = try await call("answer", decision); preconditionFailure() } catch RemoteCodexError.detail {}
-        _ = try await call("send", ["threadId": thread, "text": "补充"])
+        do {
+            _ = try await call("send", ["threadId":thread, "text":"过期", "mode":"steer", "expectedTurnId":"old"])
+            preconditionFailure()
+        } catch RemoteCodexError.detail {}
+        let guided = try await call("send", ["threadId":thread, "text":"补充", "mode":"steer", "expectedTurnId":turn])
+        precondition(guided["steered"] as? Bool == true && guided["turnId"] as? String == turn)
         decision["decision"] = "decline"
         _ = try await call("answer", decision)
         for _ in 0..<100 where events.last?["state"] as? String != "idle" {
@@ -214,7 +245,9 @@ struct RemoteCodexChecks {
         try activityMetadata()
         try await media(scratch)
         try await missingScreenshots(scratch)
+        try await uploadFixture(scratch)
         try await releaseFixture(scratch)
+        try await continueFixture(scratch)
         try await queueFixture(scratch)
         try groupedReplies()
         try await desktopFixture(scratch, active: false)
@@ -280,6 +313,24 @@ struct RemoteCodexChecks {
         try await waitForRelease(in: folder)
     }
 
+    @MainActor private static func continueFixture(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("resume")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["standalone", "paused"] { try Data().write(to: folder.appendingPathComponent(name)) }
+        let bridge = RemoteCodex(program: URL(fileURLWithPath: CommandLine.arguments[0]), home: folder) { _ in }
+        defer { bridge.stop() }
+        func resume(_ expected: String) async throws -> Object {
+            try await bridge.handle(["method":"continueTask","params":["threadId":thread,"expectedTurnId":expected]])
+        }
+        do { _ = try await resume("stale"); preconditionFailure() } catch RemoteCodexError.detail {}
+        let result = try await resume("paused")
+        precondition(result["continued"] as? Bool == true && result["turnId"] as? String == turn)
+        do { _ = try await resume("paused"); preconditionFailure() } catch RemoteCodexError.detail {}
+        _ = try await bridge.handle(["method":"stop", "params":["threadId":thread,"turnId":turn]])
+        try await waitForRelease(in: folder)
+        print("Paused task continued without a message, stale and duplicate requests rejected")
+    }
+
     @MainActor private static func queueFixture(_ root: URL) async throws {
         let folder = root.appendingPathComponent("queue")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -325,6 +376,37 @@ struct RemoteCodexChecks {
         try await waitForRelease(in: folder)
     }
 
+    private static func uploadFixture(_ root: URL) async throws {
+        let store = RemoteUploads(root: root.appendingPathComponent("attachments"))
+        let chunk = Data(repeating: 93, count: 512 * 1024)
+        let file = try await store.begin(device: "a", name: "../图片/项目.zip", size: 18 * chunk.count)
+        let other = await store.offset(file, device: "b")
+        precondition(other == nil)
+        for index in 0..<18 {
+            let offset = await store.offset(file, device: "a")!
+            precondition(offset == index * chunk.count)
+            let wrong = try? await store.append(file, device: "b", offset: offset, data: "YQ==")
+            let incomplete = try? await store.resolve([file], device: "a")
+            precondition(wrong == nil && incomplete == nil)
+            let count = try await store.append(file, device: "a", offset: offset, data: chunk.base64EncodedString())
+            precondition(count == offset + chunk.count)
+        }
+        var keys = [file]
+        for n in 0..<19 {
+            keys.append(try await store.begin(device: "a", name: "\(n).bin", size: 0))
+        }
+        let denied = try? await store.resolve(keys, device: "b")
+        precondition(denied == nil)
+        let list = try await store.resolve(keys, device: "a")
+        let bytes = try Data(contentsOf: list[0].file)
+        precondition(bytes == Data(repeating: 93, count: 18 * chunk.count))
+        precondition(list.count == 20 && list[0].file.lastPathComponent == "1-项目.zip")
+        await store.release("a")
+        let lost = await store.offset(file, device: "a")
+        precondition(lost == nil && FileManager.default.fileExists(atPath: list[0].file.path))
+        print("Chunked uploads, resume, isolation and 20 attachments passed")
+    }
+
     @MainActor private static func missingScreenshots(_ root: URL) async throws {
         let home = root.appendingPathComponent("photos")
         let sessions = home.appendingPathComponent("sessions")
@@ -363,7 +445,33 @@ struct RemoteCodexChecks {
         let unrelated = try? await res.fetch(["threadId":UUID().uuidString,"key":key])
         let wrong = try? await res.fetch(["threadId":thread,"key":token("unrelated")])
         precondition(unrelated == nil && wrong == nil)
-        print("Embedded image recovery and thread isolation passed")
+        var timeline = DesktopTimeline()
+        var lines = Data()
+        func append(_ item: Object) throws {
+            let row: Object = ["type":"event_msg","payload":["type":"item_completed","item":item] as Object]
+            let line = try JSONSerialization.data(withJSONObject:row)
+            lines.append(line); lines.append(10)
+            timeline.consume(line, end: UInt64(lines.count))
+        }
+        try append(["type":"ImageView","path":"/missing/a.png","id":"v1"])
+        try append(["type":"CommandExecution","id":"cmd","command":"pwd"])
+        try append(["type":"ImageView","path":"/missing/b.png","id":"v2"])
+        let output: Object = ["type":"custom_tool_call_output","output":[content[1],content[1]]]
+        lines.append(try JSONSerialization.data(withJSONObject:["type":"response_item","payload":output] as Object))
+        lines.append(10)
+        for i in 1...3 {
+            try append(["type":"Extension","id":"gen\(i)","kind":"image_gen.generation","result":image.base64EncodedString()])
+        }
+        let writer = try FileHandle(forWritingTo:file)
+        try writer.seekToEnd(); try writer.write(contentsOf:lines); try writer.close()
+        let rows = RemoteCodexContent.transcript(timeline.items,thread:thread,resources:res)
+        let images = rows.filter { $0["resource"] != nil }
+        precondition(images.compactMap { $0["id"] as? String } == ["v1","v2","gen1","gen2","gen3"])
+        for row in images {
+            let picture = try await res.fetch(["threadId":thread,"key":row["resource"]!,"full":true])
+            precondition(picture["src"] as? String == uri)
+        }
+        print("Embedded image recovery, chronological image groups and thread isolation passed")
     }
 
     @MainActor static func desktopFixture(_ root: URL, active: Bool) async throws {
@@ -445,9 +553,16 @@ struct RemoteCodexChecks {
         let reply = try RemoteCodexContent.replyText(call: "call_fixture", replies: replies)
         let history = RemoteCodexContent.transcript([
             ["id":"call_fixture","type":"agentMessage","text":"","questions":message["questions"]!],
-            ["id":"u","type":"userMessage","content":[["type":"text","text":reply]]]
+            ["id":"u","type":"userMessage","content":[["type":"text","text":"\r\n"+reply+"\n "]]]
         ])
         precondition(history.count == 1 && history.first?["answered"] as? String == "手机")
+        let messages = [RemoteCodexContent.Reply(question:"A", text:"手机\n备注", isOption:false),
+                        RemoteCodexContent.Reply(question:"B", text:"Mac", isOption:true)]
+        let raw = try RemoteCodexContent.replyText(call:"call_multi", replies:messages)
+        let separate = RemoteCodexContent.transcript([["id":"u","type":"userMessage",
+            "content":[["text":String(raw.prefix(40))],["text":String(raw.dropFirst(40))+"\r\n"]]]])
+        precondition(separate.count == 1 && separate[0]["replyTo"] as? String == "call_multi")
+        precondition(separate[0]["answers"] as? [String:String] == ["0":"手机\n备注","1":"Mac"])
     }
 
     @MainActor
@@ -608,6 +723,8 @@ struct RemoteCodexChecks {
         try feed("event_msg", ["type":"task_complete", "turn_id":"sample", "duration_ms":75_321])
         precondition(timeline.durationMs == 75_321)
         precondition(timeline.state == "idle" && timeline.revision == end && timeline.model == "new")
+        try complete(["type":"UserMessage", "id":"message", "client_id":"steer-1", "content":[["type":"text","text":"补充说明"]]])
+        precondition(timeline.items.last?["clientId"] as? String == "steer-1")
         try feed("event_msg", ["type":"task_started", "turn_id":"next", "started_at":1_800_000_100_000 as Int64])
         precondition(timeline.durationMs == nil && timeline.startedAt == 1_800_000_100)
         print("Synthetic activity metadata and task clock checks passed")

@@ -51,6 +51,7 @@ struct RemoteSettingsState: Codable, Sendable, Equatable {
     var status = ""
     var devices = [RemoteDeviceState]()
     var desktopAnswersEnabled = false
+    var desktopTasksEnabled = false
     var paired: Bool { !devices.isEmpty }
     var pairingURL: String?
 }
@@ -130,4 +131,5 @@ struct WorkspaceReply: Codable, Sendable {
     var remoteDevice: String? = nil
     var deviceName: String? = nil
     var desktopAnswersEnabled: Bool? = nil
+    var desktopTasksEnabled: Bool? = nil
 }

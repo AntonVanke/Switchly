@@ -11,7 +11,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const maxSnapshot = 128 << 10
+const maxSnapshot = 2 << 20
 
 // A pairing has at most one opaque snapshot. Session frames and commands never enter this store.
 type snapshots struct {

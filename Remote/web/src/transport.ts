@@ -62,9 +62,15 @@ class Session {
 
 type Recent={savedAt:number,threads:Thread[],pages:Record<string,History>}
 const snapshotLifetime=30*60*1000
+export const localLifetime=7*86400_000
+export function cachedHistory(page:History,cachedAt:number):History{
+  const {state,project,model,depth,fast,startedAt,durationMs}=page
+  const items=page.items.map(({requestId,decisions,streaming,...item})=>item)
+  return {items,state,project,model,depth,fast,startedAt,durationMs,cachedAt}
+}
 
 export async function openRecent(secret:CryptoKey,channel:string,data:string):Promise<Recent|undefined>{
-  if(typeof data!=='string'||data.length>131072)return
+  if(typeof data!=='string'||data.length>2*1024*1024)return
   const bytes=Uint8Array.from(atob(data),v=>v.charCodeAt(0))
   const key=await crypto.subtle.importKey('raw',await sign(secret,5),'AES-GCM',false,['decrypt'])
   const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12),
@@ -74,12 +80,10 @@ export async function openRecent(secret:CryptoKey,channel:string,data:string):Pr
   if(result.version!==1||!Number.isSafeInteger(savedAt)||age < -60000||age>=snapshotLifetime)return
   const pages:Record<string,History>=Object.create(null)
   for(const [id,page] of Object.entries(result.pages) as [string,History][]){
-    const items=page.items.filter(i=>i.kind==='assistant'||i.kind==='user')
-      .map(({id,kind,text})=>({id,kind,text}))
-    pages[id]={items,state:page.state,project:page.project,cachedAt:savedAt}
+    pages[id]=cachedHistory(page,savedAt)
   }
-  const threads:Thread[]=result.threads.map(({id,state,project,title,updatedAt}:Thread)=>
-    ({id,state,project,title,updatedAt,cachedAt:savedAt,snippet:pages[id]?.items.at(-1)?.text.slice(-90)}))
+  const threads:Thread[]=result.threads.map((row:Thread)=>
+    ({...row,cachedAt:savedAt,snippet:row.snippet||pages[row.id]?.items.at(-1)?.text?.slice(-90)}))
   return {savedAt,pages,threads}
 }
 
@@ -89,10 +93,14 @@ class RemoteClient {
   recent?:Recent
   private expire?:number
   private readonly resumeID=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('')
+  noteLocalIndex(rows:Thread[],savedAt:number,local:DeviceStorage){
+    if(this.local!==local||(this.recent?.savedAt??0)>=savedAt)return
+    this.updateRecent({savedAt,pages:{},threads:rows.map(t=>({...t,cachedAt:savedAt}))})
+  }
   private updateRecent(recent?:Recent){
     clearTimeout(this.expire)
     this.recent=recent
-    if(recent)this.expire=window.setTimeout(()=>this.updateRecent(),recent.savedAt+snapshotLifetime-Date.now())
+    if(recent)this.expire=window.setTimeout(()=>this.updateRecent(),recent.savedAt+localLifetime-Date.now())
     this.emit({event:'recent'})
   }
   private ws?:WebSocket
@@ -131,8 +139,8 @@ class RemoteClient {
     if(navigator.userAgent.includes('SwitchlyAndroid/'))location.assign('switchly://unpaired')
     this.set('unpaired')
   }
-  resume(){
-    if(document.hidden)return
+  resume(background=false){
+    if(document.hidden&&!background)return
     if(this.status==='offline'||this.status==='duplicate'||(this.status==='waiting'&&Date.now()-this.lastReceived>30000)){
       void this.connect()
     }else if(this.status==='online'&&Date.now()-this.lastReceived>3000)this.probe()
@@ -181,6 +189,10 @@ class RemoteClient {
       const local=await DeviceStorage.create(secret)
       if(epoch!==this.generation)return
       if(this.local?.id!==local.id){this.updateRecent();this.local=local}
+      if(!this.recent)void this.local.recentThreads().then(saved=>{
+        if(!saved||epoch!==this.generation||this.status==='online'||(this.recent?.savedAt??0)>=saved.savedAt)return
+        this.updateRecent({savedAt:saved.savedAt,pages:{},threads:saved.value.map(t=>({...t,cachedAt:saved.savedAt}))})
+      }).catch(()=>{})
       const channel=Array.from(new Uint8Array(await sign(secret,0)),x=>x.toString(16).padStart(2,'0')).join('')
       if(epoch!==this.generation)return
       const socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws')
@@ -195,7 +207,13 @@ class RemoteClient {
           const msg=JSON.parse(data)
           if(msg.type==='snapshot'){
             const page=await openRecent(secret,channel,msg.data).catch(()=>undefined)
-            if(page&&valid()&&this.status!=='online'&&page.savedAt>(this.recent?.savedAt??0))this.updateRecent(page)
+            if(page&&valid()&&this.status!=='online'){
+              if(page.savedAt>(this.recent?.savedAt??0))this.updateRecent(page)
+              void this.local?.remember('@threads',page.threads,page.savedAt).catch(()=>{})
+              for(const [id,value] of Object.entries(page.pages)){
+                void this.local?.remember(id,value,page.savedAt,true).catch(()=>{})
+              }
+            }
             return
           }
           if(msg.type!=='peer')return

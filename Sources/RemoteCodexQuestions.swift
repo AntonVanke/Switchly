@@ -4,6 +4,7 @@ extension RemoteCodexContent {
     struct Answer {
         let call: String
         let index: Int
+        let question: String
         let text: String
     }
 
@@ -18,17 +19,18 @@ extension RemoteCodexContent {
 
     static func questionReplies(_ row: Object) -> [Answer]? {
         guard row["type"] as? String == "userMessage", let content = row["content"] as? [Object],
-              content.count == 1, let body = content.first?["text"] as? String,
-              body.hasPrefix(opening), body.hasSuffix(closing),
+              content.allSatisfy({ $0["text"] is String }) else { return nil }
+        let body = content.compactMap { $0["text"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard body.hasPrefix(opening), body.hasSuffix(closing),
               let data = String(body.dropFirst(opening.count).dropLast(closing.count)).data(using: .utf8),
               let replies = (try? JSONSerialization.jsonObject(with: data)) as? [Object] else { return nil }
         let parsed = replies.compactMap { reply -> Answer? in
             guard let key = reply["questionItemId"] as? String,
                   let parts = (try? JSONSerialization.jsonObject(with: Data(key.utf8))) as? [Any],
                   parts.count == 3, parts[0] as? String == "request_user_input_async",
-                  let id = parts[1] as? String, let index = parts[2] as? Int,
+                  let id = parts[1] as? String, !id.isEmpty, let index = parts[2] as? Int, index >= 0,
                   let text = reply["answer"] as? String else { return nil }
-            return Answer(call: id, index: index, text: text)
+            return Answer(call: id, index: index, question: clip(reply["question"]), text: clip(text, 32_000))
         }
         return parsed.isEmpty ? nil : parsed
     }
@@ -63,13 +65,23 @@ extension RemoteCodexContent {
         var positions = [String: Int]()
         for row in raw {
             if let replies = questionReplies(row) {
-                for (call, group) in Dictionary(grouping: replies, by: \.call) {
-                    let text = group.sorted { $0.index < $1.index }.map(\.text).joined(separator: "\n")
-                    if let index = positions[call] {
-                        results[index]["answered"] = text
-                    } else {
-                        results.append(["id": "reply-" + call, "kind": "user", "text": text])
+                var seen = Set<String>()
+                for reply in replies where seen.insert(reply.call).inserted {
+                    let call = reply.call
+                    let group = replies.filter { $0.call == call }.sorted { $0.index < $1.index }
+                    if positions[call] == nil {
+                        positions[call] = results.count
+                        let questions = group.map { ["id": String($0.index), "question": $0.question] }
+                        results.append(["id": "reply-" + call, "replyTo": call, "kind": "question",
+                                        "questions": questions, "text": "已回答"])
                     }
+                    guard let index = positions[call] else { continue }
+                    var answers = results[index]["answers"] as? [String: String] ?? [:]
+                    for entry in group { answers[String(entry.index)] = entry.text }
+                    results[index]["answers"] = answers
+                    results[index]["answered"] = answers.keys.compactMap(Int.init).sorted()
+                        .compactMap { answers[String($0)] }.joined(separator: "\n")
+                    results[index]["text"] = "已回答"
                 }
             } else {
                 for item in item(row, thread: thread, resources: resources) {

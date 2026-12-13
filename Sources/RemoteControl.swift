@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import LocalAuthentication
@@ -109,6 +110,7 @@ final class RemoteControl {
     private let legacyID = "paired-device"
     private var links = [String: RemoteConnection]()
     private var answering = Set<String>()
+    private let uploads = RemoteUploads()
     private var relayToken: String?
     private lazy var codex = RemoteCodex { [weak self] event in self?.broadcast(event) }
     private var pending: String?
@@ -137,6 +139,12 @@ final class RemoteControl {
         state.host = defaults.string(forKey: "remoteRelayHost") ?? RelayProvision.load()?.host ?? ""
         state.desktopAnswersEnabled = defaults.bool(forKey: "remoteDesktopAnswers")
         codex.desktopAnswersEnabled = state.desktopAnswersEnabled
+        state.desktopTasksEnabled = defaults.bool(forKey: "remoteDesktopTasks")
+        codex.desktopTasksEnabled = state.desktopTasksEnabled
+        codex.pressResume = { application, thread, verify in
+            guard let process = try? DesktopProcess.current(pid: application.processIdentifier) else { return false }
+            return DesktopResumeControl.press(in: process, threadID: thread, stillSelected: verify)
+        }
         model.$isSwitching.removeDuplicates().sink { [weak self] switching in
             guard let self, switching, self.state.paired else { return }
             self.prepareSwitch()
@@ -144,6 +152,12 @@ final class RemoteControl {
         model.objectWillChange.debounce(for: .milliseconds(140), scheduler: RunLoop.main).sink { [weak self] _ in
             self?.broadcast(["event": "accounts"])
         }.store(in: &listeners)
+    }
+
+    func setDesktopTasks(_ enabled: Bool) {
+        defaults.set(enabled, forKey: "remoteDesktopTasks")
+        codex.desktopTasksEnabled = enabled
+        state.desktopTasksEnabled = enabled
     }
 
     func setDesktopAnswers(_ enabled: Bool) {
@@ -232,7 +246,7 @@ final class RemoteControl {
                 guard let reply = request["id"] as? String else { throw RemoteFailure.invalid }
                 self.revoke(id, replyTo: reply)
                 return [:]
-            default: return try await self.handle(request)
+            default: return try await self.handle(request, device: id)
             }
         }
         open(link, url, device)
@@ -315,6 +329,7 @@ final class RemoteControl {
         }
         guard let i = index(id) else { return }
         links.removeValue(forKey: id)?.revoke(replyTo: replyTo)
+        Task { [uploads] in await uploads.release(id) }
         state.devices.remove(at: i)
         if !state.paired { relayToken = nil }
         persist()
@@ -387,7 +402,7 @@ final class RemoteControl {
                 }
             }
             var account: [String: Any] = [
-                "id": slot.id, "name": slot.displayName(hideAddress: defaults.bool(forKey: "hideAccountAddresses")),
+                "id": slot.id, "name": slot.displayName(hideAddress: defaults.bool(forKey: "hideAccountAddresses"), abbreviate: true),
                 "plan": slot.planLabel, "current": model.currentSlot == slot.id, "authorized": slot.hasAuthorization,
                 "recommended": model.recommendation?.accountID == slot.id, "quotas": quotas
             ]
@@ -404,11 +419,21 @@ final class RemoteControl {
         return result
     }
 
-    private func handle(_ request: [String: Any]) async throws -> [String: Any] {
+    private func handle(_ request: [String: Any], device: String) async throws -> [String: Any] {
         guard let method = request["method"] as? String, let args = request["params"] as? [String: Any] else {
             throw RemoteFailure.invalid
         }
         switch method {
+        case "uploadBegin":
+            guard let name = args["name"] as? String, let size = args["size"] as? Int else { throw RemoteFailure.invalid }
+            return ["upload": try await uploads.begin(device: device, name: name, size: size)]
+        case "uploadOffset":
+            guard let key = args["upload"] as? String else { throw RemoteFailure.invalid }
+            return ["offset": await uploads.offset(key, device: device) ?? -1]
+        case "uploadChunk":
+            guard let key = args["upload"] as? String, let offset = args["offset"] as? Int,
+                  let data = args["data"] as? String else { throw RemoteFailure.invalid }
+            return ["offset": try await uploads.append(key, device: device, offset: offset, data: data)]
         case "accounts": return accounts()
         case "settings":
             guard let automatic = args["autoSwitch"] as? Bool else { throw RemoteFailure.invalid }
@@ -442,9 +467,15 @@ final class RemoteControl {
             var result = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             result["revision"] = dashboard.speedRevision
             return result
-        case "threads", "thread", "options", "send", "enqueue", "queued", "stop", "answer", "resource":
-            guard !model.isSwitching || (model.waitingForTask && hasStandaloneWork && !["send","enqueue","queued"].contains(method)) else {
+        case "threads", "thread", "options", "servers", "goal", "send", "enqueue", "queued", "stop", "answer", "resource", "continueTask":
+            guard !model.isSwitching || (model.waitingForTask && hasStandaloneWork && !["send","enqueue","queued","continueTask"].contains(method)) else {
                 throw RemoteFailure.message("正在切换账号")
+            }
+            if ["send","enqueue"].contains(method), let tokens = args["uploads"] as? [String] {
+                var prepared = args
+                prepared["preparedFiles"] = try await uploads.resolve(tokens, device: device)
+                guard index(device) != nil, !model.isSwitching else { throw RemoteFailure.invalid }
+                return try await codex.handle(["method":method, "params":prepared])
             }
             if method == "answer", let prompt = args["requestId"] as? String {
                 guard answering.insert(prompt).inserted else {

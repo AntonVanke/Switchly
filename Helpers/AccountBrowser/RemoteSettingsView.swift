@@ -81,13 +81,15 @@ struct RemoteSettingsView: View {
             }
         }
         Section {
+            Toggle("允许手机引导和继续桌面任务",
+                   isOn: Binding(get: { model.remote.desktopTasksEnabled }, set: { model.setDesktopTasks($0) }))
             Toggle("允许手机操作桌面提问卡片",
                    isOn: Binding(get: { model.remote.desktopAnswersEnabled }, set: { model.setDesktopAnswers($0) }))
             HStack {
-                Text("需辅助功能权限。请在 Mac 前台显示原对话的第一题。")
+                Text("引导和继续需在 Mac 打开原对话，回答提问需前台显示第一题。")
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
-                if remote.desktopAnswersEnabled { Button("辅助功能设置…", action: model.showAccessibility) }
+                if remote.desktopAnswersEnabled || remote.desktopTasksEnabled { Button("辅助功能设置…", action: model.showAccessibility) }
             }
         }
     }

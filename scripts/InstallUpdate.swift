@@ -60,8 +60,13 @@ func validateRelease(_ staged: URL, replacing current: URL, expectedVersion: Str
     var code: SecStaticCode?
     var requirement: SecRequirement?
     let flags = SecCSFlags(rawValue: UInt32(kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate))
-    guard SecStaticCodeCreateWithPath(staged as CFURL, [], &code) == errSecSuccess, let code,
-          SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement,
+    if values[kSecCodeInfoTeamIdentifier as String] == nil,
+       let certs = values[kSecCodeInfoCertificates as String] as? [SecCertificate], !certs.isEmpty {
+        guard SecCodeCopyDesignatedRequirement(oldCode, [], &requirement) == errSecSuccess else { throw InstallError.invalidBundle }
+    } else {
+        guard SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess else { throw InstallError.invalidBundle }
+    }
+    guard SecStaticCodeCreateWithPath(staged as CFURL, [], &code) == errSecSuccess, let code, let requirement,
           SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else { throw InstallError.invalidBundle }
 }
 

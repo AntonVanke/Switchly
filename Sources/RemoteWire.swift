@@ -105,6 +105,7 @@ final class RemoteConnection {
     private var queue = [(message: URLSessionWebSocketTask.Message, cost: Int)]()
     private let resumeID = RemoteWire.generate().map { String(format: "%02x", $0) }.joined()
     private var canCache = false
+    private var snapshotLimit = 128 << 10
     private var snapshots = RemoteRecent()
     private var cacheWire: RemoteWire?
     private var flush: Task<Void, Never>?
@@ -257,6 +258,7 @@ final class RemoteConnection {
             }
             endSession()
             canCache = message["snapshots"] as? Int == 1
+            snapshotLimit = max(128 << 10, min(message["snapshotLimit"] as? Int ?? 0, 2 << 20))
             attempts = 0
             guard online else { status("离线"); return }
             status("正在验证设备…")
@@ -305,7 +307,7 @@ final class RemoteConnection {
             guard let self else { return }
             self.flush = nil
             guard self.canCache, !self.closing, self.buffered < 2 << 20, let wire = self.cacheWire,
-                  let raw = try? self.snapshots.encode(), let encrypted = try? wire.snapshot(raw) else { return }
+                  let raw = try? self.snapshots.encode(limit:self.snapshotLimit), let encrypted = try? wire.snapshot(raw) else { return }
             self.enqueue(message: .string(encrypted), cost: encrypted.utf8.count)
         }
     }

@@ -9,6 +9,7 @@ final class WorkspaceSettingsModel: ObservableObject {
     var revoke: (String?) -> Void = { _ in }
     var rename: (String, String) -> Void = { _, _ in }
     var unlock: (String) -> Void = { _ in }
+    var setDesktopTasks: (Bool) -> Void = { _ in }
     var setDesktopAnswers: (Bool) -> Void = { _ in }
 
     @Published var pane: Pane = .display

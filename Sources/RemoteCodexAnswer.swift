@@ -10,7 +10,7 @@ enum DesktopQuestionControl {
     }
 
     private static func visible(_ element: AXUIElement, key: String, text: String? = nil) -> [AXUIElement] {
-        var args: [String: Any] = ["AXSearchKey": key, "AXVisibleOnly": true, "AXResultsLimit": 64]
+        var args: [String: Any] = ["AXSearchKey": key, "AXVisibleOnly": true, "AXResultsLimit": 256]
         args["AXSearchText"] = text
         var value: CFTypeRef?
         guard AXUIElementCopyParameterizedAttributeValue(element, "AXUIElementsForSearchPredicate" as CFString,
@@ -35,6 +35,87 @@ enum DesktopQuestionControl {
             if let room = area(child, depth: depth + 1) { return room }
         }
         return nil
+    }
+
+    static func desktop(home: URL, thread: String) throws -> NSRunningApplication {
+        guard AXIsProcessTrusted() else {
+            throw RemoteCodexError.detail("请在 Mac 的「辅助功能」中允许 Switchly")
+        }
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
+        guard apps.count == 1, let app = apps.first, DesktopProjects.selected(home: home) == thread else {
+            throw RemoteCodexError.detail("请在 ChatGPT 打开原对话，可留在后台")
+        }
+        return app
+    }
+
+    static func desktopArea(_ application: NSRunningApplication, thread: String) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(application.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.35)
+        let windows: [AXUIElement] = attribute(app, kAXWindowsAttribute) ?? []
+        let selected: AXUIElement? = attribute(app, kAXFocusedWindowAttribute) ?? attribute(app, kAXMainWindowAttribute)
+        guard let window = selected ?? (windows.count == 1 ? windows.first : nil),
+              attribute(window, kAXMinimizedAttribute) != true,
+              (attribute(window, "AXSheets") as [AXUIElement]?)?.isEmpty != false,
+              let web = area(window) else { return nil }
+        let location: AnyObject? = attribute(web, kAXURLAttribute)
+        let url = (location as? URL) ?? (location as? String).flatMap { URL(string: $0) }
+        return DesktopProjects.matchesRoute(url, threadID: thread) ? web : nil
+    }
+
+    private static func steerButtons(in web: AXUIElement) -> [AXUIElement] {
+        let names: Set<String> = ["引导", "引導", "Steer", "Steer now", "立即引导"]
+        return visible(web, key: "AXButtonSearchKey").filter { names.contains(label($0)) }
+    }
+
+    static func hasSteerButton(in web: AXUIElement) -> Bool {
+        !steerButtons(in: web).isEmpty
+    }
+
+    static func steerButton(in web: AXUIElement, text: String, hasAttachment: Bool) -> AXUIElement? {
+        let buttons = steerButtons(in: web)
+        guard buttons.count == 1, let button = buttons.first, attribute(button, kAXEnabledAttribute) == true else { return nil }
+        let normalized = { (s: String) in s.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        let target = normalized(text)
+        var container = button
+        for _ in 0..<7 {
+            guard let parent: AXUIElement = attribute(container, kAXParentAttribute), parent != web,
+                  attribute(parent, kAXSubroleAttribute) != "AXLandmarkMain",
+                  attribute(parent, kAXRoleAttribute) != "AXLandmarkMain" else { return nil }
+            container = parent
+            let actions = visible(parent, key: "AXButtonSearchKey")
+            guard actions.count < 9, !actions.contains(where: { ["停止", "停止生成", "发送", "Send", "Stop"].contains(label($0)) }) else { return nil }
+            if !target.isEmpty {
+                let lines = visible(parent, key: "AXStaticTextSearchKey").map(label).map(normalized).filter { !$0.isEmpty }
+                if lines.contains(target) || lines.joined(separator: " ") == target { return button }
+            } else if hasAttachment, !visible(parent, key: "AXImageSearchKey").isEmpty {
+                return button
+            }
+        }
+        return nil
+    }
+
+    static func steer(_ application: NSRunningApplication, thread: String, text: String, hasAttachment: Bool,
+                      validate: () async throws -> Void) async throws {
+        // Another app-server process may not publish the queue change until its next 10 s refresh.
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(15)
+        var recheck = clock.now + .milliseconds(750)
+        while clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(240))
+            if clock.now >= recheck {
+                try await validate()
+                recheck = clock.now + .milliseconds(750)
+            }
+            guard let web = desktopArea(application, thread: thread),
+                  let button = steerButton(in: web, text: text, hasAttachment: hasAttachment) else { continue }
+            try await validate()
+            guard desktopArea(application, thread: thread) == web,
+                  steerButton(in: web, text: text, hasAttachment: hasAttachment) == button else { break }
+            let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
+            if result == .success || result == .cannotComplete { return }
+            break
+        }
+        throw RemoteCodexError.detail("未找到这条消息的「引导」按钮")
     }
 
     typealias Reply = RemoteCodexContent.Reply

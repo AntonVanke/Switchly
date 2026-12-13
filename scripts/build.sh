@@ -7,11 +7,11 @@ if [[ "$#" -gt 1 || ( "$#" -eq 1 && "$1" != "--build-only" ) ]]; then
     exit 2
 fi
 architecture="$(uname -m)"
-signing_identity="${SWITCHLY_SIGN_IDENTITY:--}"
+source scripts/signing.sh
 build_store="$project_root/.build/Switchly.noindex"
 mkdir -p dist "$build_store"
 build_dir="$(mktemp -d "$build_store/build.XXXXXXXX")"
-trap 'rm -rf "$build_dir"' EXIT
+trap 'clear_signer; rm -rf "$build_dir"' EXIT
 bundle="$build_dir/Switchly.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 browser="$bundle/Contents/Helpers/Switchly.app"
@@ -25,15 +25,17 @@ cp Helpers/AccountBrowser/Info.plist "$browser/Contents/Info.plist"
 for key in CFBundleShortVersionString CFBundleVersion; do
     plutil -replace "$key" -string "$(plutil -extract "$key" raw Resources/Info.plist)" "$browser/Contents/Info.plist"
 done
-codesign --force --sign "$signing_identity" --entitlements Helpers/AccountBrowser/AccountBrowser.entitlements "$browser"
+prepare_signer
+"${signer[@]}" --entitlements Helpers/AccountBrowser/AccountBrowser.entitlements "$browser"
 installer="$bundle/Contents/Helpers/InstallUpdate"
 cp scripts/InstallUpdate.swift "$build_dir/main.swift"
 xcrun swiftc -O -target "$architecture-apple-macosx14.0" "$build_dir/main.swift" Shared/UpdateVersion.swift -o "$installer"
-codesign --force --sign "$signing_identity" --identifier local.gpt20x.install-update "$installer"
+"${signer[@]}" --identifier local.gpt20x.install-update "$installer"
 xcrun swiftc -swift-version 6 -O -parse-as-library -target "$architecture-apple-macosx14.0" Shared/*.swift Sources/*.swift -o "$bundle/Contents/MacOS/Switchly"
 cp Resources/Info.plist "$bundle/Contents/Info.plist"
 plutil -lint "$bundle/Contents/Info.plist"
-codesign --force --sign "$signing_identity" --identifier local.gpt20x.switcher "$bundle"
+"${signer[@]}" --identifier local.gpt20x.switcher "$bundle"
+clear_signer
 codesign --verify --strict --deep "$bundle"
 scripts/make-dmg.sh "$bundle" "$project_root/dist/Switchly.dmg"
 product="$build_store/Switchly.app"

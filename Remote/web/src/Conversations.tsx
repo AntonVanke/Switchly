@@ -1,5 +1,5 @@
 import {useState, type CSSProperties} from 'react'
-import {Brain, CheckCheck, ChevronDown, CircleHelp, CircleAlert, Folder, MessagesSquare, Pause, Plus, RefreshCw, Search, ShieldCheck, SquarePen, Terminal} from 'lucide-react'
+import {Brain, CheckCheck, ChevronDown, CircleHelp, CircleAlert, Folder, MessagesSquare, Pause, Plus, RefreshCw, Search, ShieldCheck, SquarePen, Terminal, X} from 'lucide-react'
 import {type Phase, type Thread, running, useThreads} from './data'
 import {IconButton, Segments, Problem, shortTime} from './ui'
 import {Elapsed} from './Elapsed'
@@ -16,8 +16,8 @@ export function Status({state}: {state:Phase|'approval'}) {
   return <span className="row" data-phase={state} style={{color:'var(--'+tone+')',gap:4}}><Icon />{text}</span>
 }
 
-type Props={list:ReturnType<typeof useThreads>, open:(t:Selection)=>void, create:()=>void, online:boolean}
-export function Conversations({list, open, create, online}:Props) {
+type Props={current?:string,list:ReturnType<typeof useThreads>, open:(t:Selection)=>void, create:()=>void, online:boolean}
+export function Conversations({current,list, open, create, online}:Props) {
   const [filter,setFilter]=useState(0)
   const [closed,setClosed]=useState<string[]>([])
   const [query,setQuery]=useState<string|null>(null)
@@ -33,10 +33,15 @@ export function Conversations({list, open, create, online}:Props) {
   const projects=Array.from(grouped.entries()).sort(([a],[b])=>Number(!a)-Number(!b))
   return <>
     <div className="heading spread"><h1 className="pageTitle">对话</h1><div className="row">
-      <IconButton icon={Search} label="搜索对话" onClick={()=>{setFilter(0);setQuery('')}} />
+      {query===null&&<IconButton icon={Search} label="搜索对话" onClick={()=>{setFilter(0);setQuery('')}} />}
       <IconButton icon={SquarePen} label="新建对话" kind="circle" onClick={create} disabled={!online} />
     </div></div>
-    {query!==null?<div className="search row inset"><Search /><input aria-label="搜索项目与对话" autoFocus placeholder="搜索项目与对话" value={query} onChange={e=>setQuery(e.target.value)}/><button className="link" onClick={()=>setQuery(null)}>取消</button></div>
+    {query!==null?<div className="searchBar row inset">
+      <div className="search row grow"><Search/><input type="search" enterKeyHint="search" autoComplete="off" aria-label="搜索项目与对话" autoFocus
+        placeholder="搜索项目与对话" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')setQuery(null)}}/>
+        {query&&<button type="button" aria-label="清空搜索" onPointerDown={e=>e.preventDefault()} onClick={()=>setQuery('')}><X/></button>}
+      </div>
+      <button className="link" onClick={()=>setQuery(null)}>取消</button></div>
       :<Segments inset current={filter} select={setFilter} options={['全部',<>待处理 <b className="count">{list.rows.filter(t=>t.state==='waiting').length}</b></>, '运行中 '+list.rows.filter(t=>running(t.state)).length]} />}
     <div className="scroll groups">
       {list.error && <Problem message={list.error} retry={()=>void list.refresh()} />}
@@ -52,7 +57,7 @@ export function Conversations({list, open, create, online}:Props) {
           </div>
           <div className="foldRows" inert={folded}><div>{threads.map(t=>{
             const [label,Icon,tone]=phases[t.state]||phases.idle
-            return <button key={t.id} className="conv" style={{'--tone':'var(--'+tone+')'} as CSSProperties} onClick={()=>open(t)}>
+            return <button key={t.id} aria-current={t.id===current?'page':undefined} className="conv" style={{'--tone':'var(--'+tone+')'} as CSSProperties} onClick={()=>open(t)}>
               <span className="mark"><Icon /></span><div className="grow">
                 <div className="spread"><span className="ct txt">{t.title||'未命名对话'}</span><span className="when">{shortTime(t.updatedAt)}</span></div>
                 <div className="snippet txt"><strong>{label}</strong>{running(t.state)&&<Elapsed task={t} ticking={online&&!t.cachedAt}/>}{t.snippet&&' · '+t.snippet}</div>

@@ -48,4 +48,10 @@ struct GenerationSpeed: Codable, Equatable, Sendable {
     let labels: [String]
     let indexing: Bool
     let models: [Model]
+
+    func latestRate(now: Date = .now) -> Double? {
+        guard let model = models.max(by: { $0.lastAt < $1.lastAt }),
+              (-1...60).contains(now.timeIntervalSince1970 - Double(model.lastAt) / 1000) else { return nil }
+        return model.latest
+    }
 }

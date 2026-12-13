@@ -2,7 +2,6 @@ import Foundation
 
 enum RemoteCodexContent {
     typealias Object = [String: Any]
-    static let maximumAttachmentBytes = 8 * 1024 * 1024
 
     static func clip(_ value: Any?, _ limit: Int = 24_000) -> String {
         guard let s = value as? String else { return "" }
@@ -102,27 +101,22 @@ enum RemoteCodexContent {
 
     static func attachmentInputs(_ files: [Object], root: URL) throws -> [Object] {
         guard !files.isEmpty else { return [] }
-        guard files.count <= 16 else { throw RemoteCodexError.detail("一次最多附加 16 个文件") }
-        var remaining = maximumAttachmentBytes
         var inputs: [Object] = []
         let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
             for (index, file) in files.enumerated() {
-                guard let name = file["name"] as? String, !name.isEmpty, name.utf8.count <= 200,
-                      let encoded = file["data"] as? String, let data = Data(base64Encoded: encoded),
-                      data.count <= remaining else { throw RemoteCodexError.detail("请检查附件，合计不能超过 8 MB") }
-                remaining -= data.count
+                guard let name = file["name"] as? String, !name.isEmpty,
+                      let encoded = file["data"] as? String, let data = Data(base64Encoded: encoded) else {
+                    throw RemoteCodexError.detail("附件内容不完整")
+                }
                 let ext = (name as NSString).pathExtension.lowercased()
                 if let mime = ["png":"png", "jpeg":"jpeg", "jpg":"jpeg", "gif":"gif", "webp":"webp"][ext] {
                     inputs.append(["type": "image", "url": "data:image/\(mime);base64,\(encoded)"])
                     continue
                 }
-                guard ["pdf", "csv", "txt", "md", "markdown", "json"].contains(ext) else {
-                    throw RemoteCodexError.detail("不支持该附件格式")
-                }
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                         attributes: [.posixPermissions: 0o700])
-                let filename = name.replacingOccurrences(of: #"[^\p{L}\p{N}._-]"#, with: "_", options: .regularExpression)
+                let filename = RemoteUpload.filename(name)
                 let target = directory.appendingPathComponent("\(index + 1)-" + filename)
                 try data.write(to: target, options: .withoutOverwriting)
                 inputs.append(["type": "text", "text": "\n附件路径 \(target.path)", "text_elements": [String]()])

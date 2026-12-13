@@ -376,6 +376,7 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
         settingsModel.revoke = { BrowserSession.write(WorkspaceReply(kind: "remoteRevoke", remoteDevice: $0)) }
         settingsModel.rename = { BrowserSession.write(WorkspaceReply(kind: "remoteRename", remoteDevice: $0, deviceName: $1)) }
         settingsModel.unlock = { BrowserSession.write(WorkspaceReply(kind: "remoteUnlock", remoteDevice: $0)) }
+        settingsModel.setDesktopTasks = { BrowserSession.write(WorkspaceReply(kind: "remoteTasks", desktopTasksEnabled: $0)) }
         settingsModel.setDesktopAnswers = { BrowserSession.write(WorkspaceReply(kind: "remoteAnswers", desktopAnswersEnabled: $0)) }
         settingsModel.checkForUpdates = { BrowserSession.write(WorkspaceReply(kind: "checkForUpdates")) }
         settingsModel.installUpdate = { BrowserSession.write(WorkspaceReply(kind: "installUpdate")) }

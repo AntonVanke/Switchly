@@ -177,6 +177,8 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
             if let id = event.remoteDevice, let name = event.deviceName { model.remote.rename(id, name: name) }
         case "remoteUnlock":
             if let id = event.remoteDevice { model.remote.unlock(id) }
+        case "remoteTasks":
+            if let enabled = event.desktopTasksEnabled { model.remote.setDesktopTasks(enabled) }
         case "remoteAnswers":
             if let enabled = event.desktopAnswersEnabled { model.remote.setDesktopAnswers(enabled) }
         case "verificationBackup":

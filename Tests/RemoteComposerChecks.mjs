@@ -28,3 +28,22 @@ assert.equal(routeSend('steer',true,true,false,false),'unavailable')
 assert.equal(routeSend('steer',false,true,false,false),'send')
 assert.equal(routeSend('follow',false,true,false,true),'enqueue')
 console.log('Composer numbering, selection, empty line, decimal, checklist and code fence checks passed')
+
+import {resolveQuestions,answerFor} from '../Remote/web/src/questions.ts'
+const call='call_test'
+const qs=[{id:'0',question:'模型',options:[{label:'第 1 张'}]},{id:'1',question:'相册'}]
+const card={id:call,kind:'question',questions:qs,requestId:'t/'+call}
+const values=['第 1 张\n说明','第 2 张']
+const payload=qs.map((q,i)=>({questionItemId:JSON.stringify(['request_user_input_async',call,i]),question:q.question,answer:values[i]}))
+const reply={id:'u',kind:'user',text:'\n<send_user_message_question_reply>\n'+JSON.stringify(payload)+'\n</send_user_message_question_reply>\r\n'}
+const separate=resolveQuestions([reply])
+assert.equal(separate[0].replyTo,call)
+for(const history of [[card,reply],[card,...separate],[reply,card]]){
+  const parsed=resolveQuestions(history)
+  assert.equal(parsed.length,1)
+  assert.equal(parsed[0].requestId,undefined)
+  assert.deepEqual(answerFor(parsed[0],0),{selected:'第 1 张',note:'说明'})
+  assert.equal(answerFor(parsed[0],1).note,'第 2 张')
+}
+assert.equal(resolveQuestions([{...reply,text:'示例'+reply.text}])[0].kind,'user')
+console.log('Question replies across legacy, live and paginated history passed')

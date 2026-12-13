@@ -45,7 +45,7 @@ type room struct {
 func newRelay(maxConnections int) *relay {
 	return &relay{
 		rooms:     make(map[string]*room),
-		store:     snapshots{entries: make(map[string]*cachedPage), budget: 16 << 20, ttl: 30 * time.Minute},
+		store:     snapshots{entries: make(map[string]*cachedPage), budget: 64 << 20, ttl: 30 * time.Minute},
 		slots:     make(chan struct{}, maxConnections),
 		upgrades:  rate.NewLimiter(32, 128),
 		bandwidth: rate.NewLimiter(16<<20, 4*maxFrame),
@@ -79,7 +79,7 @@ func reject(ws *websocket.Conn, code int, reason string) {
 
 func status(ws *websocket.Conn, online bool) bool {
 	ws.SetWriteDeadline(time.Now().Add(4 * time.Second))
-	if err := ws.WriteJSON(map[string]any{"type": "peer", "online": online, "snapshots": 1}); err != nil {
+	if err := ws.WriteJSON(map[string]any{"type": "peer", "online": online, "snapshots": 1, "snapshotLimit": maxSnapshot}); err != nil {
 		ws.Close()
 		return false
 	}

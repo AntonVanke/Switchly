@@ -8,6 +8,7 @@ import {Problem} from './ui'
 import {animate,reducedMotion,usePromptStep} from './motion'
 import {Code} from './Code'
 import {Gallery,ImageItem,Preview} from './Media'
+import {answerFor} from './questions'
 import {StructuredText} from './StructuredText'
 
 const labels:Record<string,string>={
@@ -41,14 +42,14 @@ export function Prompt({item,disabled,answer}:Props) {
   const [choices,setChoices]=useState<Record<string,string[]>>({})
   if(!item.requestId||item.answered!==undefined){
     const response=item.answered?.trim()
-    const replies=response?.split('\n')||[]
-    const mapped=item.questions?.length===replies.length
+    const replies=item.questions?.map((_,index)=>answerFor(item,index))||[]
+    const mapped=replies.some(Boolean)
     return <section className="question previous">
       <div className="row eyebrow"><MessageCircleQuestion/>{response?'已回答':'提问记录'}</div>
       {item.questions?.map((question,index)=><div key={question.id}>
-        <h3>{question.question}</h3>
-        <Choices q={question} selected={mapped?[replies[index]]:item.questions?.length===1?replies:[]}/>
-        {mapped&&<div className="row plus"><Check/>{replies[index]}</div>}
+        {question.question&&<h3>{question.question}</h3>}
+        <Choices q={question} selected={replies[index]?.selected?[replies[index]!.selected!]:[]}/>
+        {replies[index]?.note&&<div className="row plus"><Check/><span className="replyNote">{replies[index]?.note}</span></div>}
       </div>)}
       {!item.questions?.length&&<h3>{item.title||item.text}</h3>}
       {!mapped&&response&&<div className="row plus"><Check/>{Object.hasOwn(labels,response)?labels[response]:response}</div>}

@@ -101,9 +101,10 @@ struct PanelSlot: Identifiable, Equatable {
                                                   timeZone: .current, calendar: Calendar(identifier: .gregorian)))
     }
 
-    func displayName(hideAddress: Bool) -> String {
+    func displayName(hideAddress: Bool, abbreviate: Bool = false) -> String {
         guard !hideAddress, let email, let separator = email.lastIndex(of: "@"),
               separator != email.startIndex else { return "账号 " + number }
+        if !abbreviate { return email }
         let name = email[..<separator]
         return String(name.prefix(name.count > 2 ? 2 : 1)) + "••" + String(email[separator...])
     }
@@ -115,6 +116,7 @@ struct SwitchPanel: View {
     @ObservedObject var updater: SwitchlyUpdater
     var showUsage: () -> Void = {}
     var showSettings: () -> Void = {}
+    @PanelState private var rate: Double?
     @AppStorage("hideAccountAddresses") private var hideAccountAddresses = false
     @AppStorage("quotaPeriod") private var period = QuotaPeriod.automatic
     @AppStorage("showResetTime") private var showResetTime = true
@@ -197,7 +199,30 @@ struct SwitchPanel: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel("账号提醒").help("账号提醒")
             }
-            symbolButton("chart.bar", label: "仪表盘", action: showUsage)
+            Button(action: showUsage) {
+                HStack(spacing: 5) {
+                    Image(systemName: "chart.bar").font(.system(size: 14, weight: .medium))
+                    Text(rate.map { $0.formatted(.number.precision(.fractionLength(1))) } ?? "–")
+                        .font(.callout.weight(.semibold)).monospacedDigit()
+                    Text("Token/s").font(.caption).foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                }
+                .padding(.horizontal, 7).frame(height: 26)
+                .background(.quaternary, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(rate == nil ? Color.secondary : Color.accentColor)
+            .accessibilityLabel("仪表盘")
+            .accessibilityValue(rate.map { String(format: "%.1f Token/s", $0) } ?? "暂无采样")
+            .help("最近一段回复的生成速度 · 打开仪表盘")
+            .task(id: model.panelVisible) {
+                guard model.panelVisible else { rate = nil; return }
+                while !Task.isCancelled {
+                    let report = await model.makeUsageDashboard().sampleSpeed()
+                    guard !Task.isCancelled else { return }
+                    rate = report.latestRate()
+                    try? await Task.sleep(for: report.indexing ? .milliseconds(500) : .seconds(2))
+                }
+            }
             if model.refreshing {
                 ProgressView().controlSize(.small).frame(width: 28, height: 28).help("正在刷新额度")
             } else {
@@ -568,7 +593,8 @@ private struct AccountRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text(slot.displayName(hideAddress: hideAddress))
-                        .font(.body.weight(current ? .bold : .medium)).lineLimit(1).truncationMode(.middle)
+                        .font(.body.weight(current ? .bold : .medium)).lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
+                        .help(slot.displayName(hideAddress: hideAddress))
                     if pinned {
                         Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).help("已置顶")
                     }

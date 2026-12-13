@@ -1,6 +1,7 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {ArrowLeftRight,Camera,Download,ChartNoAxesColumn,ChevronDown,CloudOff,Folder,ImageMinus,MessagesSquare,Monitor,Moon,RefreshCw,ScanLine,Settings2,Sun,Unlink,Wifi} from 'lucide-react'
+import {androidApp,installed,checkForUpdates,UpdateSheet,useAndroidUpdate,useTaskAlerts} from "./Android"
+import {ArrowLeftRight,Bell,Camera,Download,ChartNoAxesColumn,ChevronDown,CloudOff,Folder,ImageMinus,MessagesSquare,Monitor,Moon,SquarePen,RefreshCw,ScanLine,Settings2,Sun,Unlink,Wifi} from 'lucide-react'
 import {client} from './transport'
 import {type Accounts, type Draft, type Options, HistoryCache,useQuery,useThreads} from './data'
 import type {SendMode} from './sendMode'
@@ -12,27 +13,15 @@ import {Dashboard} from './Dashboard'
 import {reducedMotion,transitionTheme} from './motion'
 import './mobile.css'
 import './motion.css'
+import './fold.css'
 
 type Status=typeof client.status
 const connection={unpaired:'未配对',connecting:'正在连接',waiting:'等待 Mac 上线',offline:'正在重连',duplicate:'另一台手机或页面已连接',error:'连接失败',online:'已连接'}
 const tabs=[['对话',MessagesSquare],['账号',ArrowLeftRight],['仪表盘',ChartNoAxesColumn],['设置',Settings2]] as const
 const agent=navigator.userAgent
-const androidApp=agent.includes('SwitchlyAndroid/')
-const installed=agent.match(/SwitchlyAndroid\/(\d+\.\d+\.\d+)/)?.[1]
-function useAndroidUpdate(){
-  const read=()=>androidApp?(window as Window&{switchlyUpdate?:string}).switchlyUpdate||'':''
-  const [latest,setLatest]=useState(read)
-  useEffect(()=>{
-    if(!androidApp)return
-    const refresh=()=>setLatest(read())
-    window.addEventListener('switchly:update',refresh)
-    refresh()
-    return ()=>window.removeEventListener('switchly:update',refresh)
-  },[])
-  return latest
-}
-const checkForUpdates=()=>location.assign('switchly://updates')
 const themeKey='switchly.theme'
+const largeScreen=matchMedia('(min-width: 680px), (horizontal-viewport-segments: 2)')
+const sidebarKey='switchly.sidebar'
 const systemDark=matchMedia('(prefers-color-scheme:dark)')
 
 function useTheme(){
@@ -69,7 +58,7 @@ function deviceName(){
 }
 
 function Pair(){
-  const latest=useAndroidUpdate()
+  const {latest}=useAndroidUpdate()
   const [value,setValue]=useState('')
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
@@ -103,10 +92,19 @@ function Pair(){
 
 function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof useTheme>){
   const online=status==='online'
-  const latest=useAndroidUpdate()
+  const {latest,alerts}=useAndroidUpdate()
   const [tab,setTab]=useState(0)
   const [show,setShow]=useState<''|'device'|'confirm'|'new'>('')
+  const [wide,setWide]=useState(largeScreen.matches)
+  const [sidebar,setSidebar]=useState(()=>localStorage.getItem(sidebarKey)!=='closed')
+  useEffect(()=>{
+    const resize=()=>setWide(largeScreen.matches)
+    largeScreen.addEventListener('change',resize)
+    return ()=>largeScreen.removeEventListener('change',resize)
+  },[])
+  const toggleSidebar=()=>{localStorage.setItem(sidebarKey,sidebar?'closed':'open');setSidebar(!sidebar)}
   const [target,setTarget]=useState<Selection>()
+  const split=wide&&tab===0
   const [leaving,setLeaving]=useState(false)
   const [scope,setScope]=useState<number>()
   const local=client.local
@@ -170,9 +168,9 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
     return ()=>clearTimeout(timer)
   },[imageStatus])
   const users=useQuery<Accounts>('accounts',online,tab===1?10000:60000)
-  const threads=useThreads(online)
+  const threads=useThreads(online,target?.id)
   const selected=target?.id?threads.rows.find(t=>t.id===target.id):undefined
-  const options=useQuery<Options>('options',online&&!!target,0,60000)
+  const options=useQuery<Options>('models',online&&!!target,0,60000)
   const account=users.value?.accounts.find(a=>a.current)
   const remaining=account?.quotas['7d']?.remaining
   const host=users.value?.host||'Mac'
@@ -183,11 +181,12 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
     if(!target||leaving)history.pushState({chat:true},'')
     setLeaving(false);setShow('');setTarget(s)
   }
+  useTaskAlerts(threads.rows,target?.id,alerts,row=>{setTab(0);open(row)})
   const leave=()=>{
     navigated.current=true
     void local?.rememberEditor().catch(()=>{})
     setShow('')
-    if(reducedMotion.matches)setTarget(undefined)
+    if(reducedMotion.matches||largeScreen.matches)setTarget(undefined)
     else setLeaving(true)
   }
   const back=()=>{if(history.state?.chat)history.back();else leave()}
@@ -220,13 +219,13 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
   const projects=Array.from(new Map(threads.rows.filter(t=>t.project&&t.cwd).map(t=>[t.cwd!,t.project])).entries())
   return <main className="base">
     {!online&&<button className="notice" onClick={device}><CloudOff/>{connection[status]}{cachedAt&&' · 缓存于 '+new Date(cachedAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})}</button>}
-    <div className={'deck'+(target?leaving?' leaving':' inChat':'')}>
-      <div className="base homeScreen" inert={!!target&&!leaving}>
+    <div className={'deck'+(target?leaving?' leaving':' inChat':'')+(split?' split'+(sidebar||!target?'':' collapsed'):'')}>
+      <div className="base homeScreen" inert={!!target&&!leaving&&(!split||!sidebar)}>
         <div className="spread top">
           <button className="device" onClick={device}><span className="machine"><Monitor/><span className={online?'light':'light warn'}/></span><span className="txt">{host}</span><span className="down"><ChevronDown/></span></button>
           {account&&<button className="quick" aria-label={'切换账号 '+account.name} onClick={()=>go(1)}><Avatar a={account}/>{remaining===undefined?'-':remaining+'%'}<ArrowLeftRight/></button>}
         </div>
-        {tab===0&&<Conversations list={threads} open={open} create={()=>setShow('new')} online={online}/>}
+        {tab===0&&<Conversations current={target?.id} list={threads} open={open} create={()=>setShow('new')} online={online}/>}
         {tab===1&&<AccountPage users={users} online={online} showStats={id=>{setScope(id);setTab(2)}}/>}
         {tab===2&&<Dashboard users={users} online={online} initial={scope}/>}
         {tab===3&&<>
@@ -249,7 +248,9 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
             <Row icon={ImageMinus} title="清理图片缓存" desc={imageStatus} onClick={clearImages}/>
             {androidApp&&<>
               <h2 className="sub">应用</h2>
-              <Row icon={Download} title="检查更新" desc={latest?'新版本 '+latest:'当前版本 '+installed} onClick={checkForUpdates}/>
+              <Row icon={Bell} title="任务提醒与后台连接" desc="等待回答、完成或中断时通知" checked={alerts}
+                onClick={()=>location.assign('switchly://alerts/'+(alerts?'off':'on'))}/>
+              <Row icon={Download} title={latest?'更新到 '+latest:'检查更新'} desc={'当前版本 '+installed} onClick={checkForUpdates}/>
               <Row icon={Camera} title="相机与照片权限" onClick={()=>location.assign('switchly://permissions')}/>
             </>}
             <h2 className="sub">配对</h2>
@@ -260,8 +261,12 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
           <Icon/>{name}{i===3&&latest&&<span className="updateDot" aria-label="有新版本"/>}
         </button>)}</nav>
       </div>
+      {split&&!target&&<div className="foldStart">
+        <button className="foldNew" disabled={!online} onClick={()=>setShow('new')}><SquarePen/>新建对话</button>
+      </div>}
       {target&&drafts.has(draftsKey)&&<div className="base chatScreen" inert={leaving}>
         <Chat key={draftsKey} mode={mode} target={selected?{...selected,sentFrom:target.sentFrom}:target} cache={cache} options={options} online={online} back={back} open={open} refresh={()=>void threads.refresh()}
+          usage={()=>go(2)} sidebar={split?sidebar:undefined} toggleSidebar={toggleSidebar}
           host={host} connection={connection[status]} device={device}
           draft={drafts.get(draftsKey)!} change={changeDraft} draftError={draftIssues.get(draftsKey)}/>
       </div>}
@@ -273,7 +278,7 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
       <Row icon={Unlink} title="解除配对" onClick={()=>setShow('confirm')}/>
     </Sheet>}
     {show==='confirm'&&<Sheet title="解除配对？" close={close}>
-      <p className="blurb">此设备将清除配对信息、草稿和图片缓存。再次连接需重新扫码。</p>
+      <p className="blurb">此设备将清除配对信息、草稿和对话缓存。再次连接需重新扫码。</p>
       {issue&&<Problem message={issue}/>}
       <div className="cta"><button className="secondary" onClick={close}>取消</button>
         <button className="danger" disabled={unlinking} onClick={unlink}>解除配对</button></div>
@@ -337,4 +342,4 @@ function App(){
   if(!status)return <div className="empty">正在连接…</div>
   return status==='unpaired'||status==='error'?<Pair/>:<Workspace key={client.local?.id} status={status} {...theme}/>
 }
-createRoot(document.getElementById('root')!).render(<App/>)
+createRoot(document.getElementById('root')!).render(<><App/>{androidApp&&<UpdateSheet/>}</>)

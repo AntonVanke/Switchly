@@ -78,7 +78,7 @@ final class AppModel: ObservableObject {
     private var observedLogin: CodexAccountSnapshot?
     private var interruptionCheck: Task<Void, Never>?
     private var timer: Task<Void, Never>?
-    private var panelVisible = false
+    @Published private(set) var panelVisible = false
     private var failures: [Int: QuotaRefresh.Failure] = [:]
     private var lastAttempts: [Int: Date] = [:]
     private var captureTask: Task<Void, Never>?

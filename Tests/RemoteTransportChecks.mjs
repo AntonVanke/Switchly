@@ -8,7 +8,8 @@ globalThis.window=globalThis
 globalThis.location=link
 globalThis.history={replaceState(){ link.hash='' }}
 let key
-globalThis.indexedDB={open(){
+globalThis.indexedDB={open(name){
+  if(name!=='switchly-device')throw new Error('cache unavailable')
   const db={close(){},transaction(){
     const tx={objectStore:()=>({
       get(){return {result:key}},put(v){key=v;return {}},delete(){key=null;return {}}

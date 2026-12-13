@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.antonvanke.switchly"
-    android:versionCode="44" android:versionName="0.26.1">
+    android:versionCode="45" android:versionName="0.27.0">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
@@ -15,10 +19,15 @@
         android:allowBackup="false" android:dataExtractionRules="@xml/backup"
         android:usesCleartextTraffic="false" android:theme="@style/Switchly"
         android:enableOnBackInvokedCallback="true">
+        <service android:name=".TaskService" android:exported="false" android:stopWithTask="true"
+            android:foregroundServiceType="remoteMessaging" />
+        <provider android:name=".InstallPackage" android:authorities="com.antonvanke.switchly.update"
+            android:exported="false" android:grantUriPermissions="true" />
         <provider android:name=".PhotoOutput" android:authorities="com.antonvanke.switchly.camera"
             android:exported="false" android:grantUriPermissions="true" />
-        <activity android:name=".MainActivity" android:exported="true"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|uiMode"
+        <activity android:name=".MainActivity" android:exported="true" android:resizeableActivity="true"
+            android:launchMode="singleTop"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|uiMode|screenLayout|density"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

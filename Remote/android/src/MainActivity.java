@@ -2,6 +2,11 @@ package com.antonvanke.switchly;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.webkit.WebMessage;
+import android.webkit.WebMessagePort;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -29,7 +34,18 @@ import android.window.OnBackInvokedDispatcher;
 import java.util.ArrayList;
 
 public final class MainActivity extends Activity {
-    private static final int SCAN = 1, FILES = 2, INITIAL_CAMERA = 3;
+    private static final int SCAN = 1, FILES = 2, INITIAL_CAMERA = 3, NOTIFICATIONS = 4;
+    private final Handler background = new Handler(Looper.getMainLooper());
+    private WebMessagePort events;
+    private String openThread;
+    private boolean resumed;
+    private final Runnable keepAlive = new Runnable() {
+        public void run() {
+            if (isDestroyed() || resumed || !TaskService.enabled(MainActivity.this)) return;
+            page.evaluateJavascript("window.dispatchEvent(new Event('switchly:heartbeat'))", null);
+            background.postDelayed(this, 16000);
+        }
+    };
     private UpdateCheck updates;
     private WebView page;
     PhonePhotos photos;
@@ -76,6 +92,7 @@ public final class MainActivity extends Activity {
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         }
         updates = new UpdateCheck(this);
+        openThread = getIntent().getStringExtra("task");
         open(getPreferences(MODE_PRIVATE).getString("relay", "switchly.invalid"), "");
         if (!getPreferences(MODE_PRIVATE).getBoolean("cameraRequested", false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("cameraRequested", true).apply();
@@ -113,6 +130,7 @@ public final class MainActivity extends Activity {
     }
 
     private void open(String relay, String fragment) {
+        if (events!=null) {events.close();events=null;}
         photos.chatVisible(false);
         photos.closeGallery();
         updateBars(null);
@@ -121,6 +139,7 @@ public final class MainActivity extends Activity {
     }
 
     void forget() {
+        TaskService.toggle(this, false);
         getPreferences(MODE_PRIVATE).edit().remove("relay").apply();
         WebStorage.getInstance().deleteAllData();
         open("switchly.invalid", "");
@@ -150,11 +169,56 @@ public final class MainActivity extends Activity {
     }
 
     void checkForUpdates() { updates.check(true); }
+    void downloadUpdate() { updates.download(); }
+
+    void changeAlerts(boolean enabled) {
+        if (enabled && Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATIONS);
+            return;
+        }
+        if (enabled && !getSystemService(NotificationManager.class).areNotificationsEnabled()) {
+            showPermissions();
+            return;
+        }
+        if (!TaskService.toggle(this,enabled) && enabled) notice("无法开启后台连接");
+        publishUpdate();
+    }
+
+    void connectEvents(String host) {
+        if (events!=null) events.close();
+        WebMessagePort[] pair=page.createWebMessageChannel();
+        events=pair[0];
+        events.setWebMessageCallback(new WebMessagePort.WebMessageCallback(){
+            @Override public void onMessage(WebMessagePort port,WebMessage msg) {
+                if (port!=events || msg.getData()==null) return;
+                String[] values=msg.getData().split(":",2);
+                if (values.length==2) TaskService.notifyTask(MainActivity.this, values[0],values[1]);
+            }
+        });
+        page.postWebMessage(new WebMessage("switchly:events",new WebMessagePort[]{pair[1]}),Uri.parse("https://"+host));
+        revealThread();
+    }
+
+    private void revealThread() {
+        if (events==null || openThread==null) return;
+        String id = openThread;
+        openThread=null;
+        if (!id.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) return;
+        page.evaluateJavascript("window.switchlyThread='"+id+"';window.dispatchEvent(new Event('switchly:open'))",null);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        openThread=intent.getStringExtra("task");
+        revealThread();
+    }
 
     void publishUpdate() {
         if (updates == null || isDestroyed()) return;
         page.evaluateJavascript("window.switchlyUpdate='" + updates.available()
-                + "';window.dispatchEvent(new Event('switchly:update'))", null);
+                + "';window.switchlyDownload="+updates.state()+";window.switchlyAlerts="+TaskService.enabled(this)
+                + ";window.dispatchEvent(new Event('switchly:update'))", null);
     }
 
     private boolean hasCamera() {
@@ -190,6 +254,11 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == NOTIFICATIONS) {
+            if (results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED) changeAlerts(true);
+            else { notice("请在应用设置中允许通知"); publishUpdate(); }
+            return;
+        }
         if (request == PhonePhotos.ACCESS) { photos.openGallery(false); return; }
         if (request == PhonePhotos.CAMERA) {
             if (canScan()) photos.takePhoto();
@@ -261,12 +330,19 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         page.onResume();
-        updates.check(false);
+        resumed=true;
+        background.removeCallbacks(keepAlive);
+        if (TaskService.enabled(this)) TaskService.toggle(this,true);
+        updates.resume();
+        publishUpdate();
         resumeConnection();
     }
 
     @Override protected void onPause() {
-        page.onPause();
+        resumed=false;
+        updates.pause();
+        if (TaskService.enabled(this)) background.postDelayed(keepAlive, 5000);
+        else page.onPause();
         super.onPause();
     }
 
@@ -277,6 +353,9 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        background.removeCallbacks(keepAlive);
+        if (events!=null) events.close();
+        if (!isChangingConfigurations()) stopService(new Intent(this,TaskService.class));
         photos.destroy();
         updates.close();
         if (files != null) files.onReceiveValue(null);

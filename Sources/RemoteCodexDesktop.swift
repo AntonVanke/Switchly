@@ -32,8 +32,12 @@ struct DesktopIndex {
               SELECT rollout_path FROM threads WHERE id=? AND archived=0
               AND originator='Codex Desktop' AND thread_source='user'
               """, thread).first?.first else { return nil }
-        let file = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
-        let base = home.appendingPathComponent("sessions").resolvingSymlinksInPath().standardizedFileURL
+        let sessions = home.appendingPathComponent("sessions", isDirectory: true)
+        let base = sessions.resolvingSymlinksInPath().standardizedFileURL
+        let candidate = DesktopProjects.normalized(path)
+        let local = candidate.hasPrefix("/private/var/") ? String(candidate.dropFirst("/private".count)) : candidate
+        guard path.hasPrefix("/"), [sessions.path, base.path].contains(where: { local.hasPrefix($0 + "/") || candidate.hasPrefix($0 + "/") }) else { return nil }
+        let file = URL(fileURLWithPath: candidate, isDirectory: false).resolvingSymlinksInPath().standardizedFileURL
         guard file.path.hasPrefix(base.path + "/"), file.pathExtension == "jsonl",
               file.lastPathComponent.hasPrefix("rollout-"), file.lastPathComponent.contains(thread) else { return nil }
         return file
@@ -49,6 +53,20 @@ struct DesktopProjects: Sendable {
             else { parts.append(part) }
         }
         return "/" + parts.joined(separator: "/")
+    }
+
+    static func matchesRoute(_ url: URL?, threadID: String) -> Bool {
+        guard let url else { return true }
+        if url.scheme == "codex", url.host == "threads" {
+            return url.path.lowercased() == "/" + threadID
+        }
+        for path in [url.path, url.fragment ?? ""] {
+            let parts = path.split(whereSeparator: { "/?#".contains($0) })
+            if let route = parts.firstIndex(where: { $0 == "local" || $0 == "threads" }) {
+                return parts.dropFirst(route + 1).first?.lowercased() == threadID
+            }
+        }
+        return true
     }
 
     struct Project: Sendable {
@@ -208,6 +226,7 @@ struct DesktopTimeline: Sendable {
             case "UserMessage":
                 let content = item["content"] as? [Object] ?? []
                 row["type"] = "userMessage"
+                row["clientId"] = item["client_id"] as? String ?? item["clientId"] as? String
                 row["content"] = content
                 if let replies = RemoteCodexContent.questionReplies(row) {
                     for reply in replies { questions.remove(reply.call) }
@@ -245,9 +264,10 @@ struct DesktopTimeline: Sendable {
             case "ImageView":
                 row["type"] = "imageView"
                 row["path"] = item["path"] as? String
-            case "ImageGeneration":
+            case "ImageGeneration", "Extension":
+                guard kind == "ImageGeneration" || item["kind"] as? String == "image_gen.generation" else { return }
                 row["type"] = "imageGeneration"
-                row["result"] = item["result"] as? String
+                row["archived"] = (item["result"] as? String)?.isEmpty == false
             case "McpToolCall", "CollabAgentToolCall", "SubAgentActivity", "ContextCompaction":
                 row["type"] = kind.prefix(1).lowercased() + kind.dropFirst()
                 for key in ["tool","server","kind"] { row[key] = item[key] as? String }
@@ -265,6 +285,34 @@ struct DesktopTimeline: Sendable {
     }
 }
 
+extension RemoteCodexContent {
+    // The desktop log can complete several parallel calls between two service rows.
+    static func mergingDesktop(_ tail: [Object], into service: [Object]) -> [Object] {
+        let keys = Set(service.compactMap { $0["id"] as? String })
+        guard let first = tail.firstIndex(where: { keys.contains($0["id"] as? String ?? "") }) else {
+            return service + tail
+        }
+        var merged = [Object]()
+        var cursor = first
+        for row in service {
+            let id = row["id"] as? String
+            if let anchor = tail[cursor...].firstIndex(where: { ($0["id"] as? String) == id }) {
+                for missing in tail[cursor..<anchor] where !keys.contains(missing["id"] as? String ?? "") {
+                    merged.append(missing)
+                }
+                cursor = anchor + 1
+                if row["type"] as? String == "imageGeneration", tail[anchor]["archived"] as? Bool == true {
+                    merged.append(tail[anchor])
+                    continue
+                }
+            }
+            merged.append(row)
+        }
+        merged.append(contentsOf: tail[cursor...].filter { !keys.contains($0["id"] as? String ?? "") })
+        return merged
+    }
+}
+
 actor DesktopMonitor {
     private struct Reader {
         var file: URL
@@ -279,8 +327,8 @@ actor DesktopMonitor {
             guard let size = attrs[.size] as? UInt64, let node = attrs[.systemFileNumber] as? UInt64,
                   let date = attrs[.modificationDate] as? Date, attrs[.type] as? FileAttributeType == .typeRegular else { return }
             if inode == node && offset == size && modified == date { return }
-            let window: UInt64 = 2_097_152
-            if inode != node || offset >= size || size - offset > 16_777_216 {
+            let window: UInt64 = 12 << 20
+            if inode != node || offset >= size || size - offset > 32 << 20 {
                 timeline = DesktopTimeline()
                 offset = size > window ? size - window : 0
                 skipLine = offset != 0

@@ -1,5 +1,6 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
-import {ArrowUp,Check,ChevronDown,ChevronLeft,ChevronRight,Command,CornerDownRight,Ellipsis,Folder,Image,Layers,ListChecks,Paperclip,Plus,RefreshCw,Square,SquarePen,X,Zap} from 'lucide-react'
+import {ArrowUp,Check,ClipboardList,PanelLeftClose,PanelLeftOpen,ChevronDown,ChevronLeft,ChevronRight,Command,CornerDownRight,Ellipsis,Folder,Layers,ListChecks,Paperclip,Plus,Play,RefreshCw,Square,SquarePen,X,Zap} from 'lucide-react'
+import {ToolMenu,GoalMenu,ServerMenu,newSketch} from './ToolMenu'
 import {client} from './transport'
 import {type Draft,type Options,type HistoryCache,type Item,running,useHistory,useQuery} from './data'
 import {Status,type Selection, newSelection} from './Conversations'
@@ -7,6 +8,7 @@ import {Activity,activityTitle,normalizeDepth} from './Activity'
 import {Code} from './Code'
 import {animate,reducedMotion} from './motion'
 import {Gallery, ThreadMedia} from './Media'
+import {resolveQuestions} from './questions'
 import {Message, Prompt} from './Items'
 import {Elapsed} from './Elapsed'
 import {routeSend,type SendMode} from './sendMode'
@@ -16,15 +18,7 @@ import {IconButton, Problem, Row, Sheet, errorText} from './ui'
 import {ModelChooser,modelLabel} from './ModelChooser'
 import {PhotoEditor,photoTypes,useFileURL} from './PhotoEditor'
 import {PhotoPicker,Screenshot,useScreenshot} from './PhotoPicker'
-const supported = photoTypes + ',.pdf,.txt,.csv,.json,.md,.markdown'
-function encode(file:File){
-  return new Promise<{name:string,mime:string,data:string}>((resolve,reject)=>{
-    const reader = new FileReader()
-    reader.onload=()=>resolve({name:file.name,mime:file.type,data:String(reader.result).split(',')[1]})
-    reader.onerror=()=>reject(new Error('无法读取附件'))
-    reader.readAsDataURL(file)
-  })
-}
+import {uploadFiles} from './upload'
 
 function Attachment({file,remove,edit}:{file:File,remove:()=>void,edit:()=>void}) {
   const image=photoTypes.split(',').includes(file.type)
@@ -56,7 +50,8 @@ function displayItems(items:Item[]){
       if(item.requestId&&last?.[0].kind==='question'&&!last[0].answered&&last[0].questions?.[0]?.question===item.questions?.[0]?.question)groups.pop()
     }
     if(item.requestId&&item.answered===undefined){pending.set(item.requestId,item);continue}
-    if(item.kind==='activity'&&last?.[0].kind==='activity')last.push(item)
+    if(item.kind==='image'&&last?.[0].kind==='image')last.push(item)
+    else if(item.kind==='activity'&&last?.[0].kind==='activity'&&(item.category==='image')===(last[0].category==='image'))last.push(item)
     else groups.push([item])
   }
   for(const item of pending.values())groups.push([item])
@@ -64,16 +59,18 @@ function displayItems(items:Item[]){
 }
 
 type Props={mode:SendMode,online:boolean, target:Selection, back:()=>void, draft:Draft, draftError?:string, change:(d:Draft,expected?:Draft)=>void, open:(s:Selection)=>void, refresh:()=>void,
-  host:string, connection:string, device:()=>void, cache:HistoryCache, options:ReturnType<typeof useQuery<Options>>}
-export function Chat({mode,online,target,back,draft,draftError,change,open,refresh,cache,options,host,connection,device}:Props){
+  usage:()=>void,sidebar?:boolean,toggleSidebar:()=>void,host:string, connection:string, device:()=>void, cache:HistoryCache, options:ReturnType<typeof useQuery<Options>>}
+export function Chat({mode,online,target,back,draft,draftError,change,open,refresh,cache,options,usage,sidebar,toggleSidebar,host,connection,device}:Props){
   const {id:threadId,cwd}=target
   const history=useHistory(threadId,online,cache)
   const project=history.data?.project??target.project
-  const [sheet,setSheet]=useState<'more'|'activity'|'model'|'add'|'photos'|''>('')
+  const [sheet,setSheet]=useState<'more'|'activity'|'model'|'add'|'commands'|'goal'|'servers'|'photos'|''>('')
   const {id:shotId,shot,setShot}=useScreenshot()
   const [editor,setEditor]=useState<{file:File,replace?:number}>()
   const [activityId,setActivityId]=useState<string>()
   const [working,setWorking]=useState(false)
+  const [progress,setProgress]=useState<number>()
+  const sending=useRef<AbortController|undefined>(undefined)
   const [submitted,setSubmitted]=useState('')
   const [receipt,setReceipt]=useState('')
   const [error,setError]=useState('')
@@ -91,7 +88,7 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
   const didLayout=useRef(false)
   const [jump,setJump]=useState(false)
   const mounted=useRef(true)
-  useEffect(()=>()=>{mounted.current=false},[])
+  useEffect(()=>()=>{mounted.current=false;sending.current?.abort()},[])
   useEffect(()=>{
     if(!receipt)return
     const timer=setTimeout(()=>setReceipt(''),1800)
@@ -99,7 +96,7 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
   },[receipt])
   const close=()=>setSheet('')
   const showActivity=(id?:string)=>{setActivityId(id);setSheet('activity')}
-  const items=history.data?.items||[]
+  const items=resolveQuestions(history.data?.items||[])
   const groups=displayItems(items)
   const waiting=items.find(i=>i.requestId&&i.answered===undefined)
   const phase=waiting?'waiting':history.data?.state||'idle'
@@ -116,10 +113,14 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
   const current=active||!draft.model?history.data:draft
   const chosen=current?.model?models.find(m=>m.id===current.model):models.find(m=>m.isDefault)||models[0]
   const modelName=chosen?.name||current?.model
-  const tools=options.value?.tools||[]
-  const tool=tools.find(t=>t.id===draft.tool)
+  const catalog=useQuery<Options>('options',online&&(sheet==='add'||sheet==='commands'||!!draft.tool),0,60000)
+  const tool=catalog.value?.tools?.find(t=>t.id===draft.tool)?.name||draft.toolName||draft.tool?.replace(/^\w+:\/\//,'')
+  const quick=()=>setSheet('commands')
   const patch=(d:Partial<Draft>)=>change({...draft,...d})
-  const edit=(text:string)=>patch({text})
+  const edit=(text:string)=>{
+    if(text==='/'&&!draft.text){quick();return}
+    patch({text})
+  }
   const scrollEnd=()=>{const el=feed.current;if(el){el.scrollTop=el.scrollHeight;follow.current=true;setJump(false)}}
   useLayoutEffect(()=>{
     const ta=text.current!
@@ -192,15 +193,15 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
       const args={threadId:threadId||undefined,...params}
       let result=await client.request(method,args)
       if(method==='send'&&result.occupied){
-        if(params.mode!=='follow')throw Error('当前桌面任务无法引导')
+        if(params.mode!=='follow')throw Error('请在 Mac 打开原对话并重试引导')
         result=await client.request('enqueue',args)
       }
       if(result.queued)pending.current=undefined
       if(method==='answer')setSubmitted(String(params.requestId))
       setReceipt(result.queued||method==='enqueue'?'已加入队列':method==='queued'?(result.cancelled?'已撤回':'已请求启动'):
-        method==='send'?'Mac 已收到消息':method==='answer'?'已提交回答':'已请求停止')
+        result.continued?'已继续执行':result.steered?'已引导当前任务':method==='send'?'Mac 已收到消息':method==='answer'?'已提交回答':'已请求停止')
       if(method==='send'||method==='enqueue'){
-        change({...draft,text:'',files:[],tool:undefined},draft)
+        change({...draft,text:'',files:[],tool:undefined,toolName:undefined,plan:undefined},draft)
         if(!threadId&&mounted.current&&window.history.state?.chat){
           open({...target,id:result.threadId,sentFrom:pending.current?.top,
             title:draft.text.trim().slice(0,48)||draft.files[0]?.name||'新对话'})
@@ -219,16 +220,20 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
   }
   const send=async(queue=enqueue)=>{
     if(!ready||working||!online||blocked||!queue&&route==='unavailable')return
-    setWorking(true)
+    setWorking(true);setError('')
+    const transfer=new AbortController()
+    sending.current=transfer
     try {
-      const files=await Promise.all(draft.files.map(encode))
+      const files=await uploadFiles(draft.files,setProgress,transfer.signal)
+      sending.current=undefined
+      setProgress(undefined)
       if(!mounted.current)return
       await run(queue?'enqueue':'send',{
-        mode:queue||!active?'follow':'steer', text:draft.text.trim(), files:files.length?files:undefined, cwd:threadId?undefined:cwd,
-        ...(queue?{tool:draft.tool}:{queueSupported:true,expectedTurnId:active?(history.data?.turnId??history.data?.steerTurnId):undefined}),
-        ...(active||queue?{}:{model:draft.model,depth:draft.depth,fast:draft.fast,tool:draft.tool})
+        mode:queue||!active?'follow':'steer', text:draft.text.trim(), ...files, cwd:threadId?undefined:cwd,
+        tool:draft.tool,...(queue?{}:{queueSupported:true,expectedTurnId:active?(history.data?.turnId??history.data?.steerTurnId):undefined}),
+        ...(active||queue?{}:{model:draft.model,depth:draft.depth,fast:draft.fast,plan:draft.plan})
       })
-    }catch(e){setError(errorText(e));setWorking(false)}
+    }catch(e){if(!transfer.signal.aborted)setError(errorText(e));setWorking(false);setProgress(undefined);sending.current=undefined}
   }
   const pick=(types:string)=>{
     close()
@@ -239,11 +244,6 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
     if(!files?.length)return false
     const next=[...draft.files]
     next.splice(replace??next.length,replace==null?0:1,...Array.from(files))
-    if(next.length>16){setError('一次最多附加 16 个文件');return false}
-    if(next.some(f=>!photoTypes.split(',').includes(f.type)&&!/\.(pdf|txt|md|markdown|json|csv)$/i.test(f.name))){
-      setError('支持 PNG、JPEG、GIF、WebP、PDF、TXT、Markdown、CSV 和 JSON');return false
-    }
-    if(next.reduce((s,f)=>s+f.size,0)>8*1024*1024){setError('附件合计不能超过 8 MB');return false}
     setError('');patch({files:next})
     return true
   }
@@ -259,9 +259,10 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
     if(prompt)moveTo(el.scrollTop+prompt.getBoundingClientRect().top-el.getBoundingClientRect().top-12)
     else moveTo(el.scrollHeight)
   }
-  return <ThreadMedia thread={threadId}>
+  return <ThreadMedia thread={threadId} items={history.data?.items} online={online&&history.synced}>
     <div className="spread chatHead">
-      <IconButton icon={ChevronLeft} label="返回对话" onClick={back} kind=""/>
+      {sidebar===undefined?<IconButton icon={ChevronLeft} label="返回对话" onClick={back} kind=""/>:
+        <IconButton icon={sidebar?PanelLeftClose:PanelLeftOpen} label={sidebar?'收起侧边栏':'展开侧边栏'} onClick={toggleSidebar} kind=""/>}
       <button className="grow" onClick={()=>showActivity()}>
         <span className="grow"><span className="chatTitle txt">{target.title}</span>
           <span className="crumb" aria-live="polite"><span className="txt">{project||'未归入项目'}</span>
@@ -288,6 +289,8 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
         <div className="feedLog">
         {groups.map(group=>{
           const i=group[0]
+          if(i.kind==='image'&&group.length>1)return <Gallery generated key={i.id} files={group.map(row=>({
+            name:row.title||row.text,resource:row.resource,src:row.src,picture:'image/'+row.id}))}/>
           if(i.kind==='activity')return <div key={i.id} className="activityGroup">
             <button className="activity" onClick={()=>showActivity(i.id)}>
               <ListChecks/><span className="txt">{activityTitle(group)}</span><ChevronRight/>
@@ -300,12 +303,15 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
           return <Message item={i} key={i.id}/>
         })}
         {active&&!history.data?.cachedAt&&<div className="block">
-          <button className="activity status" onClick={()=>showActivity()}><Status state={phase}/>{last?.title&&<span className="txt">· {last.title}</span>}<ChevronRight/></button>
-          {phase==='running'&&last?.kind==='activity'&&last.detail&&<div className="code latest">
+          <button className="activity status" onClick={()=>showActivity()}><Status state={phase}/>{phase==='running'&&last?.title&&last.text==='执行中'&&<span className="txt">· {last.title}</span>}<ChevronRight/></button>
+          {phase==='running'&&last?.kind==='activity'&&last.text==='执行中'&&last.detail&&<div className="code latest">
             <Code activity text={last.detail} language={last.category==='change'?'diff':last.category==='command'?'bash':''} resource={last.detailKey}/>
           </div>}
           {phase==='running'&&<div className="runningTrack" aria-hidden="true"/>}
         </div>}
+        {(phase==='paused'||phase==='failed')&&history.data?.resumeTurnId&&!queued.length&&
+          <button className="secondary resumeTask" disabled={working||blocked||!online}
+            onClick={()=>void run('continueTask',{expectedTurnId:history.data?.resumeTurnId})}><Play/>继续任务</button>}
         {phase==='idle'&&!pendingQueue&&!!items.length&&<button className="activity" onClick={()=>showActivity()}><Status state={phase}/><Elapsed task={history.data} ticking={false}/><ChevronRight/></button>}
         </div>
       </div>
@@ -313,11 +319,13 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
         {shot&&!working&&!sheet&&!editor&&<Screenshot file={shot} edit={()=>{setEditor({file:shot});setShot(undefined)}} close={()=>setShot(undefined)}/>}
 
         {jump&&<IconButton kind="round jump" label="回到最新消息" icon={ChevronDown} onClick={()=>moveTo(feed.current!.scrollHeight)}/>}
-        {working&&<div role="status" className="notice live">等待 Mac 确认…</div>}
+        {working&&(progress===undefined?<div role="status" className="notice live">等待 Mac 确认…</div>:
+          <div role="status" className="notice live"><span>上传附件 {progress}%</span><progress max="100" value={progress}/>
+            <button className="link" onClick={()=>sending.current?.abort()}>取消</button></div>)}
         {receipt&&!error&&<div role="status" className="notice live"><Check/>{receipt}</div>}
         {(error||draftError)&&<Problem message={error||draftError!}/>}
         {ready&&route==='unavailable'&&online&&history.synced&&<div role="status" className="notice">
-          当前任务不支持引导{history.data?.canQueue&&<button className="link" disabled={blocked||working} onClick={()=>void send(true)}>改为跟随</button>}
+          正在核对当前任务{history.data?.canQueue&&<button className="link" disabled={blocked||working} onClick={()=>void send(true)}>改为跟随</button>}
         </div>}
         {!working&&!!queued.length&&<div className="notice live">
           <span className="grow">待执行 · {queued.length} 条</span>
@@ -328,9 +336,10 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
         </div>}
         <div className="composer">
           <input type="file" ref={fileInput} hidden multiple onChange={e=>addFiles(e.target.files)}/>
-          {(draft.files.length>0||tool)&&<div className="picks">
+          {(draft.files.length>0||tool||draft.plan)&&<div className="picks">
             {draft.files.map((f,k)=><Attachment file={f} key={k} edit={()=>{if(!working)setEditor({file:f,replace:k})}} remove={()=>patch({files:draft.files.filter((_,i)=>i!==k)})}/>)}
-            {tool&&<button className="toolChip" onClick={()=>patch({tool:undefined})}><Command/><span className="txt">{tool.name}</span><X/></button>}
+            {draft.plan&&<button className="toolChip" onClick={()=>patch({plan:undefined})}><ClipboardList/>计划模式<X/></button>}
+            {tool&&<button className="toolChip" onClick={()=>patch({tool:undefined,toolName:undefined})}><Command/><span className="txt">{tool}</span><X/></button>}
           </div>}
           <StructuredText inputRef={text} rows={1} value={draft.text} disabled={working} aria-label="消息" edit={edit}
             onPaste={e=>{
@@ -351,20 +360,24 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
         </div>
       </div>
     </div>
-    {sheet==='photos'&&<PhotoPicker close={close} add={addFiles} remaining={16-draft.files.length} shot={shot}/>}
+    {sheet==='photos'&&<PhotoPicker close={close} add={addFiles} shot={shot}/>}
     {editor&&<PhotoEditor file={editor.file} label={editor.replace==null?'加入草稿':'完成'} close={()=>setEditor(undefined)}
       save={file=>{
-        if(!addFiles([file],editor.replace))throw Error('请减少已选附件，合计不能超过 8 MB')
+        addFiles([file],editor.replace)
         setEditor(undefined)
       }}/>}
-    {sheet==='add'&&<Sheet title="附件与工具" close={close}>
-      <Row icon={Image} title="照片或拍摄" disabled={draft.files.length>=16} onClick={()=>setSheet('photos')}/>
-      <Row icon={Paperclip} title="上传文件" desc="合计不超过 8 MB" onClick={()=>pick(supported)}/>
-      <h4>插件与工具</h4>
-      {options.error&&<Problem message={options.error} retry={()=>void options.run()}/>}
-      {!tools.length&&!options.error&&<div className="details">{options.busy?'正在读取…':'Mac 未提供可用工具'}</div>}
-      {tools.map(t=><Row key={t.id} disabled={active} icon={Command} title={t.name} checked={draft.tool===t.id} onClick={()=>{patch({tool:draft.tool===t.id?undefined:t.id});close()}}/>)}
-    </Sheet>}
+    {(sheet==='add'||sheet==='commands')&&<ToolMenu commands={sheet==='commands'} draft={draft} patch={patch} close={close}
+      catalog={catalog} active={active} model={modelName} fast={current?.fast} canFast={chosen?.fast} threadId={threadId}
+      action={key=>{
+        if(key==='files')pick('')
+        else if(key==='draw'){close();void newSketch().then(file=>setEditor({file})).catch(e=>setError(errorText(e)))}
+        else if(key==='activity')showActivity()
+        else if(key==='usage'){close();usage()}
+        else if(key==='fast'){patch({model:chosen?.id,fast:!current?.fast,depth:current?.depth});close()}
+        else setSheet(key)
+      }}/>}
+    {sheet==='servers'&&<ServerMenu close={close}/>}
+    {sheet==='goal'&&<GoalMenu threadId={threadId} close={close}/>}
     {sheet==='model'&&<Sheet title="模型与思考" close={close}>
       {active&&<div className="details">当前任务结束后可更改模型</div>}
       {options.error&&<Problem message={options.error} retry={()=>void options.run()}/>}
@@ -373,6 +386,7 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
         disabled={active} update={patch}/>}
     </Sheet>}
     {sheet==='more'&&<Sheet title={target.title} close={close}>
+      <Row icon={Command} title="快捷指令" onClick={quick}/>
       <Row icon={ListChecks} title="活动详情" onClick={()=>showActivity()}/>
       <Row icon={Layers} title="模型与思考" desc={modelName} onClick={()=>setSheet('model')}/>
       <Row icon={SquarePen} title="新建对话" desc={project||'未归入项目'} onClick={()=>{close();open(newSelection(project,cwd))}}/>
