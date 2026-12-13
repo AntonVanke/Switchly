@@ -34,7 +34,11 @@ final class LocalPage extends WebViewClient {
             return true;
         }
         if (!request.hasGesture()) return true;
-        if ("switchly://pair".equals(uri.buildUpon().fragment(null).build().toString())) {
+        if ("switchly://updates".equals(uri.toString())) {
+            app.checkForUpdates();
+        } else if ("switchly://permissions".equals(uri.toString())) {
+            app.showPermissions();
+        } else if ("switchly://pair".equals(uri.buildUpon().fragment(null).build().toString())) {
             if (uri.getFragment() == null) app.scan();
             else app.confirm(uri.getFragment());
         } else if ("https".equals(uri.getScheme()) && uri.getHost() != null
@@ -91,5 +95,6 @@ final class LocalPage extends WebViewClient {
 
     @Override public void onPageFinished(WebView view, String url) {
         if (first) { view.clearHistory(); first = false; }
+        app.publishUpdate();
     }
 }

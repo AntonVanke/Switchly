@@ -197,7 +197,7 @@ struct SwitchPanel: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel("账号提醒").help("账号提醒")
             }
-            symbolButton("chart.bar", label: "用量统计", action: showUsage)
+            symbolButton("chart.bar", label: "仪表盘", action: showUsage)
             if model.refreshing {
                 ProgressView().controlSize(.small).frame(width: 28, height: 28).help("正在刷新额度")
             } else {

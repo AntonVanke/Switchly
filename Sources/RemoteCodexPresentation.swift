@@ -79,6 +79,7 @@ extension RemoteCodexContent {
 
     static func assistant(_ row: Object, thread: String, resources: RemoteCodexResources, streaming: Bool = false) -> Object {
         var result = row
+        if streaming { result["streaming"] = true }
         guard var text = row["text"] as? String else { return row }
         if text.contains("\u{e200}") {
             if let start = text.lastIndex(of: "\u{e200}"), !text[start...].contains("\u{e201}") {

@@ -5,6 +5,7 @@ import {type Draft,type Options,type HistoryCache,type Item,running,useHistory,u
 import {Status,type Selection, newSelection} from './Conversations'
 import {Activity,activityTitle,normalizeDepth} from './Activity'
 import {Code} from './Code'
+import {animate,reducedMotion} from './motion'
 import {Gallery, ThreadMedia} from './Media'
 import {Message, Prompt} from './Items'
 import {IconButton, Problem, Row, Sheet, errorText} from './ui'
@@ -78,6 +79,12 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
   const fileInput=useRef<HTMLInputElement>(null)
   const follow=useRef(true)
   const anchor=useRef(0)
+  const pending=useRef<{top:number,lastUser?:string}|undefined>(
+    target.sentFrom===undefined?undefined:{top:target.sentFrom}
+  )
+  const lastItem=useRef<string|undefined>(undefined)
+  const textResize=useRef<Animation|undefined>(undefined)
+  const didLayout=useRef(false)
   const [jump,setJump]=useState(false)
   const mounted=useRef(true)
   useEffect(()=>()=>{mounted.current=false},[])
@@ -107,14 +114,48 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
   const scrollEnd=()=>{const el=feed.current;if(el){el.scrollTop=el.scrollHeight;follow.current=true;setJump(false)}}
   useLayoutEffect(()=>{
     const ta=text.current!
+    const oldHeight=ta.offsetHeight
+    textResize.current?.cancel()
     ta.style.height='auto'
     ta.style.height=ta.scrollHeight+'px'
+    const height=ta.offsetHeight
+    if(didLayout.current&&height!==oldHeight){
+      textResize.current=animate(ta,[{height:oldHeight+'px'},{height:height+'px'}],210)
+    }
+    didLayout.current=true
   },[draft.text])
   useLayoutEffect(()=>{
     const el=feed.current
     if(!el)return
-    if(anchor.current){el.scrollTop+=el.scrollHeight-anchor.current;anchor.current=0}
-    else if(follow.current)scrollEnd()
+    const last=items.at(-1)?.id
+    const appended=lastItem.current&&last&&last!==lastItem.current
+    lastItem.current=last
+    if(anchor.current){el.scrollTop+=el.scrollHeight-anchor.current;anchor.current=0;return}
+    if(!follow.current){pending.current=undefined;return}
+    const top=el.scrollTop
+    scrollEnd()
+    if(reducedMotion.matches){pending.current=undefined;return}
+    const sent=pending.current
+    const userID=sent&&items.findLast(i=>i.kind==='user')?.id
+    const arrives=sent&&userID&&userID!==sent.lastUser
+    const travel=Math.min(el.clientHeight,el.scrollTop-top)
+    if((appended||arrives)&&travel>1){
+      animate(el.querySelector('.feedLog'),[{transform:'translateY('+travel+'px)'},{transform:'none'}],arrives?395:220)
+    }
+    if(arrives){
+      pending.current=undefined
+      const bubbles=el.querySelectorAll<HTMLElement>('.sent')
+      const bubble=bubbles.item(bubbles.length-1)
+      if(bubble){
+        const dy=sent.top-bubble.getBoundingClientRect().top
+        animate(bubble,[{transform:'translateY('+dy+'px) scale(.95)',opacity:.18},
+          {opacity:1,offset:.42},{transform:'none',opacity:1}],400)
+      }
+    }
+    if(appended&&last){
+      const recent=el.querySelector('.feedLog')?.lastElementChild
+      if(recent&&!recent.matches('.sent,.stream'))animate(recent,[{transform:'translateY(10px)',opacity:.1},{transform:'none',opacity:1}],315)
+    }
   },[history.data])
   useLayoutEffect(()=>{
     const el=feed.current!
@@ -133,19 +174,28 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
   const run=async(method:string,params:Record<string,unknown>)=>{
     if(working)return
     setWorking(true);setError('');setReceipt('')
+    if(method==='send'){
+      pending.current={top:text.current!.getBoundingClientRect().top,lastUser:items.findLast(i=>i.kind==='user')?.id}
+      follow.current=true
+      animate(footer.current!.querySelector('.send'),[{scale:1},{scale:.954,offset:.34},{scale:1}],220)
+    }
     try {
       const result=await client.request(method,{threadId:threadId||undefined,...params})
       if(method==='answer')setSubmitted(String(params.requestId))
       setReceipt(method==='send'?'Mac 已收到消息':method==='answer'?'已提交回答':'已请求停止')
       if(method==='send'){
         patch({text:'',files:[],tool:undefined})
-        if(!threadId&&mounted.current)open({...target,id:result.threadId,title:draft.text.trim().slice(0,48)||draft.files[0]?.name||'新对话'})
+        if(!threadId&&mounted.current&&window.history.state?.chat){
+          open({...target,id:result.threadId,sentFrom:pending.current?.top,
+            title:draft.text.trim().slice(0,48)||draft.files[0]?.name||'新对话'})
+        }
       }
       follow.current=true
       refresh()
       if(method==='answer')await history.refresh()
       else void history.refresh()
     }catch(e){
+      if(method==='send')pending.current=undefined
       setError(errorText(e))
       if(method==='answer')void history.refresh()
     }
@@ -181,11 +231,14 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
   const logs=items.filter(i=>i.kind==='activity'||i.kind==='error')
   const last=logs.at(-1)
   const stop=()=>void run('stop',{turnId:history.data?.turnId})
+  const moveTo=(top:number)=>{
+    feed.current?.scrollTo({top,behavior:reducedMotion.matches?'instant':'smooth'})
+  }
   const reply=()=>{
     const el=feed.current!
     const prompt=el.querySelector<HTMLElement>('.question:not(.previous)')
-    if(prompt)el.scrollTop+=prompt.getBoundingClientRect().top-el.getBoundingClientRect().top-12
-    else scrollEnd()
+    if(prompt)moveTo(el.scrollTop+prompt.getBoundingClientRect().top-el.getBoundingClientRect().top-12)
+    else moveTo(el.scrollHeight)
   }
   return <ThreadMedia thread={threadId}>
     <div className="spread chatHead">
@@ -212,6 +265,7 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
         {history.error&&<Problem message={history.error} retry={()=>void history.refresh()} />}
         {threadId&&!history.data&&history.busy&&<div className="empty">正在同步…</div>}
         {!threadId&&<div className="empty"><Folder/> {project||'未归入项目'}</div>}
+        <div className="feedLog">
         {groups.map(group=>{
           const i=group[0]
           if(i.kind==='activity')return <div key={i.id} className="activityGroup">
@@ -230,11 +284,13 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
           {phase==='running'&&last?.kind==='activity'&&last.detail&&<div className="code latest">
             <Code activity text={last.detail} language={last.category==='change'?'diff':last.category==='command'?'bash':''} resource={last.detailKey}/>
           </div>}
+          {phase==='running'&&<div className="runningTrack" aria-hidden="true"/>}
         </div>}
         {phase==='idle'&&!!items.length&&<button className="activity" onClick={()=>showActivity()}><Status state={phase}/><ChevronRight/></button>}
+        </div>
       </div>
       <div className="composerWrap" ref={footer}>
-        {jump&&<IconButton kind="round jump" label="回到最新消息" icon={ChevronDown} onClick={scrollEnd}/>}
+        {jump&&<IconButton kind="round jump" label="回到最新消息" icon={ChevronDown} onClick={()=>moveTo(feed.current!.scrollHeight)}/>}
         {working&&<div role="status" className="notice live">等待 Mac 确认…</div>}
         {receipt&&!error&&<div role="status" className="notice live"><Check/>{receipt}</div>}
         {error&&<Problem message={error}/>}

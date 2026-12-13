@@ -571,6 +571,19 @@ private func checkDownloadRetries(in directory: URL) async throws {
         try displayPeriods()
         try expiryAlerts()
         try sharedSettings()
+        let permissionSuite = "local.switchly.access-tests." + UUID().uuidString
+        let accessDefaults = UserDefaults(suiteName: permissionSuite)!
+        defer { accessDefaults.removePersistentDomain(forName: permissionSuite) }
+        let workspace = AccountWorkspaceWindow(model: model, defaults: accessDefaults)
+        var prompts = 0
+        workspace.requestInitialAccess(trusted: { false }, prompt: { prompts += 1 })
+        workspace.requestInitialAccess(trusted: { false }, prompt: { prompts += 1 })
+        try check(prompts == 1 && !accessDefaults.bool(forKey: "resumeAfterSwitch"),
+                  "Request access once without turning on desktop control")
+        accessDefaults.removePersistentDomain(forName: permissionSuite)
+        workspace.requestInitialAccess(trusted: { true }, prompt: { prompts += 1 })
+        workspace.requestInitialAccess(trusted: { false }, prompt: { prompts += 1 })
+        try check(prompts == 1, "Honor an existing grant and later revocation")
         try await accountAuthenticator(in: temp.appendingPathComponent("Authenticator"), accounts: accounts, home: home)
         try await LoginLinkChecks.run(in: temp.appendingPathComponent("LoginLinks"),
                                       executable: URL(fileURLWithPath: CommandLine.arguments[0]), candidate: candidate)

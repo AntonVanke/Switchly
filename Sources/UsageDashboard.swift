@@ -21,6 +21,10 @@ final class UsageDashboard: ObservableObject {
 
     private let accounts: CodexAccounts
     private let meter: LocalUsageMeter
+    private let speedMeter: GenerationSpeedMeter
+    private var speedTask: Task<Void, Never>?
+    @Published private(set) var speed: GenerationSpeed?
+    private(set) var speedRevision = UUID().uuidString
     private let cacheURL: URL
     private var saved: [Int: AccountUsage]
     private var officialTask: Task<Void, Never>?
@@ -32,6 +36,7 @@ final class UsageDashboard: ObservableObject {
         self.accounts = accounts
         meter = LocalUsageMeter(home: home, cacheURL: directory.appendingPathComponent("local-usage-v1.json"))
         local = meter.cachedReading
+        speedMeter = GenerationSpeedMeter(home: home, cache: directory.appendingPathComponent("speed-v1.json"))
         cacheURL = directory.appendingPathComponent("usage-v1.json")
         saved = Self.loadCache(cacheURL)
     }
@@ -49,9 +54,27 @@ final class UsageDashboard: ObservableObject {
         return (try? JSONDecoder().decode([Int: AccountUsage].self, from: bytes)) ?? [:]
     }
 
+    @discardableResult
+    func sampleSpeed() async -> GenerationSpeed {
+        let reading = await speedMeter.read()
+        if speed != reading {
+            speedRevision = UUID().uuidString
+            speed = reading
+        }
+        return reading
+    }
+
     func open(targets: [UsageTarget], isSwitching: Bool, mobile: Bool = false) {
         if mobile { visibleOnPhone = true } else { visibleOnMac = true }
         configure(targets, isSwitching: isSwitching, force: true)
+        if !mobile && speedTask == nil {
+            speedTask = Task { [weak self] in
+                while !Task.isCancelled, let reading = await self?.sampleSpeed() {
+                    do { try await Task.sleep(for: reading.indexing ? .milliseconds(180) : .seconds(2)) }
+                    catch { return }
+                }
+            }
+        }
         guard localTask == nil else { return }
         localTask = Task { [weak self, meter] in
             while !Task.isCancelled {
@@ -138,6 +161,10 @@ final class UsageDashboard: ObservableObject {
 
     func stop(mobile: Bool = false) {
         if mobile { visibleOnPhone = false } else { visibleOnMac = false }
+        if !visibleOnMac {
+            speedTask?.cancel()
+            speedTask = nil
+        }
         guard !visibleOnMac && !visibleOnPhone else { return }
         generation = UUID()
         officialTask?.cancel()
@@ -192,7 +219,7 @@ extension UsageDashboard {
         }
         return UsagePresentation(today: today, loading: loading, isSwitching: model.isSwitching,
                                  localTokens: reading?.tokens, localHelp: localHelp, accounts: rows,
-                                 all: .init(combined), allSeries: combined.series, currentAccountID: model.currentSlot)
+                                 all: .init(combined), allSeries: combined.series, currentAccountID: model.currentSlot, speed: speed)
     }
 }
 

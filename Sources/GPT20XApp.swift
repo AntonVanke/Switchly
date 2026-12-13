@@ -81,7 +81,10 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         model.updater.scheduleChecks()
         workspaceWindow.restoreMissingPortraits()
         // AppKit attaches the status button to its window after finishing launch.
-        DispatchQueue.main.async { [weak self] in self?.openPanel() }
+        DispatchQueue.main.async { [weak self] in
+            self?.openPanel()
+            self?.workspaceWindow.requestInitialAccess()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

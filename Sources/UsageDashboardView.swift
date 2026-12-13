@@ -54,6 +54,7 @@ struct UsagePresentation: Codable, Equatable, Sendable {
     let all: Values
     let allSeries: [UsageAccountSeries]
     var currentAccountID: Int? = nil
+    var speed: GenerationSpeed? = nil
 }
 
 @MainActor
@@ -64,6 +65,7 @@ struct UsagePresentationView: View {
     @UsageState private var scope: UsageScope? = .all
     @UsageState private var mode = ActivityMode.daily
     @UsageState private var period = 30
+    @UsageState private var showSpeed = true
 
     init(snapshot: UsagePresentation, account: Binding<Int?>? = nil, refresh: @escaping () -> Void) {
         self.snapshot = snapshot
@@ -80,13 +82,39 @@ struct UsagePresentationView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("仪表盘").font(.title2.bold())
+                    if showSpeed {
+                        Text("本机 · 全部账号").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if showSpeed && snapshot.speed?.indexing == true {
+                    ProgressView().controlSize(.small).help("正在统计生成速度")
+                }
+                Picker("仪表盘", selection: $showSpeed) {
+                    Text("速度").tag(true)
+                    Text("用量").tag(false)
+                }
+                .labelsHidden().pickerStyle(.segmented).frame(width: 148)
+            }
+            .padding(.horizontal, 20).frame(height: 72)
+            Divider()
+            if showSpeed { GenerationSpeedView(report: snapshot.speed) }
+            else { usage }
+        }
+    }
+
+    private var usage: some View {
         let selected = selectedAccount
         let usage = selected?.values ?? snapshot.all
         let targets = (selected.map { [$0] } ?? snapshot.accounts).filter(\.included)
         let series = selected.map { [UsageAccountSeries(id: $0.id, daily: $0.values.daily)] } ?? snapshot.allSeries
         let names = Dictionary(uniqueKeysWithValues: snapshot.accounts.map { ($0.id, $0.name) })
         let analysis = UsageAnalysis(today: snapshot.today, days: period, accounts: series)
-        HStack(spacing: 0) {
+        return HStack(spacing: 0) {
             if account == nil {
                 accountSidebar
                 Divider()

@@ -1,0 +1,45 @@
+.dashHead{border-bottom:1px solid var(--line);min-height:78px}
+.dashHead .seg{width:135px}
+.speed{font-variant-numeric:tabular-nums;overflow-x:hidden}
+.speedEmpty{text-align:center;margin-top:20vh}
+.speed section{padding:16px 18px 18px;min-width:0}
+.speedMain>.tiny{height:30px}
+.speedMain .ic{--is:16px}
+.sampleDot{width:7px;height:7px;border-radius:50%;background:var(--dim)}
+.sampleDot.fresh{background:var(--teal)}
+.speedNow{display:flex;align-items:baseline;gap:6px;font-size:13px;margin:8px 0 10px}
+.speedNow strong{font-weight:710;font-size:43px;letter-spacing:-1.1px;line-height:1.24}
+.slowTag{align-self:center;margin-left:auto;border-radius:8px;background:color-mix(in srgb,var(--amber) 12%,transparent);padding:5px 8px;font-size:12px}
+.slowTag,.speedSlow{color:var(--amber)}
+.speedMetrics{display:grid;grid-template-columns:repeat(3,1fr);margin:16px 0 21px;padding:14px 0;border-radius:15px;background:var(--soft)}
+.speedMetrics div{display:flex;flex-direction:column;gap:5px;padding-left:12px;color:var(--mid);font-size:12px}
+.speedMetrics div+div{border-left:1px solid var(--line)}
+.speedMetrics b{color:var(--ink);font-size:17px;line-height:1.35}
+.speedTitle h2{font-size:15px;letter-spacing:-.25px;font-weight:650}
+.speedTitle span{color:var(--mid);font-size:12px}
+.speedMain .speedTitle{border-bottom:1px solid var(--line);padding:0 0 10px;margin-bottom:9px}
+.speedModel{width:100%;display:grid;grid-template-columns:minmax(0,1fr) 19% minmax(38px,auto) minmax(56px,auto);align-items:center;gap:7px;border-radius:11px;min-height:54px;padding:8px 10px;font-size:13px}
+.speedModel[aria-pressed=true]{background:var(--mint)}
+.speedModel small{display:block;font-size:11px;color:var(--mid);margin-top:2px}
+.speedModel>b{text-align:right}
+.spark{display:block;width:100%;max-width:78px;justify-self:end}
+.speedTrend{border-top:1px solid var(--line)}
+.speedLegend{margin:14px 0;white-space:nowrap}
+.speedLegend i{height:3px;width:17px;background:var(--teal);border-radius:3px;flex:none}
+.speedLegend i:last-child{height:1px;background:var(--mid);margin-left:6px}
+.speedChart{display:block;width:100%;touch-action:pan-y;cursor:crosshair;user-select:none;-webkit-user-select:none}
+.speedChart text{fill:var(--mid);font-size:10px}
+.speedRange{margin:10px 0 4px}
+.speedInfo p{margin:12px 0;line-height:1.65}
+@media(max-width:354px){
+  .speed section{padding-inline:13px}
+  .speedMetrics div{font-size:11px;padding-left:9px}
+  .speedModel{padding-inline:7px;gap:4px;grid-template-columns:minmax(0,1fr) 16% 38px 52px;font-size:12px}
+  .speedNow strong{font-size:39px}
+}
+@media(min-width:680px){
+  .speed{display:grid;grid-template-columns:47% 53%;align-content:start}
+  .speed section{padding-inline:16px}
+  .speed>.notice{grid-column:1/-1}
+  .speedTrend{border-left:1px solid var(--line);border-top:0}
+}

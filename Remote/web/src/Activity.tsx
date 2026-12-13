@@ -1,4 +1,5 @@
 import {CircleAlert,Command,FilePenLine,FileText,Images,ListChecks,Monitor,Search,Terminal} from 'lucide-react'
+import {toggleOperation} from './motion'
 import {Gallery} from './Media'
 import {Code} from './Code'
 import {Status,type Selection} from './Conversations'
@@ -82,7 +83,7 @@ export function Activity({state,host,connection,device,close,target,history,mode
     </div>
     {sections.map(({key,Icon,title,rows},index)=>
       <details className="operation" key={key} open={index===sections.length-1}>
-        <summary><span className="row"><Icon/><span className="txt">{title}</span></span></summary>
+        <summary onClick={toggleOperation}><span className="row"><Icon/><span className="txt">{title}</span></span></summary>
         {key==='image'?<Gallery files={rows.map((r,n)=>({name:r.resource?'图片 '+(n+1):'图片已不可用',resource:r.resource}))}/>:
           <div className="code">{rows.slice().reverse().map(row=>
             <Code key={row.id} activity text={output(row)} resource={row.detailKey}

@@ -90,10 +90,9 @@ function datesAgo(days:number){
   return [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')
 }
 function monthDay(s:string){return Number(s.slice(5,7))+'/'+Number(s.slice(8))}
-export function UsagePage({users,online,initial}:{users:UserData,online:boolean,initial?:number}){
+export function UsagePage({users,online,scope,setScope}:{users:UserData,online:boolean,scope?:number,setScope:(id?:number)=>void}){
   const [range,setRange]=useState(0)
   const [index,setIndex]=useState(6)
-  const [scope,setScope]=useState(initial)
   const [choosing,setChoosing]=useState(false)
   const query=useQuery<Usage>('usage',online)
   useEffect(()=>{
@@ -115,7 +114,7 @@ export function UsagePage({users,online,initial}:{users:UserData,online:boolean,
   const max=Math.max(1,...buckets.map(b=>b.n||0))
   const choose=(id?:number)=>{setScope(id);setChoosing(false)}
   return <>
-    <div className="heading spread"><h1 className="pageTitle">用量</h1>
+    <div className="heading spread"><b>统计账号</b>
       <button className="secondary sm" onClick={()=>setChoosing(true)}>{current?.name||'全部账号'} <ChevronDown/></button>
     </div>
     <Segments inset options={['近 7 天','近 30 天','近 90 天']} current={range} select={r=>{setRange(r);setIndex(r?5:6)}}/>

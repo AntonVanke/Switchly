@@ -1,0 +1,60 @@
+:root{--glide:cubic-bezier(.21,.82,.23,1);--settle:cubic-bezier(.18,.87,.31,1.08)}
+.deck{flex:1;position:relative;min-height:0;overflow:hidden;isolation:isolate}
+.homeScreen,.chatScreen{position:absolute;inset:0;background:var(--paper)}
+.homeScreen{transition:transform 375ms var(--glide),opacity 310ms var(--glide)}
+.inChat .homeScreen{transform:translateX(-18%);opacity:.55;pointer-events:none;visibility:hidden;transition:transform 375ms var(--glide),opacity 310ms var(--glide),visibility 0s 375ms}
+.chatScreen{box-shadow:-7px 0 32px #0b293415}
+@keyframes chatIn{from{transform:translateX(105%)}to{transform:none}}
+@keyframes chatOut{to{transform:translateX(105%)}}
+@keyframes headIn{from{transform:translateX(16px);opacity:0}60%{opacity:1}to{transform:none}}
+@keyframes rise{from{transform:translateY(var(--rise,14px));opacity:.12}to{transform:none;opacity:1}}
+@keyframes appear{from{opacity:0}to{opacity:1}}
+@keyframes sheetIn{from{transform:translateY(105%)}to{transform:none}}
+@keyframes iconIn{from{opacity:0;transform:scale(.55) rotate(-10deg)}to{opacity:1;transform:none}}
+@keyframes selectTick{from{opacity:0;transform:scale(.5)}65%{opacity:1;transform:scale(1.1)}to{transform:none}}
+@keyframes livePulse{0%,100%{opacity:.52}54%{opacity:1}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes workingTrail{from{transform:translateX(-110%)}to{transform:translateX(310%)}}
+.inChat .chatScreen{animation:chatIn 375ms var(--glide)}
+.deck.leaving .chatScreen{animation:chatOut 375ms var(--glide) forwards}
+.inChat .chatHead{animation:headIn 470ms var(--glide)}
+.inChat .feed{--rise:9px;animation:rise 315ms var(--glide) 45ms backwards}
+.inChat .composerWrap{animation:rise 350ms var(--glide) 80ms backwards}
+.groupBtn .tiny svg{transition:transform .28s var(--glide)}
+.groupBtn[aria-expanded=false] .tiny svg{transform:rotate(-90deg)}
+.foldRows{display:grid;grid-template-rows:1fr;transition:grid-template-rows .3s var(--glide)}
+.foldRows>div{overflow:hidden;min-height:0;transition:opacity .16s,transform .3s var(--glide)}
+.foldRows[inert]{grid-template-rows:0fr}
+.foldRows[inert]>div{opacity:0;transform:translateY(-6px)}
+.sheet[open]{animation:sheetIn 395ms var(--glide)}
+.sheet[open]::backdrop{animation:appear .26s ease-out}
+.sheet.leaving::backdrop{animation:appear .25s ease-in reverse forwards}
+.sheet.leaving{pointer-events:none}
+.sheet .handle,.sheet .panelTitle{touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+.sheet .handle{position:relative}
+.sheet .handle:before{content:'';position:absolute;inset:-8px -36px}
+.operation[data-open]{overflow:hidden}
+.operation[data-open=false] summary:after{content:'+'}
+.operation summary:after{transition:transform .24s var(--glide)}
+.operation[open]:not([data-open=false]) summary:after{transform:rotate(180deg)}
+.composer{transition:box-shadow .26s,border-color .18s,transform .26s var(--glide)}
+.composer:focus-within{transform:translateY(-3px);box-shadow:0 2px 5px #0717230b,0 10px 34px #07172317}
+.tools :is(.send,.stop) .lucide{animation:iconIn 215ms var(--settle)}
+[data-phase=reconnecting] .lucide{animation:spin 1.1s linear infinite}
+.tools .send .lucide-refresh-cw{animation:spin 1.1s linear infinite}
+.opt{transition:background-color .14s,border-color .14s,transform .14s}
+.radio{transition:background-color .14s,border-color .14s}
+.radio .lucide,.cardrow .lucide-check{animation:selectTick .215s var(--settle)}
+.speedToggle:before{transition:transform .24s var(--settle)}
+.tools .stop,.tools .send,.speedToggle{transition:background-color .18s,color .18s,transform .14s}
+.live,.toolChip,.jump,.notice.live{--rise:7px;animation:rise 240ms var(--glide)}
+.feed>.block .status :is([data-phase=thinking],[data-phase=running]) svg{animation:livePulse 980ms ease-in-out infinite}
+.feed>.block .latest{--rise:7px;animation:rise 315ms var(--glide)}
+.runningTrack{height:2px;border-radius:2px;overflow:hidden;background:var(--line);margin-top:8px}
+.runningTrack:before{content:'';display:block;width:35%;height:100%;border-radius:inherit;background:var(--teal);animation:workingTrail 1750ms ease-in-out infinite}
+.stream:after{animation:livePulse .97s ease-in-out infinite}
+@media(prefers-reduced-motion:reduce){
+  *,*::after,*::before,*::backdrop{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+  .composer:focus-within{transform:none}
+  .runningTrack{display:none}
+}

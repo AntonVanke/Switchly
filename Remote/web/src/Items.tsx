@@ -1,9 +1,11 @@
-import {memo, useState} from 'react'
+import {memo,useState,useLayoutEffect,useRef} from 'react'
+import type {Root,Element as MarkElement} from 'hast'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {ArrowRight, Check, MessageCircleQuestion, ShieldCheck} from 'lucide-react'
 import type {Item,Question} from './data'
 import {Problem} from './ui'
+import {animate,reducedMotion,usePromptStep} from './motion'
 import {Code} from './Code'
 import {Gallery,ImageItem,Preview} from './Media'
 
@@ -33,6 +35,7 @@ function Choices({q,selected,select}:{q:Question,selected:string[],select?:(labe
 
 export function Prompt({item,disabled,answer}:Props) {
   const [step,setStep]=useState(0)
+  const box=usePromptStep(step)
   const [notes,setNotes]=useState<Record<string,string>>({})
   const [choices,setChoices]=useState<Record<string,string[]>>({})
   if(!item.requestId||item.answered!==undefined){
@@ -75,7 +78,7 @@ export function Prompt({item,disabled,answer}:Props) {
       return [question.id,[...(choices[question.id]||[]),...(extra?[extra]:[])]]
     }))})
   }
-  return <section className="question">
+  return <section className="question" ref={box}>
     <div className="spread"><div className="row eyebrow"><MessageCircleQuestion/>{q.header||'等你回答'}{q.multi?' · 多选':''}</div><span className="tiny faint">{step+1} / {qs.length}</span></div>
     <h3>{q.question}</h3>
     <Choices q={q} selected={selected} select={label=>{
@@ -91,15 +94,45 @@ export function Prompt({item,disabled,answer}:Props) {
   </section>
 }
 
+function revealTail(offset:number){
+  return ()=> (tree:Root)=>{
+    function walk(node:Root|MarkElement){
+      if(node.type==='element'&&['code','pre'].includes(node.tagName))return
+      for(let i=node.children.length-1;i>=0;i--){
+        const child=node.children[i]
+        if((child.position?.end.offset??0)<=offset)continue
+        if(child.type==='element'){walk(child);continue}
+        if(child.type!=='text')continue
+        const n=Math.max(0,offset-(child.position?.start.offset??0))
+        if(n>=child.value.length)continue
+        const span:MarkElement={type:'element',tagName:'span',properties:{className:['freshText']},
+          children:[{type:'text',value:child.value.slice(n)}]}
+        node.children.splice(i,1,...(n?[{type:'text' as const,value:child.value.slice(0,n)},span]:[span]))
+      }
+    }
+    walk(tree)
+  }
+}
+
 export const Message=memo(function Message({item}:{item:Item}){
+  const previous=useRef('')
+  const ref=useRef<HTMLDivElement>(null)
+  const growing=item.streaming&&!reducedMotion.matches&&item.text.startsWith(previous.current)
+  const start=growing?previous.current.length:undefined
+  useLayoutEffect(()=>{
+    if(item.streaming&&ref.current&&item.text!==previous.current){
+      ref.current.querySelectorAll('.freshText').forEach(el=>animate(el,[{opacity:.14},{opacity:1}],190))
+    }
+    previous.current=item.text
+  },[item.streaming,item.text])
   if(item.kind==='user')return <div className="sent">
     {item.attachments&&<Gallery files={item.attachments}/>}
     {item.text&&<div className="bubble">{item.text}</div>}
   </div>
   if(item.kind==='error')return <Problem message={item.text||item.title||'执行失败'}/>
   if(item.kind==='image')return <ImageItem resource={item.resource} src={item.src} alt={item.title||item.text} />
-  return <div className="response">
-    <Markdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={s=>/^switchly-(image|preview):[a-f0-9-]{36}$/i.test(s)||/^https?:\/\//i.test(s)||/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(s)?s:''} components={{
+  return <div className={item.streaming?'response stream':'response'} ref={ref}>
+    <Markdown rehypePlugins={start===undefined?[]:[revealTail(start)]} remarkPlugins={[remarkGfm]} skipHtml urlTransform={s=>/^switchly-(image|preview):[a-f0-9-]{36}$/i.test(s)||/^https?:\/\//i.test(s)||/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(s)?s:''} components={{
       a:({href,children})=>href?.startsWith('switchly-preview:')?<Preview resource={href.slice(17)}/>:href&&/^https?:\/\//i.test(href)?<a href={href} target="_blank" rel="noreferrer noopener">{children}</a>:<span>{children}</span>,
       img:({src,alt})=><ImageItem src={src} resource={src?.startsWith('switchly-image:')?src.slice(15):undefined} alt={alt||''}/>,
       pre:({node,children})=>{

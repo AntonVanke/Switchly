@@ -1,19 +1,15 @@
-import {useEffect, useId, useRef, type ReactNode} from 'react'
+import {useId,type ReactNode} from 'react'
+import {useSheet} from './motion'
 import {Check, ChevronRight, X, type LucideIcon} from 'lucide-react'
 
 export function Sheet({title, close, children}: {title: string, close: () => void, children: ReactNode}) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const id = useId()
-  useEffect(() => {
-    const el = dialog.current!
-    el.showModal()
-    return () => el.close()
-  }, [])
-  return <dialog className="sheet" ref={dialog} aria-labelledby={id} onCancel={close}
-    onClick={e => { if (e.target === dialog.current && e.clientY < dialog.current.getBoundingClientRect().top) close() }}>
-    <div className="handle" />
-    <div className="panelTitle"><span className="txt" id={id}>{title}</span>
-      <IconButton icon={X} label="关闭" onClick={close} />
+  const {dialog,dismiss,dragProps}=useSheet(close)
+  const id=useId()
+  return <dialog className="sheet" ref={dialog} aria-labelledby={id} onCancel={e=>{e.preventDefault();dismiss()}}
+    onClick={e=>{if(e.target===dialog.current&&e.clientY<dialog.current.getBoundingClientRect().top)dismiss()}}>
+    <div className="handle" {...dragProps}/>
+    <div className="panelTitle" {...dragProps}><span className="txt" id={id}>{title}</span>
+      <IconButton icon={X} label="关闭" onClick={dismiss} />
     </div>
     {children}
   </dialog>

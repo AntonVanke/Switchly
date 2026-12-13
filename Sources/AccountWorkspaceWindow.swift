@@ -53,6 +53,15 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         model.remote.onChange = { [weak self] in self?.updateSettings() }
     }
 
+    func requestInitialAccess(trusted: () -> Bool = { AXIsProcessTrusted() }, prompt: () -> Void = {
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }) {
+        let key = "requestedDesktopAccessibility"
+        guard !defaults.bool(forKey: key) else { return }
+        defaults.set(true, forKey: key)
+        if !trusted() { prompt() }
+    }
+
     func showSettings() throws { try present(WorkspaceDisplayCommand(kind: "settings")) }
     func showStats() throws { try present(WorkspaceDisplayCommand(kind: "stats")) }
 
@@ -194,17 +203,13 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         case "setPreference":
             guard let change = event.setting else { return }
             var preferences = WorkspaceSettingsPreferences(defaults: defaults)
-            let changed = preferences.apply(change, savingTo: defaults)
-            if changed, case .resumeAfterSwitch(true) = change {
-                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-            }
+            preferences.apply(change, savingTo: defaults)
             if case .switchOnQuotaStop = change { model.updateQuotaWatcher() }
             if case .automaticallyCheckUpdates = change { model.updater.scheduleChecks() }
             updateSettings()
             updateAccounts()
         case "showAccessibility":
-            if defaults.bool(forKey: "resumeAfterSwitch") || model.remote.state.desktopAnswersEnabled,
-               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                 NSWorkspace.shared.open(url)
             }
         case "checkForUpdates":

@@ -14,6 +14,7 @@ import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -28,7 +29,8 @@ import android.window.OnBackInvokedDispatcher;
 import java.util.ArrayList;
 
 public final class MainActivity extends Activity {
-    private static final int SCAN = 1, FILES = 2;
+    private static final int SCAN = 1, FILES = 2, INITIAL_CAMERA = 3;
+    private UpdateCheck updates;
     private WebView page;
     private Boolean pageDark;
     private ValueCallback<Uri[]> files;
@@ -71,7 +73,12 @@ public final class MainActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         }
+        updates = new UpdateCheck(this);
         open(getPreferences(MODE_PRIVATE).getString("relay", "switchly.invalid"), "");
+        if (!getPreferences(MODE_PRIVATE).getBoolean("cameraRequested", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("cameraRequested", true).apply();
+            if (hasCamera() && !canScan()) requestPermissions(new String[]{Manifest.permission.CAMERA}, INITIAL_CAMERA);
+        }
     }
 
     void updateBars(Boolean preference) {
@@ -138,11 +145,42 @@ public final class MainActivity extends Activity {
         }
     }
 
+    void checkForUpdates() { updates.check(true); }
+
+    void publishUpdate() {
+        if (updates == null || isDestroyed()) return;
+        page.evaluateJavascript("window.switchlyUpdate='" + updates.available()
+                + "';window.dispatchEvent(new Event('switchly:update'))", null);
+    }
+
+    private boolean hasCamera() {
+        return getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY);
+    }
+
+    private boolean canScan() {
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    void showPermissions() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", getPackageName(), null)));
+        } catch (ActivityNotFoundException missing) {
+            notice("请在系统设置中打开 Switchly 的相机权限");
+        }
+    }
+
     void scan() {
-        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+        if (!hasCamera()) {
+            notice("未检测到相机，请粘贴配对链接");
+        } else if (canScan()) {
             startActivityForResult(new Intent(this, ScannerActivity.class), SCAN);
-        } else {
+        } else if (shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
             requestPermissions(new String[]{Manifest.permission.CAMERA}, SCAN);
+        } else {
+            new AlertDialog.Builder(this).setTitle("扫码需要相机权限")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("打开设置", (dialog, which) -> showPermissions()).show();
         }
     }
 
@@ -191,7 +229,7 @@ public final class MainActivity extends Activity {
     }
 
     private void back() {
-        page.evaluateJavascript("(()=>{const d=document.querySelector('dialog[open]');"
+        page.evaluateJavascript("(()=>{const dialogs=document.querySelectorAll('dialog[open]'),d=dialogs[dialogs.length-1];"
                 + "if(d){d.dispatchEvent(new Event('cancel'));return true}"
                 + "if(history.state?.chat){history.back();return true}return false})()",
                 consumed -> { if (!"true".equals(consumed)) moveTaskToBack(true); });
@@ -211,6 +249,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         page.onResume();
+        updates.check(false);
         resumeConnection();
     }
 
@@ -225,6 +264,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        updates.close();
         if (files != null) files.onReceiveValue(null);
         ((FrameLayout)page.getParent()).removeView(page);
         page.destroy();

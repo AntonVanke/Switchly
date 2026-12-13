@@ -414,6 +414,16 @@ final class RemoteControl {
             guard model.isSwitching else { throw RemoteFailure.message(model.notice ?? "未开始切换，请检查 Mac") }
             return accounts()
         case "usage": return usage()
+        case "speed":
+            let dashboard = model.makeUsageDashboard()
+            let reading = await dashboard.sampleSpeed()
+            if args["revision"] as? String == dashboard.speedRevision {
+                return ["unchanged": true]
+            }
+            let data = try JSONEncoder().encode(reading)
+            var result = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+            result["revision"] = dashboard.speedRevision
+            return result
         case "threads", "thread", "options", "send", "stop", "answer", "resource":
             guard !model.isSwitching || (model.waitingForTask && hasStandaloneWork && method != "send") else {
                 throw RemoteFailure.message("正在切换账号")

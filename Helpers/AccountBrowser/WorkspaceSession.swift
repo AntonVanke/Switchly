@@ -204,7 +204,7 @@ private struct StatisticsPane: View {
 }
 
 private enum WorkspacePage: String, CaseIterable, Identifiable {
-    case statistics = "用量统计"
+    case statistics = "仪表盘"
     case website = "网页版"
     case verifier = "2FA 验证码"
     case settings = "设置"
@@ -357,7 +357,7 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
         NotificationCenter.default.addObserver(self, selector: #selector(otpWindowDeactivated),
                                                name: NSWindow.didResignKeyNotification, object: nil)
         let viewMenu = NSMenu(title: "显示")
-        viewMenu.addItem(withTitle: "用量统计", action: #selector(showStatisticsFromMenu), keyEquivalent: "1").target = self
+        viewMenu.addItem(withTitle: "仪表盘", action: #selector(showStatisticsFromMenu), keyEquivalent: "1").target = self
         viewMenu.addItem(withTitle: "网页版", action: #selector(showWebsiteFromMenu), keyEquivalent: "2").target = self
         viewMenu.addItem(withTitle: "2FA 验证码", action: #selector(showVerifierFromMenu), keyEquivalent: "3").target = self
         viewMenu.addItem(.separator())

@@ -53,6 +53,22 @@ struct RemoteDeviceChecks {
         let registration: [String: Any] = ["method": "device", "params": ["name": "Edge · Android"]]
         _ = try await old.onRequest(registration)
         precondition(control.state.devices[0].name == "Edge · Android")
+        let sessions = temp.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let epoch = Int64(Date().timeIntervalSince1970 * 1000) - 2000
+        let sample = """
+        {"type":"turn_context","payload":{"model":"gpt-demo","turn_id":"private-turn"}}
+        {"type":"event_msg","payload":{"type":"item_completed","turn_id":"private-turn","item":{"type":"AgentMessage","id":"private-id","content":"private-text"},"content_token_count":55,"started_at_ms":\(epoch - 1000),"completed_at_ms":\(epoch)}}
+
+        """
+        try sample.write(to: sessions.appendingPathComponent("rollout-test.jsonl"), atomically: true, encoding: .utf8)
+        let speed = try await old.onRequest(["method": "speed", "params": [String: String]()])
+        let serialized = try JSONSerialization.data(withJSONObject: speed)
+        let report = try JSONDecoder().decode(GenerationSpeed.self, from: serialized)
+        precondition(report.models.first?.latest == 55 && report.models.first?.hours.count == 24)
+        precondition(!String(decoding: serialized, as: UTF8.self).contains("private-"))
+        let same = try await old.onRequest(["method": "speed", "params": ["revision": speed["revision"] as! String]])
+        precondition(same["unchanged"] as? Bool == true && same["models"] == nil)
         func begin() -> RemoteConnection {
             let existing = Set(sockets.keys)
             control.pair(host: "other.invalid", token: "")

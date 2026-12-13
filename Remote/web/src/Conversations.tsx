@@ -1,5 +1,5 @@
 import {useState, type CSSProperties} from 'react'
-import {Brain, CheckCheck, ChevronDown, ChevronRight, CircleHelp, CircleAlert, Folder, MessagesSquare, Pause, Plus, RefreshCw, Search, ShieldCheck, SquarePen, Terminal} from 'lucide-react'
+import {Brain, CheckCheck, ChevronDown, CircleHelp, CircleAlert, Folder, MessagesSquare, Pause, Plus, RefreshCw, Search, ShieldCheck, SquarePen, Terminal} from 'lucide-react'
 import {type Phase, type Thread, running, useThreads} from './data'
 import {IconButton, Segments, Problem, shortTime} from './ui'
 
@@ -8,11 +8,11 @@ export const phases = {
   waiting:['等待回答',CircleHelp,'amber'], reconnecting:['网络重连',RefreshCw,'bad'], failed:['执行异常',CircleAlert,'bad'],
   paused:['已暂停',Pause,'mid'], approval:['等待确认',ShieldCheck,'amber']
 } as const
-export type Selection = Pick<Thread,'id'|'title'|'project'|'cwd'> & Partial<Pick<Thread,'snippet'|'updatedAt'>>
+export type Selection = Pick<Thread,'id'|'title'|'project'|'cwd'> & Partial<Pick<Thread,'snippet'|'updatedAt'>> & {sentFrom?:number}
 export const newSelection = (project = '', cwd?:string):Selection => ({id:'',title:'新对话',project,cwd})
 export function Status({state}: {state:Phase|'approval'}) {
   const [text,Icon,tone]=phases[state] || phases.idle
-  return <span className="row" style={{color:'var(--'+tone+')',gap:4}}><Icon />{text}</span>
+  return <span className="row" data-phase={state} style={{color:'var(--'+tone+')',gap:4}}><Icon />{text}</span>
 }
 
 type Props={list:ReturnType<typeof useThreads>, open:(t:Selection)=>void, create:()=>void, online:boolean}
@@ -46,10 +46,10 @@ export function Conversations({list, open, create, online}:Props) {
           <div className="sect" style={{'--folder':'var(--'+(id?['blue','violet','jade'][index%3]:'mid')+')'} as CSSProperties}>
             <button className="groupBtn" aria-expanded={!folded} onClick={()=>setClosed(folded?closed.filter(x=>x!==id):[...closed,id])}>
               {id?<Folder />:<MessagesSquare />}<b className="txt">{project||'未归入项目'}</b>
-              <span className="tiny">{folded?<ChevronRight/>:<ChevronDown/>}</span></button>
+              <span className="tiny"><ChevronDown/></span></button>
             {(!project||threads[0].cwd)&&<IconButton icon={Plus} kind="" label={'新建对话 '+project} disabled={!online} onClick={()=>open(newSelection(project,project?threads[0].cwd:undefined))} />}
           </div>
-          {!folded&&threads.map(t=>{
+          <div className="foldRows" inert={folded}><div>{threads.map(t=>{
             const [label,Icon,tone]=phases[t.state]||phases.idle
             return <button key={t.id} className="conv" style={{'--tone':'var(--'+tone+')'} as CSSProperties} onClick={()=>open(t)}>
               <span className="mark"><Icon /></span><div className="grow">
@@ -57,7 +57,7 @@ export function Conversations({list, open, create, online}:Props) {
                 <div className="snippet txt"><strong>{label}</strong>{t.snippet&&' · '+t.snippet}</div>
               </div>
             </button>
-          })}
+          })}</div></div>
         </section>
       })}
       {!projects.length&&!list.error&&<div className="empty">{list.busy?'正在同步…':!online?'等待 Mac 连接':q?'未找到对话':filter===1?'暂无待处理请求':filter===2?'暂无运行中的对话':'暂无对话'}</div>}

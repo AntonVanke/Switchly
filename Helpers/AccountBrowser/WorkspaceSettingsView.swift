@@ -163,9 +163,8 @@ struct WorkspaceSettingsView: View {
                    isOn: model.binding(\.resumeAfterSwitch, change: WorkspaceSettingChange.resumeAfterSwitch))
                 .help("使用辅助功能逐个点按 ChatGPT 的「继续」，最后回到原会话。")
                 .disabled(model.busy)
-            if model.preferences.resumeAfterSwitch {
-                Button("辅助功能设置…", action: model.showAccessibility)
-            }
+            Button("辅助功能设置…", action: model.showAccessibility)
+                .help("用于继续 ChatGPT 任务和从手机回答桌面提问。")
         }
         if model.accounts.isEmpty {
             ContentUnavailableView("暂无账号", systemImage: "person.2")

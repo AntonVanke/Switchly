@@ -71,6 +71,7 @@ echo "package com.antonvanke.switchly; final class BuildInfo { static final Stri
 javac --release 11 -encoding UTF-8 -cp "$platform:$tools/zxing.jar" -d "$tmp/classes" src/*.java "$tmp/BuildInfo.java"
 javac --release 11 -cp "$tmp/classes" -d "$tmp/tests" tests/*.java
 java -ea -cp "$tmp/classes:$tmp/tests" com.antonvanke.switchly.PairingTest
+java -ea -cp "$tmp/classes:$tmp/tests" com.antonvanke.switchly.AndroidReleaseTest
 jar cf "$tmp/classes.jar" -C "$tmp/classes" .
 d8 --release --lib "$platform" --min-api 28 --output "$tmp/dex" "$tmp/classes.jar" "$tools/zxing.jar"
 (cd "$tmp/dex" && zip -q ../app.apk classes.dex)
