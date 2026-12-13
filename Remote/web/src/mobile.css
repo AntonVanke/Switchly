@@ -79,11 +79,11 @@ input::placeholder,textarea::placeholder{color:var(--dim)}
 .chatTitle{font-size:16px;font-weight:625;letter-spacing:-.32px;text-align:center;line-height:1.45;max-width:100%}
 .crumb{justify-content:center;gap:6px;color:var(--mid);font-size:11.5px;font-weight:470;margin:3px auto 0;--is:12px}
 .feed{padding:16px 17px 15px;line-height:1.64;font-size:15px;overflow-wrap:anywhere}
-.bubble{max-width:88%;width:fit-content;padding:10px 15px;margin:0 0 17px auto;background:var(--soft);border-radius:20px;white-space:pre-wrap;font-size:14.5px;line-height:1.55}
+.bubble{max-width:88%;width:fit-content;padding:10px 15px;margin:0 0 17px auto;background:var(--soft);border-radius:var(--r);white-space:pre-wrap;font-size:14.5px;line-height:1.55}
 .response{margin:12px 0 15px;white-space:pre-wrap}
 .activity{font-size:12.5px;line-height:1.52;color:var(--mid);min-height:31px;gap:7px;justify-content:flex-start;--is:15px;max-width:100%;font-weight:450}
-.activity span{color:var(--tone);display:flex}
-.question{border-radius:20px;border:1px solid var(--line);background:var(--paper);padding:15px;box-shadow:0 2px 5px #12242806;line-height:1.48;margin-bottom:12px}
+.activity>span:not(.txt){color:var(--tone);display:flex}
+.question{border-radius:var(--r);border:1px solid var(--line);background:var(--paper);padding:15px;box-shadow:0 2px 5px #12242806;line-height:1.48;margin-bottom:12px}
 .eyebrow{font-weight:600;font-size:12px;gap:5px;--is:15px;color:var(--amber)}
 .question h3{font-size:16px;line-height:1.5;font-weight:650;letter-spacing:-.22px;margin:11px 0 10px}
 .opt{min-height:43px;width:100%;display:flex;align-items:center;gap:11px;padding:9px 10px;margin:6px 0;border:1px solid var(--line);border-radius:12px;font-size:14px;justify-content:flex-start;font-weight:500;line-height:1.45}
@@ -222,23 +222,27 @@ dialog::backdrop {background:#09101a54}
 .tableScroll :is(td,th) {min-width:80px;overflow-wrap:normal}
 .notice {flex-shrink:0;margin-top:6px;overflow-wrap:anywhere}
 .notice .link {flex:none}
-.status {min-height:36px; margin-top:10px}
-.activity.status .row {color:var(--jade)}
+.latest {margin-bottom:0;max-height:9.6em;overflow:auto}
+.question.previous .eyebrow {color:var(--mid)}
+.question.previous .plus {white-space:pre-wrap;font-size:14px;margin-top:10px}
+.question .opt {text-align:left}
+.question .opt :nth-child(2) {min-width:0}
+.scan {display:flex;align-items:center;justify-content:center;gap:6px;text-decoration:none;margin:10px auto 18px}
+.settings [aria-pressed]::after {content:"";box-sizing:border-box;width:42px;height:25px;border:3px solid var(--alt);border-radius:22px;background:radial-gradient(circle 9.5px at 9.5px 50%,#fff 95%,transparent) var(--alt)}
+.settings [aria-pressed=true]::after {border-color:var(--teal);background:radial-gradient(circle 9.5px at right 9.5px top 50%,#fff 95%,transparent) var(--teal)}
+.settings [aria-pressed] .plus {display:none}
 .composerWrap {position:relative}
 .jump {position:absolute;top:-44px;left:calc(50% - 18px);background:var(--pop);box-shadow:0 1px 8px #0002;border:1px solid var(--line)}
 .stop svg {fill:currentColor;width:13px;height:13px}
 .send svg {stroke-width:2.5}
 .fullImage {display:block;max-width:100%;margin:auto}
 .sheet .stack {margin-top:8px}
-textarea.field, .composer textarea {font-size:16px}
+.question textarea {max-height:112px;field-sizing:content}
+@supports (-webkit-touch-callout:none){textarea.field,.composer textarea {font-size:16px}}
 @media (pointer:coarse){
-  .tools,.row:has(>.ic) {gap:10px}
   .ic {position:relative}
   .ic:after {content:""; position:absolute; inset:-4px}
   .seg button {min-height:36px}
-  .ic, .tools .ic {width:36px;height:36px}
-  .sect .ic {width:36px;height:36px}
-  .sheet .ic.round {width:36px;height:36px}
   .operation summary {min-height:44px}
-  .activity.status,.link {min-height:42px}
+  .link {min-height:42px}
 }

@@ -1,0 +1,217 @@
+package com.antonvanke.switchly;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Insets;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebStorage;
+import android.webkit.WebView;
+import android.widget.FrameLayout;
+import android.widget.Toast;
+import android.window.OnBackInvokedDispatcher;
+import java.util.ArrayList;
+
+public final class MainActivity extends Activity {
+    private static final int SCAN = 1, FILES = 2;
+    private WebView page;
+    private ValueCallback<Uri[]> files;
+    private final ConnectivityManager.NetworkCallback network = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network n) { runOnUiThread(MainActivity.this::resumeConnection); }
+    };
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        FrameLayout root = new FrameLayout(this);
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                Insets edge = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                view.setPadding(edge.left, edge.top, edge.right, edge.bottom);
+                return WindowInsets.CONSUMED;
+            });
+        }
+        page = new WebView(this);
+        page.setSaveEnabled(false);
+        page.setImportantForAutofill(WebView.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        WebSettings settings = page.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setGeolocationEnabled(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setUserAgentString(settings.getUserAgentString() + " SwitchlyAndroid/" + BuildInfo.VERSION);
+        page.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                selectFiles(callback, params);
+                return true;
+            }
+        });
+        root.addView(page);
+        setContentView(root);
+        updateBars(getResources().getConfiguration());
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
+        }
+        open(getPreferences(MODE_PRIVATE).getString("relay", "switchly.invalid"), "");
+    }
+
+    private void updateBars(Configuration config) {
+        boolean dark = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        getWindow().getDecorView().setBackgroundColor(dark ? 0xff191a1b : 0xffffffff);
+        if (Build.VERSION.SDK_INT >= 30) {
+            int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            getWindow().getInsetsController().setSystemBarsAppearance(dark ? 0 : light, light);
+        }
+    }
+
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        updateBars(config);
+    }
+
+    private void open(String relay, String fragment) {
+        page.setWebViewClient(new LocalPage(this, relay));
+        page.loadUrl("https://" + relay + "/" + fragment);
+    }
+
+    void forget() {
+        getPreferences(MODE_PRIVATE).edit().remove("relay").apply();
+        WebStorage.getInstance().deleteAllData();
+        open("switchly.invalid", "");
+    }
+
+    void confirm(String link) {
+        Pairing pairing = Pairing.parse(link);
+        if (pairing == null) {
+            notice("请使用 Mac 上的 Switchly 配对码");
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("连接 Mac？")
+                .setMessage("中继服务器　" + pairing.host)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("连接", (dialog, which) -> {
+                    getPreferences(MODE_PRIVATE).edit().putString("relay", pairing.host).apply();
+                    open(pairing.host, "#pair=" + pairing.key);
+                }).show();
+    }
+
+    void browse(Uri uri) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (ActivityNotFoundException e) {
+            notice("未找到浏览器");
+        }
+    }
+
+    void scan() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            startActivityForResult(new Intent(this, ScannerActivity.class), SCAN);
+        } else {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, SCAN);
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != SCAN) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) scan();
+        else notice("未开启相机，可粘贴配对链接");
+    }
+
+    private void selectFiles(ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
+        if (files != null) files.onReceiveValue(null);
+        files = callback;
+        String[] types = params.getAcceptTypes();
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(types.length == 1 && types[0].contains("/") ? types[0] : "*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE);
+        if (types.length > 1) picker.putExtra(Intent.EXTRA_MIME_TYPES, types);
+        try {
+            startActivityForResult(picker, FILES);
+        } catch (ActivityNotFoundException e) {
+            files = null;
+            callback.onReceiveValue(null);
+            notice("未找到文件选择器");
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == SCAN && result == RESULT_OK) confirm(data.getStringExtra("link"));
+        if (request != FILES || files == null) return;
+        ArrayList<Uri> selected = new ArrayList<>();
+        if (result == RESULT_OK && data != null) {
+            ClipData clips = data.getClipData();
+            if (clips != null) {
+                for (int i = 0; i < clips.getItemCount(); i++) selected.add(clips.getItemAt(i).getUri());
+            } else selected.add(data.getData());
+            selected.removeIf(uri -> uri == null || !"content".equals(uri.getScheme()));
+        }
+        files.onReceiveValue(selected.isEmpty() ? null : selected.toArray(new Uri[0]));
+        files = null;
+    }
+
+    private void notice(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private void back() {
+        page.evaluateJavascript("(()=>{const d=document.querySelector('dialog[open]');"
+                + "if(d){d.dispatchEvent(new Event('cancel'));return true}"
+                + "if(history.state?.chat){history.back();return true}return false})()",
+                consumed -> { if (!"true".equals(consumed)) moveTaskToBack(true); });
+    }
+
+    @Override public void onBackPressed() { back(); }
+
+    private void resumeConnection() {
+        if (!isDestroyed()) page.evaluateJavascript("window.dispatchEvent(new Event('switchly:resume'))", null);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        page.onResume();
+        resumeConnection();
+    }
+
+    @Override protected void onPause() {
+        page.onPause();
+        super.onPause();
+    }
+
+    @Override protected void onStop() {
+        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
+        super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        if (files != null) files.onReceiveValue(null);
+        ((FrameLayout)page.getParent()).removeView(page);
+        page.destroy();
+        super.onDestroy();
+    }
+}

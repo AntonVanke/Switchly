@@ -88,6 +88,10 @@ final class RemoteConnection {
 
     private var loop: Task<Void, Never>?
     private var deadline: Task<Void, Never>?
+    private var heartbeat: Task<Void, Never>?
+    private var pongDeadline: Task<Void, Never>?
+    private var transport: URLSession?
+    private var closing = false
     private var writer: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
     private var jobs = [String: Task<Void, Never>]()
@@ -100,34 +104,71 @@ final class RemoteConnection {
 
     func connect(_ url: URL, secret: Data, token: String) {
         stop()
+        let transport = URLSession(configuration: .ephemeral)
+        self.transport = transport
+        closing = false
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
                 self.status("正在连接中继…")
                 var request = URLRequest(url: url, timeoutInterval: 20)
                 if !token.isEmpty { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
-                let task = URLSession.shared.webSocketTask(with: request)
+                let task = transport.webSocketTask(with: request)
                 self.socket = task
                 task.maximumMessageSize = self.frameLimit
                 task.resume()
                 do {
                     let wire = try RemoteWire(secret: secret)
                     try await task.send(.string(#"{"role":"mac","channel":"\#(wire.channel)"}"#))
+                    guard self.socket === task, !Task.isCancelled else { return }
+                    self.expectResponse()
+                    self.monitor(task)
                     while !Task.isCancelled {
                         let message = try await task.receive()
-                        guard self.socket === task, !Task.isCancelled else { return }
+                        guard self.socket === task, !self.closing, !Task.isCancelled else { return }
                         try self.receive(message, secret: secret)
                     }
                 } catch {
-                    guard self.socket === task, !Task.isCancelled else { return }
+                    guard self.socket === task, !self.closing, !Task.isCancelled else { return }
                     let duplicate = task.closeCode.rawValue == 4009
                     self.status(duplicate ? "此配对已在另一台 Mac 连接" : "中继连接中断，正在重试…")
                 }
                 self.socket = nil
+                self.heartbeat?.cancel()
+                self.pongDeadline?.cancel()
                 self.endSession()
                 task.cancel(with: .goingAway, reason: nil)
+                let delay = min(10, 0.5 * Double(1 << self.attempts)) * Double.random(in: 0.8...1.2)
                 self.attempts = min(5, self.attempts + 1)
-                try? await Task.sleep(for: .seconds(1 << self.attempts))
+                try? await Task.sleep(for: .seconds(delay))
+            }
+        }
+    }
+
+    private func expectResponse() {
+        deadline?.cancel()
+        deadline = Task { [weak socket] in
+            try? await Task.sleep(for: .seconds(12))
+            if !Task.isCancelled { socket?.cancel(with: .goingAway, reason: nil) }
+        }
+    }
+
+    private func monitor(_ task: URLSessionWebSocketTask) {
+        heartbeat = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(12))
+                guard !Task.isCancelled, let self, self.socket === task else { return }
+                self.pongDeadline = Task {
+                    try? await Task.sleep(for: .seconds(8))
+                    if !Task.isCancelled { task.cancel(with: .goingAway, reason: nil) }
+                }
+                task.sendPing { [weak self] error in
+                    Task { @MainActor in
+                        guard let self, self.socket === task else { return }
+                        self.pongDeadline?.cancel()
+                        if error != nil { task.cancel(with: .goingAway, reason: nil) }
+                    }
+                }
             }
         }
     }
@@ -149,10 +190,33 @@ final class RemoteConnection {
     func stop() {
         loop?.cancel()
         loop = nil
+        heartbeat?.cancel()
+        pongDeadline?.cancel()
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
+        transport?.invalidateAndCancel()
+        transport = nil
         attempts = 0
         endSession()
+    }
+
+    func revoke(replyTo id: String? = nil) {
+        guard wire?.ready == true else { stop(); return }
+        if let id { send(["id": id, "result": [:] as [String: String]]) }
+        else { send(["event": "revoked"]) }
+        closing = true
+        jobs.values.forEach { $0.cancel() }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { stop() }
+        }
+        Task { [writer] in
+            await writer?.value
+            // Let the phone decrypt the last frame before the relay reports the Mac offline.
+            try? await Task.sleep(for: .milliseconds(300))
+            timeout.cancel()
+            stop()
+        }
     }
 
     private func receive(_ frame: URLSessionWebSocketTask.Message, secret: Data) throws {
@@ -164,21 +228,18 @@ final class RemoteConnection {
             }
             endSession()
             attempts = 0
-            guard online else { status("已连接中继，等待手机"); return }
-            status("正在验证手机…")
+            guard online else { status("离线"); return }
+            status("正在验证设备…")
             wire = try RemoteWire(secret: secret)
             if let frame = wire?.start() { enqueue(frame) }
-            deadline = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(15))
-                if !Task.isCancelled { self?.socket?.cancel(with: .policyViolation, reason: nil) }
-            }
+            expectResponse()
         case .data(let data):
             guard let handshake = wire?.ready else { throw RemoteFailure.invalid }
             if !handshake {
                 try wire?.authenticate(data)
                 deadline?.cancel()
                 try onAuthenticated()
-                status("手机已连接")
+                status("在线")
                 send(["event": "ready"])
                 return
             }
@@ -203,7 +264,7 @@ final class RemoteConnection {
     }
 
     func send(_ json: [String: Any]) {
-        guard wire?.ready == true else { return }
+        guard !closing, wire?.ready == true else { return }
         guard JSONSerialization.isValidJSONObject(json),
               let clear = try? JSONSerialization.data(withJSONObject: json),
               clear.count <= frameLimit - 16 else {

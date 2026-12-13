@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import LocalAuthentication
 import Security
 
 private struct RelayProvision: Decodable {
@@ -20,7 +21,7 @@ private struct RelayProvision: Decodable {
     }
 }
 
-private struct RemotePairing: Codable {
+struct RemotePairing: Codable {
     let host: String
     let token: String
     let key: Data
@@ -44,32 +45,41 @@ private struct RemotePairing: Codable {
         }
         self.key = RemoteWire.generate()
     }
+}
 
-    static var query: [String: Any] {
+struct RemoteCredentialStore {
+    var read: (String, Bool) throws -> RemotePairing
+    var save: (String, RemotePairing) throws -> Void
+    var erase: (String) -> Bool
+
+    private static func query(_ id: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "local.gpt20x.switchly.mobile.v1",
-         kSecAttrAccount as String: "paired-device"]
+         kSecAttrAccount as String: id]
     }
 
-    static func read() throws -> Self {
-        var request = query
-        request[kSecReturnData as String] = true
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { throw RemoteFailure.message("请解锁钥匙串并重新配对") }
-        return try JSONDecoder().decode(Self.self, from: data)
-    }
-
-    func save() throws {
-        let bytes = try JSONEncoder().encode(self)
-        var request = Self.query
-        request[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        request[kSecValueData as String] = bytes
-        var result = SecItemAdd(request as CFDictionary, nil)
-        if result == errSecDuplicateItem {
-            result = SecItemUpdate(Self.query as CFDictionary, [kSecValueData: bytes] as CFDictionary)
-        }
-        guard result == errSecSuccess else { throw RemoteFailure.message("无法保存配对，请解锁钥匙串") }
+    static var keychain: Self {
+        Self(read: { id, interactive in
+            var request = query(id)
+            request[kSecReturnData as String] = true
+            let context = LAContext()
+            context.interactionNotAllowed = !interactive
+            request[kSecUseAuthenticationContext as String] = context
+            var item: CFTypeRef?
+            guard SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess,
+                  let data = item as? Data else { throw RemoteFailure.message("需要解锁钥匙串") }
+            return try JSONDecoder().decode(RemotePairing.self, from: data)
+        }, save: { id, device in
+            var request = query(id)
+            request[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            request[kSecValueData as String] = try JSONEncoder().encode(device)
+            guard SecItemAdd(request as CFDictionary, nil) == errSecSuccess else {
+                throw RemoteFailure.message("无法保存配对，请解锁钥匙串")
+            }
+        }, erase: { id in
+            let result = SecItemDelete(query(id) as CFDictionary)
+            return result == errSecSuccess || result == errSecItemNotFound
+        })
     }
 }
 
@@ -77,110 +87,244 @@ private struct RemotePairing: Codable {
 final class RemoteControl {
     private unowned let model: AppModel
     private let defaults: UserDefaults
-    private let connection = RemoteConnection()
-    private let pairedKey = "remoteDevicePaired"
-    private lazy var codex = RemoteCodex { [weak self] event in self?.connection.send(event) }
-    private var pending: RemotePairing?
+    private let store: RemoteCredentialStore
+    private let open: (RemoteConnection, URL, RemotePairing) -> Void
+    private let devicesKey = "remotePairedDevices"
+    private let legacyID = "paired-device"
+    private var links = [String: RemoteConnection]()
+    private var answering = Set<String>()
+    private var relayToken: String?
+    private lazy var codex = RemoteCodex { [weak self] event in self?.broadcast(event) }
+    private var pending: String?
     private var expiry: Task<Void, Never>?
     private var idleUsage: Task<Void, Never>?
+    private var idleCodex: Task<Void, Never>?
     private var listeners = Set<AnyCancellable>()
     var onChange: () -> Void = {}
-    var hasStandaloneWork: Bool { state.paired && codex.hasStandaloneWork }
+    var hasStandaloneWork: Bool { codex.hasStandaloneWork }
+
     func prepareSwitch() {
         if !hasStandaloneWork { codex.stop() }
         releaseUsage()
     }
+
     private(set) var state = RemoteSettingsState() { didSet { onChange() } }
 
-    init(model: AppModel, defaults: UserDefaults) {
+    init(model: AppModel, defaults: UserDefaults, store: RemoteCredentialStore = .keychain,
+         open: @escaping @MainActor (RemoteConnection, URL, RemotePairing) -> Void = { link, url, device in
+             link.connect(url, secret: device.key, token: device.token)
+         }) {
         self.model = model
         self.defaults = defaults
+        self.store = store
+        self.open = open
         state.host = defaults.string(forKey: "remoteRelayHost") ?? RelayProvision.load()?.host ?? ""
-        connection.status = { [weak self] in self?.state.status = $0 }
-        connection.onAuthenticated = { [weak self] in try self?.authenticated() }
-        connection.onDisconnect = { [weak self] in self?.releaseUsage() }
-        connection.onRequest = { [weak self] request in
-            guard let self, self.state.paired else { throw RemoteFailure.invalid }
-            return try await self.handle(request)
-        }
+        state.desktopAnswersEnabled = defaults.bool(forKey: "remoteDesktopAnswers")
+        codex.desktopAnswersEnabled = state.desktopAnswersEnabled
         model.$isSwitching.removeDuplicates().sink { [weak self] switching in
             guard let self, switching, self.state.paired else { return }
             self.prepareSwitch()
         }.store(in: &listeners)
         model.objectWillChange.debounce(for: .milliseconds(140), scheduler: RunLoop.main).sink { [weak self] _ in
-            self?.connection.send(["event": "accounts"])
+            self?.broadcast(["event": "accounts"])
         }.store(in: &listeners)
     }
 
+    func setDesktopAnswers(_ enabled: Bool) {
+        defaults.set(enabled, forKey: "remoteDesktopAnswers")
+        codex.desktopAnswersEnabled = enabled
+        state.desktopAnswersEnabled = enabled
+    }
+
+    private func broadcast(_ message: [String: Any]) {
+        for device in state.devices where device.online { links[device.id]?.send(message) }
+    }
+
+    private func persist() {
+        let records = state.devices.map {
+            RemoteDeviceState(id: $0.id, name: $0.name, renamed: $0.renamed, lastSeen: $0.lastSeen)
+        }
+        defaults.set(try? JSONEncoder().encode(records), forKey: devicesKey)
+        defaults.set(records.contains { $0.id == legacyID }, forKey: "remoteDevicePaired")
+    }
+
     func restore() {
-        guard defaults.bool(forKey: pairedKey) else { return }
+        guard links.isEmpty else { return }
+        if let data = defaults.data(forKey: devicesKey) {
+            guard let list = try? JSONDecoder().decode([RemoteDeviceState].self, from: data) else {
+                state.status = "配对记录无法读取"
+                return
+            }
+            state.devices = list
+        } else if defaults.bool(forKey: "remoteDevicePaired") {
+            state.devices = [RemoteDeviceState(id: legacyID, name: "手机")]
+            persist()
+        }
+        for device in state.devices { unlock(device.id, interactive: false) }
+    }
+
+    func unlock(_ id: String, interactive: Bool = true) {
+        guard links[id] == nil, let index = index(id) else { return }
         do {
-            let paired = try RemotePairing.read()
-            state.paired = true
+            let paired = try store.read(id, interactive)
             state.host = paired.host
-            try start(paired)
+            relayToken = paired.token
+            state.devices[index].locked = false
+            try start(id, paired)
         } catch {
-            state.status = "无法读取配对，请重新配对"
+            state.devices[index].locked = true
+            state.devices[index].status = "需要解锁钥匙串"
         }
     }
 
-    private func start(_ device: RemotePairing) throws {
+    private func index(_ id: String) -> Int? {
+        state.devices.firstIndex { $0.id == id }
+    }
+
+    private func start(_ id: String, _ device: RemotePairing) throws {
         guard let url = URL(string: "wss://\(device.host)/ws") else { throw RemoteFailure.invalid }
-        connection.connect(url, secret: device.key, token: device.token)
+        let link = RemoteConnection()
+        links[id] = link
+        link.status = { [weak self, weak link] status in
+            guard let self, let link, self.links[id] === link else { return }
+            if self.pending == id { self.state.status = status == "离线" ? "等待扫码" : status }
+            else if let i = self.index(id) { self.state.devices[i].status = status }
+        }
+        link.onAuthenticated = { [weak self, weak link] in
+            guard let self, let link, self.links[id] === link else { throw RemoteFailure.invalid }
+            try self.authenticated(id, device)
+        }
+        link.onDisconnect = { [weak self, weak link] in
+            guard let self, let link, self.links[id] === link, let i = self.index(id) else { return }
+            self.state.devices[i].online = false
+            self.state.devices[i].lastSeen = Date()
+            self.persist()
+            self.releaseIfIdle(reconnecting: true)
+        }
+        link.onRequest = { [weak self, weak link] request in
+            guard let self, let link, self.links[id] === link, let i = self.index(id),
+                  self.state.devices[i].online else { throw RemoteFailure.invalid }
+            switch request["method"] as? String {
+            case "device":
+                guard let name = (request["params"] as? [String: Any])?["name"] as? String else {
+                    throw RemoteFailure.invalid
+                }
+                self.rename(id, name: name, manual: false)
+                return ["id": id, "name": self.state.devices[i].name]
+            case "unlink":
+                guard let reply = request["id"] as? String else { throw RemoteFailure.invalid }
+                self.revoke(id, replyTo: reply)
+                return [:]
+            default: return try await self.handle(request)
+            }
+        }
+        open(link, url, device)
     }
 
     func pair(host: String, token: String) {
-        guard !state.paired, pending == nil else { return }
+        guard pending == nil else { return }
         do {
-            let new = try RemotePairing(host: host, token: token)
-            pending = new
+            let address = state.paired ? state.host : host
+            let new = try RemotePairing(host: address, token: token.isEmpty ? relayToken ?? "" : token)
+            let id = UUID().uuidString
+            pending = id
             state.host = new.host
             defaults.set(new.host, forKey: "remoteRelayHost")
             let fragment = new.key.map { String(format: "%02x", $0) }.joined()
             state.pairingURL = "https://\(new.host)/#pair=" + fragment
-            try start(new)
+            try start(id, new)
             expiry = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(300))
-                if !Task.isCancelled, let self, self.pending != nil {
-                    self.revoke()
+                if !Task.isCancelled, let self, self.pending == id {
+                    self.revoke(nil)
                     self.state.status = "配对码已过期"
                 }
             }
-        } catch { state.status = error.localizedDescription }
+        } catch {
+            revoke(nil)
+            state.status = error.localizedDescription
+        }
     }
 
-    private func authenticated() throws {
-        if let pending {
-            do { try pending.save() }
+    private func authenticated(_ id: String, _ device: RemotePairing) throws {
+        if pending == id {
+            do { try store.save(id, device) }
             catch {
-                revoke()
+                revoke(nil)
                 state.status = error.localizedDescription
                 throw error
             }
+            relayToken = device.token
             expiry?.cancel()
-            self.pending = nil
-            defaults.set(true, forKey: pairedKey)
+            pending = nil
             state.pairingURL = nil
-            state.paired = true
+            state.status = ""
+            state.devices.append(RemoteDeviceState(id: id, name: "设备 \(id.prefix(4))"))
         }
-        guard state.paired else { throw RemoteFailure.invalid }
+        guard let i = index(id) else { throw RemoteFailure.invalid }
+        idleCodex?.cancel()
+        state.devices[i].online = true
+        state.devices[i].lastSeen = Date()
+        persist()
     }
 
-    func revoke() {
-        let paired = state.paired
-        defaults.set(false, forKey: pairedKey)
-        shutdown()
-        state = RemoteSettingsState(host: state.host)
-        if paired {
-            let status = SecItemDelete(RemotePairing.query as CFDictionary)
-            if status != errSecSuccess && status != errSecItemNotFound { state.status = "已断开，钥匙串条目未删除" }
+    func rename(_ id: String, name: String, manual: Bool = true) {
+        guard let i = index(id), manual || !state.devices[i].renamed else { return }
+        let clean = String(name.unicodeScalars.prefix(100)).components(separatedBy: .controlCharacters).joined(separator: " ")
+        let base = String(clean.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+        guard !base.isEmpty else { return }
+        let names = Set(state.devices.filter { $0.id != id }.map(\.name))
+        var label = base
+        var suffix = 2
+        while names.contains(label) {
+            label = "\(base) (\(suffix))"
+            suffix += 1
+        }
+        guard state.devices[i].name != label || state.devices[i].renamed != manual else { return }
+        state.devices[i].name = label
+        state.devices[i].renamed = manual
+        persist()
+    }
+
+    func revoke(_ id: String?, replyTo: String? = nil) {
+        guard let id else {
+            guard let pending else { return }
+            expiry?.cancel()
+            self.pending = nil
+            links.removeValue(forKey: pending)?.stop()
+            state.pairingURL = nil
+            state.status = ""
+            return
+        }
+        guard let i = index(id) else { return }
+        links.removeValue(forKey: id)?.revoke(replyTo: replyTo)
+        state.devices.remove(at: i)
+        if !state.paired { relayToken = nil }
+        persist()
+        releaseIfIdle(reconnecting: false)
+        if !store.erase(id) { state.status = "已断开，钥匙串条目未删除" }
+    }
+
+    private func releaseIfIdle(reconnecting: Bool) {
+        guard !state.devices.contains(where: \.online) else { return }
+        releaseUsage()
+        idleCodex?.cancel()
+        if !reconnecting {
+            if !codex.hasStandaloneWork { codex.stop() }
+            return
+        }
+        idleCodex = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled, let self, !self.codex.hasStandaloneWork { self.codex.stop() }
         }
     }
 
     func shutdown() {
-        expiry?.cancel()
-        pending = nil
-        connection.stop()
+        revoke(nil)
+        links.values.forEach { $0.stop() }
+        links.removeAll()
+        relayToken = nil
+        idleCodex?.cancel()
         codex.stop()
         releaseUsage()
     }
@@ -273,6 +417,13 @@ final class RemoteControl {
         case "threads", "thread", "options", "send", "stop", "answer":
             guard !model.isSwitching || (model.waitingForTask && hasStandaloneWork && method != "send") else {
                 throw RemoteFailure.message("正在切换账号")
+            }
+            if method == "answer", let prompt = args["requestId"] as? String {
+                guard answering.insert(prompt).inserted else {
+                    throw RemoteFailure.message("其他设备正在提交回答")
+                }
+                defer { answering.remove(prompt) }
+                return try await codex.handle(request)
             }
             return try await codex.handle(request)
         default: throw RemoteFailure.message("不支持此操作")

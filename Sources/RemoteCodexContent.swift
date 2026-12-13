@@ -38,13 +38,7 @@ enum RemoteCodexContent {
             if !body.isEmpty { images.insert(["id": id, "kind": "user", "text": body], at: 0) }
             return images
         case "agentMessage":
-            var body = clip(source["text"], 256_000)
-            for question in source["questions"] as? [Object] ?? [] {
-                let title = clip(question["title"])
-                if !title.isEmpty && !body.contains(title) { body += "\n\n" + title }
-                for line in question["options"] as? [String] ?? [] { body += "\n- " + clip(line) }
-            }
-            return body.isEmpty ? [] : [["id": id, "kind": "assistant", "text": body]]
+            return questionItems(source, id: id)
         case "plan": return activity("计划", clip(source["text"]))
         case "commandExecution":
             return activity("运行命令", [clip(source["command"], 4096), clip(source["aggregatedOutput"], 12_000)]
@@ -73,7 +67,6 @@ enum RemoteCodexContent {
         switch status?["type"] as? String {
         case "active": return (status?["activeFlags"] as? [String] ?? []).isEmpty ? "running" : "waiting"
         case "systemError": return "failed"
-        case "idle" where latestTurn?["status"] as? String == "inProgress": return "idle"
         default: break
         }
         switch latestTurn?["status"] as? String {

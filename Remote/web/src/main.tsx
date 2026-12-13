@@ -1,8 +1,8 @@
 import {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {ArrowLeftRight,ChartNoAxesColumn,ChevronDown,CloudOff,Folder,MessagesSquare,Monitor,Moon,RefreshCw,Settings2,Unlink,Wifi} from 'lucide-react'
+import {ArrowLeftRight,ChartNoAxesColumn,ChevronDown,CloudOff,Folder,MessagesSquare,Monitor,Moon,RefreshCw,ScanLine,Settings2,Sun,Unlink,Wifi} from 'lucide-react'
 import {client} from './transport'
-import {type Accounts, type Draft, useQuery,useThreads} from './data'
+import {type Accounts, type Draft, type Options, HistoryCache,useQuery,useThreads} from './data'
 import {Problem,Row,Sheet,errorText} from './ui'
 import {Conversations,newSelection,type Selection} from './Conversations'
 import {Chat} from './Chat'
@@ -12,6 +12,15 @@ import './mobile.css'
 type Status=typeof client.status
 const connection={unpaired:'未配对',connecting:'正在连接',waiting:'等待 Mac 上线',offline:'正在重连',duplicate:'另一台手机或页面已连接',error:'连接失败',online:'已连接'}
 const tabs=[['对话',MessagesSquare],['账号',ArrowLeftRight],['用量',ChartNoAxesColumn],['设置',Settings2]] as const
+const agent=navigator.userAgent
+const androidApp=agent.includes('SwitchlyAndroid/')
+function deviceName(){
+  if(androidApp)return 'Android · Switchly'
+  const os=/Android/.test(agent)?'Android':/iPhone/.test(agent)?'iPhone':/iPad/.test(agent)||navigator.maxTouchPoints>1&&/Macintosh/.test(agent)?'iPad':
+    /Macintosh/.test(agent)?'Mac':/Windows/.test(agent)?'Windows':/Linux/.test(agent)?'Linux':''
+  const browser=/Edg/.test(agent)?'Edge':/Firefox|FxiOS/.test(agent)?'Firefox':/Chrome|CriOS/.test(agent)?'Chrome':/Safari/.test(agent)?'Safari':'浏览器'
+  return [os,browser].filter(Boolean).join(' · ')
+}
 
 function Pair(){
   const [value,setValue]=useState('')
@@ -19,14 +28,21 @@ function Pair(){
   const [busy,setBusy]=useState(false)
   const submit=async()=>{
     setBusy(true);setError('')
-    try{await client.pair(value)}
+    try{
+      if(androidApp){
+        const link=value.trim()
+        if(!/^https:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?\/#pair=[a-f0-9]{64}$/i.test(link))throw new Error('请粘贴 Mac 上的完整配对链接')
+        location.assign('switchly://pair#'+encodeURIComponent(link))
+      }else await client.pair(value)
+    }
     catch(e){setError(errorText(e))}
     finally{setBusy(false)}
   }
   return <main className="pair">
     <img width="80" height="80" src="/icon-192.png" alt="" />
     <h1 className="pageTitle">Switchly Remote</h1>
-    <p className="blurb">用手机相机扫描 Mac 上 Switchly 显示的二维码，或粘贴配对链接。</p>
+    {androidApp?<a className="link scan" href="switchly://pair"><ScanLine/>扫码配对</a>:
+      <p className="blurb">用手机相机扫描 Mac 上 Switchly 显示的二维码，或粘贴配对链接。</p>}
     <form onSubmit={e=>{e.preventDefault();void submit()}} className="stack">
       <input type="password" autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} placeholder="配对链接" aria-label="配对链接" className="field" value={value} onChange={e=>setValue(e.target.value)}/>
       {error&&<Problem message={error}/>}
@@ -42,11 +58,15 @@ function Workspace({status}:{status:Status}){
   const [target,setTarget]=useState<Selection>()
   const [scope,setScope]=useState<number>()
   const [drafts,setDrafts]=useState<Record<string,Draft>>({})
+  const [cache]=useState(()=>new HistoryCache())
   const [dark,setDark]=useState(()=>matchMedia('(prefers-color-scheme:dark)').matches)
   const [issue,setIssue]=useState('')
+  const [unlinking,setUnlinking]=useState(false)
   const draftsKey=target?.id||'new:'+(target?.cwd||'')
   const users=useQuery<Accounts>('accounts',online,tab===1?10000:60000)
   const threads=useThreads(online)
+  const selected=target?.id?threads.rows.find(t=>t.id===target.id):undefined
+  const options=useQuery<Options>('options',online&&!!target,0,60000)
   const account=users.value?.accounts.find(a=>a.current)
   const remaining=account?.quotas['7d']?.remaining
   const host=users.value?.host||'Mac'
@@ -55,6 +75,7 @@ function Workspace({status}:{status:Status}){
     if(!target)history.pushState({chat:true},'')
     setShow('');setTarget(s)
   }
+  const back=()=>{if(history.state?.chat)history.back();else setTarget(undefined)}
   useEffect(()=>{
     const pop=()=>{setShow('');setTarget(undefined)}
     window.addEventListener('popstate',pop)
@@ -70,6 +91,12 @@ function Workspace({status}:{status:Status}){
   },[online,users.run])
   const close=()=>setShow('')
   const device=()=>setShow('device')
+  const unlink=async()=>{
+    setUnlinking(true)
+    if(online)await client.request('unlink',{},2000).catch(()=>{})
+    try{await client.unpair()}
+    catch(e){setIssue(errorText(e));setUnlinking(false)}
+  }
   const projects=Array.from(new Map(threads.rows.filter(t=>t.project&&t.cwd).map(t=>[t.cwd!,t.project])).entries())
   return <main className="base">
     {!target&&<div className="spread top">
@@ -77,7 +104,7 @@ function Workspace({status}:{status:Status}){
       {account&&<button className="quick" aria-label={'切换账号 '+account.name} onClick={()=>go(1)}><Avatar a={account}/>{remaining===undefined?'-':remaining+'%'}<ArrowLeftRight/></button>}
     </div>}
     {!online&&<button className="notice" onClick={device}><CloudOff/>{connection[status]}</button>}
-    {target?<Chat key={draftsKey} target={target} online={online} back={()=>{history.back()}} open={open} refresh={()=>void threads.refresh()}
+    {target?<Chat key={draftsKey} target={selected??target} cache={cache} options={options} online={online} back={back} open={open} refresh={()=>void threads.refresh()}
       draft={drafts[draftsKey]||{text:'',files:[]}} change={d=>setDrafts(prev=>({...prev,[draftsKey]:d}))}/>
       : <>
         {tab===0&&<Conversations list={threads} open={open} create={()=>setShow('new')} online={online}/>}
@@ -86,13 +113,13 @@ function Workspace({status}:{status:Status}){
         {tab===3&&<>
           <div className="heading"><h1 className="pageTitle">设置</h1></div>
           <div className="scroll pad settings">
-            <h2 className="sub">设备</h2><Row icon={Monitor} title={host} desc={connection[status]} onClick={device}/>
+            <h2 className="sub">设备</h2><Row icon={Monitor} title={host} desc={'云端中继 · '+connection[status]} onClick={device}/>
             <h2 className="sub">账号</h2>
             <Row icon={ArrowLeftRight} title="额度耗尽后切换并继续" desc="仅在执行中的任务因额度中断时" checked={users.value?.autoSwitch??false} disabled={!online||!users.value||users.busy}
               onClick={()=>users.run('settings',{autoSwitch:!users.value?.autoSwitch})}/>
             {users.error&&<Problem message={users.error} retry={()=>void users.run()}/>}
             <h2 className="sub">显示</h2>
-            <Row icon={Moon} title="深色模式" checked={dark} onClick={()=>{
+            <Row icon={dark?Moon:Sun} title="深色模式" checked={dark} onClick={()=>{
               document.documentElement.style.colorScheme=dark?'light':'dark'
               setDark(!dark)
             }}/>
@@ -115,7 +142,7 @@ function Workspace({status}:{status:Status}){
       <p className="blurb">此设备将清除配对信息和未发送的草稿。再次连接需重新扫码。</p>
       {issue&&<Problem message={issue}/>}
       <div className="cta"><button className="secondary" onClick={close}>取消</button>
-        <button className="danger" onClick={()=>client.unpair().catch(e=>setIssue(errorText(e)))}>解除配对</button></div>
+        <button className="danger" disabled={unlinking} onClick={unlink}>解除配对</button></div>
     </Sheet>}
     {show==='new'&&<Sheet title="新建对话" close={close}>
       <Row icon={MessagesSquare} title="未归入项目" onClick={()=>open(newSelection())}/>
@@ -144,15 +171,29 @@ function App(){
     }
   },[])
   useEffect(()=>{
-    const unsubscribe=client.subscribe(e=>{if(e.event==='connection')setStatus(client.status)})
+    const unsubscribe=client.subscribe(e=>{
+      if(e.event==='revoked'){void client.unpair().catch(()=>setStatus('error'));return}
+      if(e.event!=='connection')return
+      setStatus(client.status)
+      if(client.status==='online')void client.request('device',{name:deviceName()}).catch(()=>{})
+    })
     void client.connect()
-    const reconnect=()=>{if(!document.hidden && client.status==='offline')void client.connect()}
+    const reconnect=()=>client.resume()
+    const pair=()=>{
+      if(location.hash.startsWith('#pair=')){setStatus(undefined);void client.connect()}
+    }
     document.addEventListener('visibilitychange',reconnect)
     window.addEventListener('online',reconnect)
+    window.addEventListener('pageshow',reconnect)
+    window.addEventListener('switchly:resume',reconnect)
+    window.addEventListener('hashchange',pair)
     return ()=>{
       unsubscribe();client.disconnect()
       document.removeEventListener('visibilitychange',reconnect)
       window.removeEventListener('online',reconnect)
+      window.removeEventListener('pageshow',reconnect)
+      window.removeEventListener('switchly:resume',reconnect)
+      window.removeEventListener('hashchange',pair)
     }
   },[])
   if(!status)return <div className="empty">正在连接…</div>

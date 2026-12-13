@@ -9,7 +9,6 @@ struct RemoteSettingsView: View {
     @MobileState private var host = ""
     @MobileState private var token = ""
     @MobileState private var copied = false
-    @MobileState private var confirm = false
 
     var body: some View {
         let remote = model.remote
@@ -17,7 +16,11 @@ struct RemoteSettingsView: View {
             HStack {
                 Label("手机控制", systemImage: "iphone")
                 Spacer()
-                Text(remote.status).foregroundStyle(.secondary)
+                if !remote.status.isEmpty {
+                    Text(remote.status).foregroundStyle(.secondary)
+                } else if remote.paired {
+                    Text("\(remote.devices.filter(\.online).count) 台在线").foregroundStyle(.secondary)
+                }
             }
             .onAppear { if host.isEmpty { host = model.remote.host } }
             .onChange(of: remote.host) { _, value in if host.isEmpty { host = value } }
@@ -26,7 +29,15 @@ struct RemoteSettingsView: View {
             } else {
                 TextField("中继服务器", text: $host, prompt: Text("switchly.example.com"))
                     .disableAutocorrection(true)
+            }
+            if remote.pairingURL == nil && remote.devices.allSatisfy(\.locked) {
                 SecureField("中继访问令牌", text: $token, prompt: Text("选填"))
+            }
+            if remote.pairingURL == nil {
+                Button(remote.paired ? "添加设备" : "生成配对码") {
+                    model.pair(remote.paired ? remote.host : host, token)
+                    token = ""
+                }.disabled(host.isEmpty).buttonStyle(.borderedProminent)
             }
         }
         if let link = remote.pairingURL {
@@ -38,9 +49,9 @@ struct RemoteSettingsView: View {
                             .background(.white, in: RoundedRectangle(cornerRadius: 12))
                             .accessibilityLabel("手机配对二维码")
                     }
-                    Text("用手机扫码配对，5 分钟内有效。").foregroundStyle(.secondary)
+                    Text("每台设备单独扫码，5 分钟内有效").foregroundStyle(.secondary)
                     HStack {
-                        Button("取消配对", action: model.revoke)
+                        Button("取消") { model.revoke(nil) }
                         Button(copied ? "已复制" : "复制配对链接") {
                             let board = NSPasteboard.general
                             board.clearContents()
@@ -56,21 +67,27 @@ struct RemoteSettingsView: View {
                     }
                 }.frame(maxWidth: .infinity)
             }
-        } else if remote.paired {
-            Section {
-                Button("解除手机配对", role: .destructive) { confirm = true }
-                    .confirmationDialog("解除手机配对？", isPresented: $confirm) {
-                        Button("解除配对", role: .destructive) { model.revoke() }
-                    }
+        }
+        if remote.paired {
+            Section("已配对的设备（\(remote.devices.count)）") {
+                ForEach(remote.devices) { device in
+                    RemoteDeviceRow(model: model, device: device)
+                }
             }
         } else {
             Section {
                 Text("配对后，手机可查看本机 Codex 对话、提交任务、回应审批和切换账号。仅使用你信任的中继服务器。")
                     .foregroundStyle(.secondary)
-                Button("生成配对码") {
-                    model.pair(host, token)
-                    token = ""
-                }.disabled(host.isEmpty).buttonStyle(.borderedProminent)
+            }
+        }
+        Section {
+            Toggle("允许手机操作桌面提问卡片",
+                   isOn: Binding(get: { model.remote.desktopAnswersEnabled }, set: { model.setDesktopAnswers($0) }))
+            HStack {
+                Text("需要辅助功能权限，仅操作当前对话的选项和提交按钮。")
+                    .font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                if remote.desktopAnswersEnabled { Button("辅助功能设置…", action: model.showAccessibility) }
             }
         }
     }
@@ -81,5 +98,45 @@ struct RemoteSettingsView: View {
         ])?.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)),
               let cg = CIContext().createCGImage(qr, from: qr.extent) else { return nil }
         return NSImage(cgImage: cg, size: qr.extent.size)
+    }
+}
+
+private struct RemoteDeviceRow: View {
+    let model: WorkspaceSettingsModel
+    let device: RemoteDeviceState
+    @MobileState private var confirming = false
+    @MobileState private var editing = false
+    @MobileState private var name = ""
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle().fill(device.online ? Color.green : .secondary.opacity(0.5)).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(device.name).lineLimit(1)
+                HStack {
+                    Text(device.online ? "在线" : device.status)
+                    if !device.online, let seen = device.lastSeen {
+                        Text("上次在线 \(seen.formatted(date: .abbreviated, time: .shortened))")
+                    }
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if device.locked { Button("解锁") { model.unlock(device.id) } }
+            Menu {
+                Button("重命名…") { name = device.name; editing = true }
+                Button("移除设备…", role: .destructive) { confirming = true }
+            } label: {
+                Image(systemName: "ellipsis.circle").accessibilityLabel("管理设备")
+            }.menuStyle(.borderlessButton).fixedSize()
+        }
+        .alert("重命名设备", isPresented: $editing) {
+            TextField("设备名称", text: $name)
+            Button("取消", role: .cancel) {}
+            Button("保存") { model.rename(device.id, name) }
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .confirmationDialog("移除「\(device.name)」？", isPresented: $confirming, titleVisibility: .visible) {
+            Button("移除设备", role: .destructive) { model.revoke(device.id) }
+        }
     }
 }

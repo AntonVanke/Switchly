@@ -1,0 +1,9 @@
+<resources>
+    <style name="Switchly" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">#ffffff</item>
+        <item name="android:navigationBarColor">#ffffff</item>
+        <item name="android:colorAccent">#007e72</item>
+    </style>
+</resources>

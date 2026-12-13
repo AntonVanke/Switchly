@@ -36,10 +36,22 @@ struct UpdateState: Codable, Sendable, Equatable {
     var lastChecked: Date? = nil
 }
 
+struct RemoteDeviceState: Codable, Sendable, Equatable, Identifiable {
+    let id: String
+    var name: String
+    var renamed = false
+    var lastSeen: Date?
+    var status = "离线"
+    var online = false
+    var locked = false
+}
+
 struct RemoteSettingsState: Codable, Sendable, Equatable {
     var host = ""
-    var status = "未配对"
-    var paired = false
+    var status = ""
+    var devices = [RemoteDeviceState]()
+    var desktopAnswersEnabled = false
+    var paired: Bool { !devices.isEmpty }
     var pairingURL: String?
 }
 
@@ -115,4 +127,7 @@ struct WorkspaceReply: Codable, Sendable {
     var backup: WorkspaceBackupRequest? = nil
     var relayHost: String? = nil
     var relayToken: String? = nil
+    var remoteDevice: String? = nil
+    var deviceName: String? = nil
+    var desktopAnswersEnabled: Bool? = nil
 }

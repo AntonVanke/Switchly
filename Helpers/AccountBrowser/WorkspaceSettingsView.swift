@@ -6,7 +6,10 @@ final class WorkspaceSettingsModel: ObservableObject {
     enum Pane: String { case display, accounts, remote, updates }
     @Published var remote = RemoteSettingsState()
     var pair: (String, String) -> Void = { _, _ in }
-    var revoke: () -> Void = {}
+    var revoke: (String?) -> Void = { _ in }
+    var rename: (String, String) -> Void = { _, _ in }
+    var unlock: (String) -> Void = { _ in }
+    var setDesktopAnswers: (Bool) -> Void = { _ in }
 
     @Published var pane: Pane = .display
     @Published var preferences = WorkspaceSettingsPreferences()

@@ -2,7 +2,7 @@ import {memo, useState} from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {ArrowRight, Check, Copy, MessageCircleQuestion, ShieldCheck, Terminal} from 'lucide-react'
-import type {Item} from './data'
+import type {Item,Question} from './data'
 import {Problem,Sheet} from './ui'
 
 const labels:Record<string,string>={
@@ -13,10 +13,41 @@ const labels:Record<string,string>={
 type Answer = {answers?:Record<string,string[]>, decision?:string}
 type Props = {item:Item, disabled:boolean, answer:(a:Answer)=>void}
 
+function Choices({q,selected,select}:{q:Question,selected:string[],select?:(label:string)=>void}){
+  const options=new Map(q.options?.map(o=>[o.label.trim(),o]))
+  return <>{Array.from(options.values()).map(({label,description})=>{
+    const badge=/\s*[（(](?:recommended|推荐)[）)]\s*$/i
+    const on=selected.includes(label)
+    const content=<>
+      <span className={q.multi?'radio multi':'radio'}>{on&&<Check/>}</span>
+      <span>{label.replace(badge,'')}{description&&<span className="subtitle">{description}</span>}</span>
+      {badge.test(label)&&<span className="tag">推荐</span>}
+    </>
+    const cls=on?'opt sel':'opt'
+    return select?<button className={cls} aria-pressed={on} key={label} onClick={()=>select(label)}>{content}</button>:
+      <div className={cls} key={label}>{content}</div>
+  })}</>
+}
+
 export function Prompt({item,disabled,answer}:Props) {
   const [step,setStep]=useState(0)
   const [notes,setNotes]=useState<Record<string,string>>({})
   const [choices,setChoices]=useState<Record<string,string[]>>({})
+  if(!item.requestId||item.answered!==undefined){
+    const response=item.answered?.trim()
+    const replies=response?.split('\n')||[]
+    const mapped=item.questions?.length===replies.length
+    return <section className="question previous">
+      <div className="row eyebrow"><MessageCircleQuestion/>{response?'已回答':'提问记录'}</div>
+      {item.questions?.map((question,index)=><div key={question.id}>
+        <h3>{question.question}</h3>
+        <Choices q={question} selected={mapped?[replies[index]]:item.questions?.length===1?replies:[]}/>
+        {mapped&&<div className="row plus"><Check/>{replies[index]}</div>}
+      </div>)}
+      {!item.questions?.length&&<h3>{item.title||item.text}</h3>}
+      {!mapped&&response&&<div className="row plus"><Check/>{Object.hasOwn(labels,response)?labels[response]:response}</div>}
+    </section>
+  }
   if(item.kind==='approval'){
     return <section className="question">
       <div className="row eyebrow"><ShieldCheck/>等待确认</div>
@@ -24,7 +55,7 @@ export function Prompt({item,disabled,answer}:Props) {
       {item.text&&<p className="blurb">{item.text}</p>}
       {item.detail&&<pre className="code">{item.detail}</pre>}
       <div className="cta wrap">{item.decisions?.map(d=>
-        <button key={d} disabled={disabled} className={d==='accept'?'primary':'secondary'} onClick={()=>answer({decision:d})}>{labels[d]||d}</button>
+        <button key={d} disabled={disabled} className={d==='accept'?'primary':'secondary'} onClick={()=>answer({decision:d})}>{Object.hasOwn(labels,d)?labels[d]:d}</button>
       )}</div>
       {!item.decisions?.length&&<div className="details">请在 Mac 上确认</div>}
     </section>
@@ -33,6 +64,8 @@ export function Prompt({item,disabled,answer}:Props) {
   if(!q)return <Problem message="请在 Mac 上回答此问题"/>
   const selected=choices[q.id]||[]
   const note=notes[q.id]||''
+  const placeholder=!q.options?.length?'输入你的回答':q.options.every(o=>/\d+\s*(天|周|月|小时)/.test(o.label))?
+    '或输入其他时间范围':selected.length?'补充说明（选填）':'或输入其他回答'
   const submit=()=>{
     if(step<qs.length-1)setStep(step+1)
     else answer({answers:Object.fromEntries(qs.map(question=>{
@@ -43,17 +76,11 @@ export function Prompt({item,disabled,answer}:Props) {
   return <section className="question">
     <div className="spread"><div className="row eyebrow"><MessageCircleQuestion/>{q.header||'等你回答'}{q.multi?' · 多选':''}</div><span className="tiny faint">{step+1} / {qs.length}</span></div>
     <h3>{q.question}</h3>
-    {q.options?.map(({label,description})=>{
-      const on=selected.includes(label)
-      return <button className={on?'opt sel':'opt'} aria-pressed={on} key={label} onClick={()=>{
-        const updated=on?selected.filter(x=>x!==label):q.multi?[...selected,label]:[label]
-        setChoices({...choices,[q.id]:updated})
-      }}>
-        <span className={q.multi?'radio multi':'radio'}>{on&&<Check/>}</span>
-        <span>{label}{description&&<span className="subtitle">{description}</span>}</span>
-      </button>
-    })}
-    <textarea rows={2} aria-label="输入回答" className="field" placeholder={selected.length?'补充说明（可选）':'输入你的回答'} value={note} onChange={e=>setNotes({...notes,[q.id]:e.target.value})}/>
+    <Choices q={q} selected={selected} select={label=>{
+      const updated=selected.includes(label)?selected.filter(x=>x!==label):q.multi?[...selected,label]:[label]
+      setChoices({...choices,[q.id]:updated})
+    }}/>
+    <textarea rows={1} aria-label="输入回答" className="field" placeholder={placeholder} value={note} onChange={e=>setNotes({...notes,[q.id]:e.target.value})}/>
     <div className="cta">{step>0&&<button className="secondary" onClick={()=>setStep(step-1)}>上一步</button>}
       <button className="primary" disabled={disabled||(!selected.length&&!note.trim())} onClick={submit}>
         {step<qs.length-1?<>下一步 <ArrowRight/></>:'提交回答'}

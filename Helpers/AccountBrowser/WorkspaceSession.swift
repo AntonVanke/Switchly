@@ -373,7 +373,10 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
         settingsModel.change = { BrowserSession.write(WorkspaceReply(kind: "setPreference", setting: $0)) }
         settingsModel.pair = { BrowserSession.write(WorkspaceReply(kind: "remotePair", relayHost: $0, relayToken: $1)) }
-        settingsModel.revoke = { BrowserSession.write(WorkspaceReply(kind: "remoteRevoke")) }
+        settingsModel.revoke = { BrowserSession.write(WorkspaceReply(kind: "remoteRevoke", remoteDevice: $0)) }
+        settingsModel.rename = { BrowserSession.write(WorkspaceReply(kind: "remoteRename", remoteDevice: $0, deviceName: $1)) }
+        settingsModel.unlock = { BrowserSession.write(WorkspaceReply(kind: "remoteUnlock", remoteDevice: $0)) }
+        settingsModel.setDesktopAnswers = { BrowserSession.write(WorkspaceReply(kind: "remoteAnswers", desktopAnswersEnabled: $0)) }
         settingsModel.checkForUpdates = { BrowserSession.write(WorkspaceReply(kind: "checkForUpdates")) }
         settingsModel.installUpdate = { BrowserSession.write(WorkspaceReply(kind: "installUpdate")) }
         settingsModel.showAccessibility = { BrowserSession.write(WorkspaceReply(kind: "showAccessibility")) }

@@ -16,8 +16,6 @@ const (
 	maxFrame      = 16 << 20
 	mac           = 0
 	phone         = 1
-	heartbeat     = 20 * time.Second
-	idle          = 65 * time.Second
 	transferLimit = 60 * time.Second
 )
 
@@ -29,6 +27,8 @@ type relay struct {
 	slots     chan struct{}
 	upgrades  *rate.Limiter
 	bandwidth *rate.Limiter
+	heartbeat time.Duration
+	idle      time.Duration
 }
 
 type room struct {
@@ -37,12 +37,14 @@ type room struct {
 	peers [2]*websocket.Conn
 }
 
-func newRelay() *relay {
+func newRelay(maxConnections int) *relay {
 	return &relay{
 		rooms:     make(map[string]*room),
-		slots:     make(chan struct{}, 128),
-		upgrades:  rate.NewLimiter(8, 40),
+		slots:     make(chan struct{}, maxConnections),
+		upgrades:  rate.NewLimiter(32, 128),
 		bandwidth: rate.NewLimiter(16<<20, 4*maxFrame),
+		heartbeat: 12 * time.Second,
+		idle:      36 * time.Second,
 	}
 }
 
@@ -144,15 +146,15 @@ func (r *room) forward(role int, src io.Reader, limit *rate.Limiter, buf []byte)
 	}
 }
 
-func ping(ws *websocket.Conn, done <-chan struct{}) {
-	ticker := time.NewTicker(heartbeat)
+func (h *relay) ping(ws *websocket.Conn, done <-chan struct{}) {
+	ticker := time.NewTicker(h.heartbeat)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-done:
 			return
 		case <-ticker.C:
-			if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
+			if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(transferLimit)) != nil {
 				ws.Close()
 				return
 			}
@@ -205,14 +207,22 @@ func (h *relay) connect(w http.ResponseWriter, req *http.Request, authorized boo
 	}
 	defer r.leave(role)
 	ws.SetReadLimit(maxFrame)
-	ws.SetPongHandler(func(string) error { return ws.SetReadDeadline(time.Now().Add(idle)) })
-	ws.SetReadDeadline(time.Now().Add(idle))
+	// Gorilla dispatches pong handlers on the reader, including between fragments.
+	// A pong during an upload must not shorten its frame deadline.
+	transferring := false
+	ws.SetPongHandler(func(string) error {
+		if transferring {
+			return nil
+		}
+		return ws.SetReadDeadline(time.Now().Add(h.idle))
+	})
 	done := make(chan struct{})
 	defer close(done)
-	go ping(ws, done)
+	go h.ping(ws, done)
 	messages := rate.NewLimiter(180, 360)
-	buf := make([]byte, 32<<10)
+	var buf []byte
 	for {
+		ws.SetReadDeadline(time.Now().Add(h.idle))
 		kind, src, err := ws.NextReader()
 		if err != nil {
 			return
@@ -225,8 +235,14 @@ func (h *relay) connect(w http.ResponseWriter, req *http.Request, authorized boo
 			reject(ws, websocket.CloseTryAgainLater, "rate limited")
 			return
 		}
+		if buf == nil {
+			buf = make([]byte, 32<<10)
+		}
+		transferring = true
+		ws.SetReadDeadline(time.Now().Add(transferLimit))
 		if !r.forward(role, src, h.bandwidth, buf) {
 			return
 		}
+		transferring = false
 	}
 }

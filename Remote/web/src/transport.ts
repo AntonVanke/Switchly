@@ -40,7 +40,6 @@ class Session {
   sent=0
   received=0
   sending=Promise.resolve()
-  receiving=Promise.resolve()
   async handshake(secret:CryptoKey,hello:Uint8Array){
     if(hello.length!==65||hello[0]!==1||!await crypto.subtle.verify('HMAC',secret,hello.slice(33),hello.slice(0,33)))throw new Error()
     const mac=hello.slice(1,33), phone=crypto.getRandomValues(new Uint8Array(32))
@@ -66,6 +65,8 @@ class RemoteClient {
   private retry=0
   private wake?:number
   private heartbeat?:number
+  private lastReceived=0
+  private probing?:Session
   private listeners=new Set<(event:Message)=>void>()
   private waiting=new Map<string,Pending>()
   subscribe(fn:(event:Message)=>void){this.listeners.add(fn);return ()=>{this.listeners.delete(fn)}}
@@ -73,6 +74,7 @@ class RemoteClient {
   private set(s:Status){this.status=s;this.emit({event:'connection',status:s})}
   private invalidate(){
     this.active=undefined
+    this.probing=undefined
     for(const p of this.waiting.values()){clearTimeout(p.timer);p.reject(new Error('连接已断开，请核对最新进度'))}
     this.waiting.clear()
   }
@@ -83,7 +85,27 @@ class RemoteClient {
     this.ws?.close();this.ws=undefined
     this.set('offline')
   }
-  async unpair(){this.disconnect();await keyStore(null);this.set('unpaired')}
+  async unpair(){
+    this.disconnect()
+    await keyStore(null)
+    if(navigator.userAgent.includes('SwitchlyAndroid/'))location.assign('switchly://unpaired')
+    this.set('unpaired')
+  }
+  resume(){
+    if(document.hidden)return
+    if(this.status==='offline'||(this.status==='waiting'&&Date.now()-this.lastReceived>15000)){
+      void this.connect()
+    }else if(this.status==='online'&&Date.now()-this.lastReceived>3000)this.probe()
+  }
+  private probe(){
+    const s=this.active
+    if(!s||this.probing)return
+    this.probing=s
+    const start=Date.now()
+    void this.request('ping',{},6000).catch(()=>{
+      if(this.active===s&&this.lastReceived<=start)void this.connect()
+    }).finally(()=>{if(this.probing===s)this.probing=undefined})
+  }
   async pair(link:string){
     const raw=link.trim()
     if(!raw.startsWith('#')&&raw.includes('://')&&new URL(raw).origin!==location.origin)throw new Error('配对地址与当前域名不同')
@@ -115,57 +137,62 @@ class RemoteClient {
       const socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws')
       this.ws=socket;socket.binaryType='arraybuffer'
       const valid=()=>epoch===this.generation&&this.ws===socket
-      const timeout=window.setTimeout(()=>{if(valid()&&this.status==='connecting')socket.close()},15000)
+      const timeout=window.setTimeout(()=>{if(valid()&&this.status==='connecting')void this.connect()},12000)
       socket.onopen=()=>{if(valid())socket.send(JSON.stringify({role:'phone',channel}))}
-      socket.onmessage=({data})=>{
+      let receiving=Promise.resolve()
+      const receive=async(data:string|ArrayBuffer)=>{
         if(!valid())return
         if(typeof data==='string'){
           const msg=JSON.parse(data)
           if(msg.type!=='peer')return
+          this.lastReceived=Date.now()
           clearTimeout(timeout);clearInterval(this.heartbeat);this.invalidate()
           this.set('waiting')
           if(msg.online){
             const s=new Session()
             this.active=s
             this.heartbeat=window.setInterval(()=>{
-              if(this.status!=='online'){socket.close();return}
-              void this.request('ping').catch(()=>socket.close())
-            },20000)
+              if(!valid()||this.active!==s)return
+              if(this.status!=='online'){void this.connect();return}
+              if(Date.now()-this.lastReceived>10000)this.probe()
+            },12000)
           }
           return
         }
         const s=this.active
         if(!s)return
-        s.receiving=s.receiving.then(async()=>{
-          if(!valid()||this.active!==s)return
-          const frame=new Uint8Array(data)
-          if(!s.receiveKey){
-            const answer=await s.handshake(secret,frame)
-            if(valid()&&this.active===s)socket.send(answer)
-            return
-          }
-          const result=await s.decrypt(frame)
-          if(!valid()||this.active!==s)return
-          if(result.event==='ready'){this.retry=0;this.set('online')}
-          else if(result.event)this.emit(result)
-          else {
-            const p=this.waiting.get(result.id);if(!p)return
-            this.waiting.delete(result.id);clearTimeout(p.timer)
-            if(result.error)p.reject(new Error(result.error))
-            else p.resolve(result.result)
-          }
-        }).catch(()=>{if(valid()&&this.active===s)socket.close()})
+        const frame=new Uint8Array(data)
+        if(!s.receiveKey){
+          const answer=await s.handshake(secret,frame)
+          if(valid()&&this.active===s)socket.send(answer)
+          return
+        }
+        const result=await s.decrypt(frame)
+        if(!valid()||this.active!==s)return
+        this.lastReceived=Date.now()
+        if(result.event==='ready'){this.retry=0;this.set('online')}
+        else if(result.event)this.emit(result)
+        else {
+          const p=this.waiting.get(result.id);if(!p)return
+          this.waiting.delete(result.id);clearTimeout(p.timer)
+          if(result.error)p.reject(new Error(result.error))
+          else p.resolve(result.result)
+        }
       }
-      socket.onclose=ev=>{
+      socket.onmessage=({data})=>{
+        receiving=receiving.then(()=>receive(data)).catch(()=>{if(valid())socket.close()})
+      }
+      socket.onclose=async ev=>{
         clearTimeout(timeout)
+        await receiving
         if(!valid())return
         this.ws=undefined;this.invalidate();clearInterval(this.heartbeat)
         this.set(ev.code===4009?'duplicate':'offline')
-        this.wake=window.setTimeout(()=>void this.connect(),ev.code===4009?15000:Math.min(15000,1000*2**this.retry++))
+        this.wake=window.setTimeout(()=>void this.connect(),Math.min(10000,500*2**this.retry++)+Math.random()*300)
       }
     }catch{if(epoch===this.generation)this.set('error')}
   }
-  request(method:string,params:Record<string,unknown>={}):Promise<any>{
+  request(method:string,params:Record<string,unknown>={},timeout=45000):Promise<any>{
     const socket=this.ws,s=this.active
     if(!socket||!s?.sendKey||this.status!=='online')return Promise.reject(new Error('Mac 未连接'))
     const id=crypto.randomUUID(), bytes=enc.encode(JSON.stringify({id,method,params}))
@@ -173,7 +200,7 @@ class RemoteClient {
     return new Promise((resolve,reject)=>{
       const timer=window.setTimeout(()=>{
         this.waiting.delete(id);reject(new Error('未收到回复，请核对最新进度'))
-      },method==='ping'?10000:45000)
+      },timeout)
       this.waiting.set(id,{resolve,reject,timer})
       s.sending=s.sending.then(async()=>{
         if(this.active!==s||!this.waiting.has(id))return

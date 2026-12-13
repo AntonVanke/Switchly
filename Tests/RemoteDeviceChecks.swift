@@ -1,0 +1,115 @@
+import Foundation
+
+@main
+struct RemoteDeviceChecks {
+    @MainActor
+    static func main() async throws {
+        let suite = "switchly.test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: temp)
+        }
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        let server = "invalid.example"
+        let token = "fake-test-relay-token"
+        defaults.set(server, forKey: "remoteRelayHost")
+        let accounts = CodexAccounts(baseDirectory: temp.appendingPathComponent("profiles"),
+                                     executable: temp.appendingPathComponent("no-executable"))
+        let model = AppModel(store: WorkspaceStore(directory: temp), accounts: accounts,
+                             originalHome: temp, preferences: defaults)
+        var secrets = [String: RemotePairing]()
+        var reads = [(String, Bool)]()
+        var lock: String?
+        var denySave = false
+        let store = RemoteCredentialStore(read: { id, interactive in
+            reads.append((id, interactive))
+            guard id != lock || interactive, let credential = secrets[id] else { throw RemoteFailure.invalid }
+            return credential
+        }, save: { id, device in
+            guard !denySave else { throw RemoteFailure.invalid }
+            precondition(secrets[id] == nil)
+            secrets[id] = device
+        }, erase: { id in secrets.removeValue(forKey: id) != nil })
+        var sockets = [Data: RemoteConnection]()
+        let control = RemoteControl(model: model, defaults: defaults, store: store) { link, url, device in
+            precondition(url.host == server && device.token == token)
+            sockets[device.key] = link
+        }
+        control.restore()
+        precondition(reads.isEmpty && !control.state.paired && sockets.isEmpty)
+        precondition(!control.state.desktopAnswersEnabled)
+        control.setDesktopAnswers(true)
+        precondition(control.state.desktopAnswersEnabled && defaults.bool(forKey: "remoteDesktopAnswers"))
+        control.setDesktopAnswers(false)
+        let legacy = try RemotePairing(host: server, token: token)
+        secrets["paired-device"] = legacy
+        defaults.set(true, forKey: "remoteDevicePaired")
+        control.restore()
+        precondition(control.state.devices.count == 1 && !reads[0].1)
+        let old = sockets[legacy.key]!
+        try old.onAuthenticated()
+        let registration: [String: Any] = ["method": "device", "params": ["name": "Edge · Android"]]
+        _ = try await old.onRequest(registration)
+        precondition(control.state.devices[0].name == "Edge · Android")
+        func begin() -> RemoteConnection {
+            let existing = Set(sockets.keys)
+            control.pair(host: "other.invalid", token: "")
+            precondition(control.state.pairingURL?.hasPrefix("https://invalid.example/#pair=") == true)
+            let fresh = Set(sockets.keys).subtracting(existing)
+            precondition(fresh.count == 1)
+            return sockets[fresh.first!]!
+        }
+        let cancelled = begin()
+        control.revoke(nil)
+        precondition((try? cancelled.onAuthenticated()) == nil && control.state.pairingURL == nil)
+        denySave = true
+        let denied = begin()
+        precondition((try? denied.onAuthenticated()) == nil && secrets.count == 1)
+        denySave = false
+        var devices = [RemoteConnection]()
+        for _ in 0..<12 {
+            let link = begin()
+            let early = try? await link.onRequest(registration)
+            precondition(early == nil)
+            try link.onAuthenticated()
+            _ = try await link.onRequest(registration)
+            devices.append(link)
+        }
+        precondition(Set(control.state.devices.map(\.name)).count == 13)
+        precondition(control.state.devices.allSatisfy(\.online) && secrets.count == 13)
+        let first = control.state.devices[1].id
+        control.rename(first, name: "My phone")
+        let registrationResult = try await devices[0].onRequest(registration)
+        precondition(registrationResult["name"] as? String == "My phone")
+        control.revoke("paired-device")
+        precondition(secrets["paired-device"] == nil && control.state.devices.count == 12)
+        let rejected = try? await old.onRequest(registration)
+        precondition(rejected == nil)
+        let removed = control.state.devices.last!.id
+        _ = try await devices.last!.onRequest(["method": "unlink", "id": UUID().uuidString])
+        precondition(secrets[removed] == nil && secrets.count == 11)
+        devices[0].onDisconnect()
+        precondition(!control.state.devices[0].online && control.state.devices[1].online)
+        let second = try await devices[1].onRequest(registration)
+        precondition(second["id"] as? String == control.state.devices[1].id)
+        control.shutdown()
+        lock = first
+        sockets.removeAll()
+        control.restore()
+        precondition(reads.allSatisfy { !$0.1 } && sockets.count == 10)
+        precondition(control.state.devices[0].locked && control.state.devices[0].lastSeen != nil)
+        precondition(control.state.devices[0].name == "My phone" && !control.state.devices[1].online)
+        control.unlock(first)
+        precondition(reads.last!.1 && !control.state.devices[0].locked && sockets.count == 11)
+        let catalog = defaults.data(forKey: "remotePairedDevices")!
+        precondition(!String(decoding: catalog, as: UTF8.self).contains(token))
+        for pair in secrets.values { precondition(catalog.range(of: pair.key.base64EncodedData()) == nil) }
+        for device in control.state.devices { control.revoke(device.id) }
+        control.restore()
+        precondition(!control.state.paired && secrets.isEmpty && !defaults.bool(forKey: "remoteDevicePaired"))
+        control.shutdown()
+        print("Remote device migration, authentication, isolation, removal and restoration checks passed")
+    }
+}

@@ -35,6 +35,8 @@ app_sources=(Shared/*.swift)
 for source in Sources/*.swift; do
     [[ "$source" == "Sources/GPT20XApp.swift" ]] || app_sources+=("$source")
 done
+"${compiler[@]}" "${app_sources[@]}" Tests/RemoteDeviceChecks.swift -o "$scratch/remote-device-check"
+"$scratch/remote-device-check"
 "${compiler[@]}" "${app_sources[@]}" Tests/AuthenticatorKeychainFixture.swift Tests/DesktopResumeControlChecks.swift Tests/WorkflowChecks.swift Tests/LoginLinkChecks.swift -o "$scratch/workflow-check"
 "$scratch/accounts-check" "$@"
 "$scratch/browser-check"

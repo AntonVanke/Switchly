@@ -60,6 +60,14 @@ if [[ $mode == --rollback ]]; then
     target=$(release_path previous)
 else
     domain=${SWITCHLY_DOMAIN:-}
+    max_connections=${SWITCHLY_MAX_CONNECTIONS:-}
+    if [[ -z $max_connections && -n $old ]]; then
+        max_connections=$(awk -F= '/^SWITCHLY_MAX_CONNECTIONS=/ {print $2}' "$old/relay.env")
+    fi
+    if [[ -n $max_connections ]]; then
+        [[ $max_connections =~ ^[1-9][0-9]{0,9}$ && $max_connections -ge 2 && $max_connections -le 2147483647 ]] ||
+            fail "SWITCHLY_MAX_CONNECTIONS 需要至少为 2 的正整数"
+    fi
     [[ $domain =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ && ${#domain} -le 253 ]] || fail "请设置 SWITCHLY_DOMAIN 为完整域名"
     [[ -z $token || ( ${#token} -ge 32 && ${#token} -le 256 && $token =~ ^[a-zA-Z0-9_./+=-]+$ ) ]] || fail "SWITCHLY_MAC_TOKEN 需要 32 至 256 个安全字符"
     [[ -s web/dist/index.html && -z $(find web/dist -type l -print -quit) && ! -L web/dist ]] || fail "请上传完整的 web/dist"
@@ -91,6 +99,9 @@ else
     cp -R web/dist "$target/public"
     chmod -R u=rwX,go=rX "$target/public"
     printf 'SWITCHLY_DOMAIN=%s\n' "$domain" > "$target/relay.env"
+    if [[ -n $max_connections ]]; then
+        printf 'SWITCHLY_MAX_CONNECTIONS=%s\n' "$max_connections" >> "$target/relay.env"
+    fi
     if [[ -n $token ]]; then
         printf 'SWITCHLY_MAC_TOKEN=%s\n' "$token" >> "$target/relay.env"
     elif [[ -n $old ]]; then
@@ -105,6 +116,7 @@ else
     }
 }
 $domain {
+    encode zstd gzip
     reverse_proxy 127.0.0.1:18080
 }
 EOF

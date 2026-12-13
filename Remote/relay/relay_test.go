@@ -16,7 +16,12 @@ const origin = "https://relay.example.test"
 
 func testURL(t *testing.T, token string) string {
 	t.Helper()
-	s := httptest.NewServer(routes(fstest.MapFS{}, origin, token))
+	return relayURL(t, token, newRelay(16))
+}
+
+func relayURL(t *testing.T, token string, hub *relay) string {
+	t.Helper()
+	s := httptest.NewServer(routes(fstest.MapFS{}, origin, token, hub))
 	t.Cleanup(s.Close)
 	return "ws" + strings.TrimPrefix(s.URL, "http") + "/ws"
 }
@@ -129,14 +134,117 @@ func TestRejectInvalidInput(t *testing.T) {
 	presence(t, m, false)
 }
 
+func TestConnectionCapacityAndRelease(t *testing.T) {
+	hub := newRelay(2)
+	url := relayURL(t, "", hub)
+	ch := strings.Repeat("a", 64)
+	m := connect(t, url, "mac", ch, "")
+	presence(t, m, false)
+	p := connect(t, url, "phone", ch, "")
+	presence(t, p, true)
+	presence(t, m, true)
+	if c, resp, err := websocket.DefaultDialer.Dial(url, nil); err == nil {
+		c.Close()
+		t.Fatal("accepted a third socket")
+	} else if resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("unexpected response for a full relay: %v", err)
+	} else {
+		resp.Body.Close()
+	}
+	p.Close()
+	presence(t, m, false)
+	for end := time.Now().Add(time.Second); len(hub.slots) != 1 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	presence(t, connect(t, url, "phone", ch, ""), true)
+	presence(t, m, true)
+}
+
+func TestUnresponsivePeerReleasesRole(t *testing.T) {
+	hub := newRelay(8)
+	hub.heartbeat, hub.idle = 80*time.Millisecond, 600*time.Millisecond
+	url := relayURL(t, "", hub)
+	ch := strings.Repeat("c", 64)
+	m := connect(t, url, "mac", ch, "")
+	presence(t, m, false)
+	stale := connect(t, url, "phone", ch, "")
+	presence(t, stale, true)
+	presence(t, m, true)
+	closed(t, connect(t, url, "phone", ch, ""), 4009)
+	// The stale phone stops reading, so only the Mac replies to heartbeats.
+	presence(t, m, false)
+	replacement := connect(t, url, "phone", ch, "")
+	presence(t, replacement, true)
+	presence(t, m, true)
+	frame(t, replacement, m, []byte("rejoined"))
+}
+
+func TestFragmentedUploadOutlastsIdleTimeout(t *testing.T) {
+	hub := newRelay(8)
+	hub.heartbeat, hub.idle = 80*time.Millisecond, 600*time.Millisecond
+	url := relayURL(t, "", hub)
+	ch := strings.Repeat("d", 64)
+	m := connect(t, url, "mac", ch, "")
+	presence(t, m, false)
+	p := connect(t, url, "phone", ch, "")
+	presence(t, p, true)
+	presence(t, m, true)
+	part := bytes.Repeat([]byte{4, 2}, 32<<10)
+	done := make(chan error, 1)
+	go func() {
+		writer, err := p.NextWriter(websocket.BinaryMessage)
+		if err == nil {
+			_, err = writer.Write(part)
+		}
+		if err == nil {
+			err = p.WriteControl(websocket.PongMessage, nil, time.Now().Add(time.Second))
+		}
+		if err == nil {
+			time.Sleep(hub.idle + 200*time.Millisecond)
+			_, err = writer.Write(part)
+		}
+		if err == nil {
+			err = writer.Close()
+		}
+		done <- err
+	}()
+	kind, full, err := m.ReadMessage()
+	if err != nil || kind != websocket.BinaryMessage || !bytes.Equal(full, bytes.Repeat(part, 2)) {
+		t.Fatalf("interrupted attachment: %d bytes, %v", len(full), err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	frame(t, m, p, []byte("received"))
+}
+
 func TestStaticAssetsAndOrigin(t *testing.T) {
-	assets := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("home")}, "assets/script.js": &fstest.MapFile{Data: []byte("script")}, ".env": &fstest.MapFile{Data: []byte("secret")}}
-	handler := routes(assets, origin, "")
-	for target, expected := range map[string]string{"/": "home", "/projects/1": "home", "/assets/script.js": "script", "/healthz": "ok\n", "/missing.js": "", "/.env": ""} {
+	assets := fstest.MapFS{
+		"index.html":                &fstest.MapFile{Data: []byte("home")},
+		"assets/script.js":          &fstest.MapFile{Data: []byte("script")},
+		"assets/index-K0pQ_Y-v.css": &fstest.MapFile{Data: []byte("hashed")},
+		"assets/index-6a2fSer1.js":  &fstest.MapFile{Data: []byte("hashed")},
+		".env":                      &fstest.MapFile{Data: []byte("secret")},
+	}
+	handler := routes(assets, origin, "", newRelay(8))
+	for target, expected := range map[string]string{
+		"/": "home", "/projects/1": "home", "/assets/script.js": "script", "/healthz": "ok\n",
+		"/assets/index-K0pQ_Y-v.css": "hashed", "/assets/index-6a2fSer1.js": "hashed",
+		"/missing.js": "", "/assets/missing-ABCDEFGH.js": "", "/.env": "",
+	} {
 		req := httptest.NewRequest("GET", target, nil)
 		req.Header.Set("Accept", "text/html")
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
+		cache := "no-cache"
+		if expected == "hashed" {
+			cache = "public, max-age=31536000, immutable"
+		} else if target == "/healthz" {
+			cache = "no-store"
+		}
+		if value := w.Header().Get("Cache-Control"); value != cache {
+			t.Fatalf("%s cache control: got %q, expected %q", target, value, cache)
+		}
 		if expected == "" {
 			if w.Code != 404 {
 				t.Fatalf("bad missing file response %s: %d", target, w.Code)

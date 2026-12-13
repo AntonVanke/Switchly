@@ -2,9 +2,11 @@ import Foundation
 
 extension RemoteCodex {
     private func publish(_ thread: String, state: String? = nil, item: Object? = nil, resolved: String? = nil) {
+        changed(thread)
         if let state { liveState[thread] = state }
         var event: Object = ["event": "thread", "threadId": thread]
-        event["state"] = prompts.values.contains(where: { $0.thread == thread }) ? "waiting" : liveState[thread]
+        let waiting = prompts.values.contains { $0.thread == thread } || cards.values.contains { $0.thread == thread }
+        event["state"] = waiting ? "waiting" : liveState[thread]
         event["turnId"] = turns[thread]
         event["item"] = item
         event["resolved"] = resolved
@@ -47,6 +49,7 @@ extension RemoteCodex {
             clearTurn(thread, "idle")
         case "turn/started":
             guard let turn = p["turn"] as? Object else { return }
+            cards = cards.filter { $0.value.thread != thread || $0.value.turn == turn["id"] as? String }
             turns[thread] = turn["id"] as? String
             publish(thread, state: "running")
         case "turn/completed":
@@ -59,7 +62,24 @@ extension RemoteCodex {
             if item["type"] as? String == "reasoning" {
                 publish(thread, state: method == "item/started" ? "thinking" : "running")
             }
-            for row in Content.item(item) { publish(thread, state: "running", item: row) }
+            if let replies = Content.questionReplies(item) {
+                for reply in replies {
+                    let key = thread + "/" + reply.call
+                    cards[key] = nil
+                    publish(thread, state: "running", resolved: key)
+                }
+                return
+            }
+            for var row in Content.item(item) {
+                if row["kind"] as? String == "question", let call = row["id"] as? String,
+                   item["delivery"] as? String == "async", let questions = row["questions"] as? [Object],
+                   let turn = p["turnId"] as? String, turn == turns[thread] {
+                    let key = thread + "/" + call
+                    cards[key] = Card(thread: thread, call: call, turn: turn, questions: questions, fromService: true)
+                    row["requestId"] = key
+                }
+                publish(thread, state: "running", item: row)
+            }
         case "item/agentMessage/delta":
             guard let key = p["itemId"] as? String, let delta = p["delta"] as? String else { return }
             if (partials[thread]?[key]?.utf8.count ?? 0) >= 256_000 { return }

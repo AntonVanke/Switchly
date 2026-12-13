@@ -163,7 +163,13 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         case "remotePair":
             model.remote.pair(host: event.relayHost ?? "", token: event.relayToken ?? "")
         case "remoteRevoke":
-            model.remote.revoke()
+            model.remote.revoke(event.remoteDevice)
+        case "remoteRename":
+            if let id = event.remoteDevice, let name = event.deviceName { model.remote.rename(id, name: name) }
+        case "remoteUnlock":
+            if let id = event.remoteDevice { model.remote.unlock(id) }
+        case "remoteAnswers":
+            if let enabled = event.desktopAnswersEnabled { model.remote.setDesktopAnswers(enabled) }
         case "verificationBackup":
             guard let request = event.backup, let channel = connection else { return }
             model.handleVerificationBackup(request, showingOwnerCheck: { [weak self, weak channel] showing in
@@ -197,7 +203,7 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
             updateSettings()
             updateAccounts()
         case "showAccessibility":
-            if defaults.bool(forKey: "resumeAfterSwitch"),
+            if defaults.bool(forKey: "resumeAfterSwitch") || model.remote.state.desktopAnswersEnabled,
                let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                 NSWorkspace.shared.open(url)
             }

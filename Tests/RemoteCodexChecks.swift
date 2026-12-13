@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 
 @main
 struct RemoteCodexChecks {
@@ -13,6 +14,8 @@ struct RemoteCodexChecks {
         let t: Object = ["id": thread, "name": "示例会话", "cwd": "/sample", "projectId": "example",
                          "status": ["type": "idle"], "updatedAt": 1_780_000_000]
         var sent = false
+        let fixture = FileManager.default.fileExists(atPath: "state_5.sqlite")
+        func open() -> Bool { FileManager.default.fileExists(atPath: "active-fixture") }
         while let line = readLine() {
             let msg = try JSONSerialization.jsonObject(with: Data(line.utf8)) as! Object
             let p = msg["params"] as? Object ?? [:]
@@ -37,8 +40,12 @@ struct RemoteCodexChecks {
             case "initialize": break
             case "project/list": result = ["data": [["id": "example", "name": "测试项目"]]]
             case "thread/list": result = ["data": [t], "nextCursor": "more"]
-            case "thread/read", "thread/resume": result = ["thread": t]
-            case "thread/turns/list": result = ["data": [["id": "old", "status": "completed"]]]
+            case "thread/read", "thread/resume":
+                var copy = t
+                if open() { copy["status"] = ["type": "active"] }
+                result = ["thread": copy]
+            case "thread/turns/list":
+                result = ["data": [["id": fixture ? turn : "old", "status": open() ? "inProgress" : "completed"]]]
             case "thread/items/list":
                 let rows: [Object] = [
                     ["type": "agentMessage", "id": "1", "text": "示例回答", "memoryCitation": "hidden"],
@@ -54,6 +61,16 @@ struct RemoteCodexChecks {
                 let plugin: Object = ["id": "demo", "name": "demo", "installed": true, "enabled": true]
                 result = ["marketplaces": [["plugins": [plugin]]]]
             case "app/installed": break
+            case "turn/start" where fixture, "turn/steer" where fixture:
+                if fixture {
+                    let input = (p["input"] as! [Object])[0]
+                    let replies = RemoteCodexContent.questionReplies(["type":"userMessage","content":[input]])
+                    precondition(!sent && replies?.first?.call == "call_fixture" && replies?.first?.text == "手机")
+                    precondition(open() ? method == "turn/steer" && p["expectedTurnId"] as? String == turn : method == "turn/start")
+                    sent = true
+                    try write(["id":id, "result":["turn":["id":turn]]])
+                    continue
+                }
             case "turn/start":
                 precondition(!sent && p["model"] as? String == "sample" && p["serviceTierForTurn"] as? String == "fast")
                 let inputs = p["input"] as! [Object]
@@ -131,6 +148,87 @@ struct RemoteCodexChecks {
         precondition(url.deletingLastPathComponent().deletingLastPathComponent().path == scratch.path)
         let bytes = try Data(contentsOf: url)
         precondition(bytes == Data("test".utf8))
+        try await desktopFixture(scratch, active: false)
+        try await desktopFixture(scratch, active: true)
         print("RemoteCodex synthetic checks passed")
+    }
+
+    @MainActor static func desktopFixture(_ root: URL, active: Bool) async throws {
+        let folder = root.appendingPathComponent(active ? "active" : "completed")
+        let sessions = folder.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        if active { try Data().write(to: folder.appendingPathComponent("active-fixture")) }
+        let file = sessions.appendingPathComponent("rollout-test-\(thread).jsonl")
+        func database(_ name: String, _ sql: String) {
+            var db: OpaquePointer?
+            precondition(sqlite3_open(folder.appendingPathComponent(name).path, &db) == SQLITE_OK)
+            defer { sqlite3_close(db) }
+            precondition(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        }
+        database("state_5.sqlite", """
+        CREATE TABLE threads(id,rollout_path,originator,thread_source,archived);
+        INSERT INTO threads VALUES('\(thread)','\(file.path.replacingOccurrences(of: "'", with: "''"))','Codex Desktop','user',0);
+        """)
+        database(".codex-global-state.sqlite", """
+        CREATE TABLE settings(scope,key,value);
+        INSERT INTO settings VALUES('global','thread-project-assignments','{"\(thread)":{"projectId":"a"},"x":{"projectId":null}}');
+        INSERT INTO settings VALUES('global','local-projects','{"a":{"name":"项目 A","rootPaths":["/foo"]},"b":{"name":"项目 B","rootPaths":["/foo/bar"]}}');
+        """)
+        let projects = DesktopProjects(home: folder)
+        precondition(projects.project(thread, id: nil, directory: "/foo/bar")?.name == "项目 A")
+        precondition(projects.project("other", id: nil, directory: "/foo/bar/bin")?.name == "项目 B")
+        precondition(projects.project("x", id: nil, directory: "/foo") == nil)
+        precondition(projects.project("other", id: nil, directory: "/foobar") == nil)
+        func line(_ type: String, item: Object? = nil) throws -> Data {
+            var event: Object = ["type":type, "turn_id":turn]
+            event["item"] = item
+            return try JSONSerialization.data(withJSONObject: ["type":"event_msg","payload":event], options: .sortedKeys) + [10]
+        }
+        try line("task_started").write(to: file)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        defer { try? handle.close() }
+        try handle.write(contentsOf: line("item_completed", item: ["type":"Reasoning","id":"secret","raw_content":"hidden"]))
+        var events: [Object] = []
+        let bridge = RemoteCodex(program: URL(fileURLWithPath: CommandLine.arguments[0]), home: folder) { events.append($0) }
+        defer { bridge.stop() }
+        func call(_ method: String, _ fields: Object = [:]) async throws -> Object {
+            var params = fields
+            params["threadId"] = thread
+            return try await bridge.handle(["method":method, "params":params])
+        }
+        let threads = try await call("threads")
+        precondition((threads["threads"] as? [Object])?.first?["project"] as? String == "项目 A")
+        let initial = try await call("thread")
+        let revision = initial["revision"] as! String
+        let unchanged = try await call("thread", ["revision":revision])
+        precondition(unchanged["unchanged"] as? Bool == true)
+        let message: Object = ["type":"AgentMessage", "id":"call_fixture", "delivery":"async",
+            "content":[["type":"Text", "text":"设备？\n- 手机\n- Mac\n- 平板电脑"]],
+            "questions":[["title":"设备？","options":["手机","Mac","平板电脑"]] as Object]]
+        let event = try line("item_completed", item:message)
+        try handle.write(contentsOf: event.dropLast())
+        let partial = try await call("thread", ["revision":revision])
+        precondition(partial["unchanged"] as? Bool == true)
+        try handle.write(contentsOf: Data([10]))
+        if !active { try handle.write(contentsOf: line("task_complete")) }
+        for _ in 0..<40 where events.isEmpty { try await Task.sleep(for:.milliseconds(40)) }
+        precondition(events.contains { $0["refresh"] as? Bool == true })
+        let page = try await call("thread", ["revision":revision])
+        let items = page["items"] as! [Object]
+        let cards = items.filter { $0["kind"] as? String == "question" }
+        precondition(cards.count == 1 && page["state"] as? String == "waiting")
+        let q = (cards.first?["questions"] as! [Object])[0]
+        precondition((q["options"] as? [Object])?.compactMap { $0["label"] as? String } == ["手机","Mac","平板电脑"])
+        precondition(!String(describing: items).contains("- 手机") && !String(describing: items).contains("hidden"))
+        let args: Object = ["requestId":cards[0]["requestId"]!, "answers":["0":["手机"]]]
+        _ = try await call("answer",args)
+        do { _ = try await call("answer",args); preconditionFailure() } catch RemoteCodexError.detail {}
+        let reply = try RemoteCodexContent.replyText(call:"call_fixture",questions:[q],answers:["0":["手机"]])
+        let history = RemoteCodexContent.transcript([
+            ["id":"call_fixture","type":"agentMessage","text":"","questions":message["questions"]!],
+            ["id":"u","type":"userMessage","content":[["type":"text","text":reply]]]
+        ])
+        precondition(history.count == 1 && history.first?["answered"] as? String == "手机")
     }
 }

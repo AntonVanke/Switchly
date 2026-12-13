@@ -1,16 +1,16 @@
 import {useState, type CSSProperties} from 'react'
-import {Brain, CheckCheck, ChevronDown, ChevronRight, CircleHelp, CircleAlert, Folder, MessagesSquare, Pause, Plus, RefreshCw, Search, SquarePen, Terminal} from 'lucide-react'
+import {Brain, CheckCheck, ChevronDown, ChevronRight, CircleHelp, CircleAlert, Folder, MessagesSquare, Pause, Plus, RefreshCw, Search, ShieldCheck, SquarePen, Terminal} from 'lucide-react'
 import {type Phase, type Thread, running, useThreads} from './data'
 import {IconButton, Segments, Problem, shortTime} from './ui'
 
 export const phases = {
   idle: ['已完成',CheckCheck,'mid'], running:['正在执行',Terminal,'jade'], thinking:['正在思考',Brain,'violet'],
   waiting:['等待回答',CircleHelp,'amber'], reconnecting:['网络重连',RefreshCw,'bad'], failed:['执行异常',CircleAlert,'bad'],
-  paused:['已暂停',Pause,'mid']
+  paused:['已暂停',Pause,'mid'], approval:['等待确认',ShieldCheck,'amber']
 } as const
 export type Selection = Pick<Thread,'id'|'title'|'project'|'cwd'>
 export const newSelection = (project = '', cwd?:string):Selection => ({id:'',title:'新对话',project,cwd})
-export function Status({state}: {state:Phase}) {
+export function Status({state}: {state:Phase|'approval'}) {
   const [text,Icon,tone]=phases[state] || phases.idle
   return <span className="row" style={{color:'var(--'+tone+')',gap:4}}><Icon />{text}</span>
 }

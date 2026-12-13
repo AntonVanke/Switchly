@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -31,9 +33,10 @@ func originFor(host string) string {
 	return u.String()
 }
 
-func routes(public fs.FS, origin, macToken string) http.Handler {
+var hashedAsset = regexp.MustCompile("^assets/[^/]+-[a-zA-Z0-9_-]{8}\\.[a-zA-Z0-9]+$")
+
+func routes(public fs.FS, origin, macToken string, hub *relay) http.Handler {
 	mux := http.NewServeMux()
-	hub := newRelay()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -68,6 +71,9 @@ func routes(public fs.FS, origin, macToken string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		if hashedAsset.MatchString(name) {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
 		http.ServeFileFS(w, r, public, name)
 	})
 	return mux
@@ -79,8 +85,12 @@ func main() {
 	if origin == "" {
 		log.Fatal("Set SWITCHLY_DOMAIN to the public hostname without a scheme or path")
 	}
+	limit, err := strconv.ParseInt(env("SWITCHLY_MAX_CONNECTIONS", "1024"), 10, 32)
+	if err != nil || limit < 2 {
+		log.Fatal("SWITCHLY_MAX_CONNECTIONS must be an integer of at least 2")
+	}
 	server := &http.Server{
-		Addr: address, Handler: routes(os.DirFS(env("SWITCHLY_PUBLIC", "./public")), origin, os.Getenv("SWITCHLY_MAC_TOKEN")),
+		Addr: address, Handler: routes(os.DirFS(env("SWITCHLY_PUBLIC", "./public")), origin, os.Getenv("SWITCHLY_MAC_TOKEN"), newRelay(int(limit))),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
 	}

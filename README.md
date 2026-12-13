@@ -6,6 +6,8 @@ Switchly 是 macOS 菜单栏里的 ChatGPT 账号管理器。它采用「切换�
 
 [下载最新版 Switchly 安装包（Apple Silicon）](https://github.com/AntonVanke/Switchly/releases/latest/download/Switchly.dmg)，适用于 macOS 14 或更高版本。
 
+[下载 Switchly Android（APK）](https://github.com/AntonVanke/Switchly/releases/latest/download/Switchly.apk)，适用于 Android 9 或更高版本。也可用手机浏览器扫码连接。
+
 在 Mac 上从源码生成安装包，需要 Swift 6 和 Xcode 命令行工具。
 
 ```sh
@@ -23,11 +25,13 @@ open dist/Switchly.dmg
 
 ## 手机控制
 
-在自己的服务器上[部署 Switchly Remote](Remote/README.md)，然后在 Mac 打开「设置 → 手机控制」，填写中继域名，点「生成配对码」。用手机相机扫码，或将配对链接粘贴到手机网页。Mac 和 Switchly 需保持在线。配对链接包含设备密钥，请勿分享。
+1. 在自己的服务器上[部署 Switchly Remote](Remote/README.md)。Mac 打开「设置 → 手机控制」，填写中继域名和访问令牌，点「生成配对码」。
+2. 在 [Android App](Remote/android/README.md) 点「扫码配对」，或用手机相机扫码打开网页。每增加一个 App 或浏览器，在 Mac 点一次「添加设备」。配对链接含设备密钥，请勿分享。
+3. 手机打开「对话」，按项目查找任务。遇到提问时选择选项或填写回答，点「提交回答」。Mac 的「手机控制」可查看在线状态、重命名设备或单独移除。
 
-手机可查看账号额度、重置时间和用量趋势，切换 Mac 上的账号，查看本地 Codex 项目与对话，发消息、附加图片或文件，以及回答已转发的问题和审批。模型、推理档位、速度和工具取决于本机 Codex 提供的选项。
+手机可查看账号额度、重置时间和用量趋势，切换 Mac 上的账号，发送消息、图片和文件。模型、推理档位、速度和工具取决于本机 Codex 提供的选项。
 
-实时控制取决于桌面端是否共享当前任务。无法接入共享服务时，Switchly 通过独立的 Codex 进程处理手机任务。其他进程独占的活动任务可查看已保存的进度，待处理请求需在原窗口回答。普通 ChatGPT 网页聊天、部分桌面专用组件和后台通知尚未接入。
+Mac 和 Switchly 需保持在线。共享任务可直接收发进度、问题和单次审批。桌面独占的任务按已写入本机的会话记录更新。要在任务运行中操作桌面上可见的单题卡片，在 Mac 开启「允许手机操作桌面提问卡片」并授予 Switchly 辅助功能权限。请让原对话留在前台。没有授权也可查看进度。普通 ChatGPT 网页聊天、部分桌面专用组件和后台通知尚未接入。
 
 ## 添加与切换
 

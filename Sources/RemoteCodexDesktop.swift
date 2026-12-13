@@ -1,0 +1,264 @@
+import Foundation
+import SQLite3
+
+private struct DesktopIndex {
+    let home: URL
+
+    func rows(_ file: String, _ sql: String, _ argument: String? = nil) -> [[String]] {
+        let path = home.appendingPathComponent(file).path
+        var db: OpaquePointer?
+        defer { if let db { sqlite3_close(db) } }
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else { return [] }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(statement) }
+        if let argument {
+            sqlite3_bind_text(statement, 1, argument, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        }
+        var result: [[String]] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            result.append((0..<sqlite3_column_count(statement)).map {
+                sqlite3_column_text(statement, $0).map { String(cString: $0) } ?? ""
+            })
+        }
+        return result
+    }
+
+    static let settings = ".codex-global-state.sqlite"
+
+    func file(_ thread: String) -> URL? {
+        guard UUID(uuidString: thread) != nil,
+              let path = rows("state_5.sqlite", """
+              SELECT rollout_path FROM threads WHERE id=? AND archived=0
+              AND originator='Codex Desktop' AND thread_source='user'
+              """, thread).first?.first else { return nil }
+        let file = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+        let base = home.appendingPathComponent("sessions").resolvingSymlinksInPath().standardizedFileURL
+        guard file.path.hasPrefix(base.path + "/"), file.pathExtension == "jsonl",
+              file.lastPathComponent.hasPrefix("rollout-"), file.lastPathComponent.contains(thread) else { return nil }
+        return file
+    }
+}
+
+struct DesktopProjects: Sendable {
+    struct Project: Sendable {
+        let id: String
+        let name: String
+        let paths: [String]
+    }
+    var assignments = [String: String]()
+    var byID = [String: Project]()
+    var roots = [String: String]()
+
+    mutating func add(_ project: Project) {
+        byID[project.id] = project
+        for path in project.paths where path.hasPrefix("/") && path != "/" {
+            roots[(path as NSString).standardizingPath] = project.id
+        }
+    }
+
+    init() {}
+    init(home: URL) {
+        let db = DesktopIndex(home: home)
+        var settings: [String: [String: Any]] = [:]
+        for row in db.rows(DesktopIndex.settings, """
+            SELECT key,value FROM settings WHERE scope='global' AND key IN
+            ('local-projects','thread-project-assignments','app-server-project-id-by-legacy-project-id-by-host',
+             'thread-project-membership-host-ids')
+            """) {
+            settings[row[0]] = (try? JSONSerialization.jsonObject(with: Data(row[1].utf8))) as? [String: Any]
+        }
+        let aliases = settings["app-server-project-id-by-legacy-project-id-by-host"]?["local"] as? [String: String] ?? [:]
+        for (legacy, entry) in settings["local-projects"] ?? [:] {
+            guard let p = entry as? [String: Any], let name = p["name"] as? String else { continue }
+            let project = Project(id: aliases[legacy] ?? legacy, name: name, paths: p["rootPaths"] as? [String] ?? [])
+            add(project)
+            byID[legacy] = project
+        }
+        for (thread, entry) in settings["thread-project-assignments"] ?? [:] {
+            if let host = settings["thread-project-membership-host-ids"]?[thread] as? String, host != "local" { continue }
+            if entry is NSNull { assignments[thread] = ""; continue }
+            guard let value = entry as? [String: Any] else { continue }
+            if let id = value["projectId"] as? String {
+                assignments[thread] = aliases[id] ?? id
+            } else if value["projectId"] is NSNull || ["none", "unassigned"].contains(value["projectKind"] as? String ?? "") {
+                assignments[thread] = ""
+            }
+        }
+    }
+
+    func project(_ thread: String, id: String?, directory: String) -> Project? {
+        if let assignment = assignments[thread] {
+            if assignment.isEmpty { return nil }
+            if let exact = byID[assignment] { return exact }
+        }
+        if let id, let exact = byID[id] { return exact }
+        guard directory.hasPrefix("/") else { return nil }
+        var path = (directory as NSString).standardizingPath
+        while path.count > 1 {
+            if let root = roots[path] { return byID[root] }
+            path = (path as NSString).deletingLastPathComponent
+        }
+        return nil
+    }
+}
+
+struct DesktopTimeline: Sendable {
+    typealias Object = [String: Any]
+    var turn: String?
+    var state: String?
+    var open = false
+    var revision: UInt64 = 0
+    private var rows: [(String, Data)] = []
+    private(set) var questions = Set<String>()
+
+    var items: [Object] {
+        rows.compactMap { (try? JSONSerialization.jsonObject(with: $0.1)) as? Object }
+    }
+
+    mutating func consume(_ line: Data, end: UInt64) {
+        guard line.range(of: Data("event_msg".utf8)) != nil,
+              let record = (try? JSONSerialization.jsonObject(with: line)) as? Object,
+              record["type"] as? String == "event_msg", let event = record["payload"] as? Object,
+              let type = event["type"] as? String else { return }
+        let tid = event["turn_id"] as? String
+        switch type {
+        case "task_started":
+            turn = tid
+            open = true
+            state = "running"
+            questions.removeAll()
+        case "turn_aborted", "task_complete":
+            if let turn, let tid, turn != tid { return }
+            turn = tid ?? turn
+            open = false
+            state = type == "turn_aborted" ? "paused" : event["error"] is Object ? "failed" : "idle"
+        case "stream_error": state = "reconnecting"
+        case "item_completed":
+            guard let item = event["item"] as? Object, let kind = item["type"] as? String,
+                  let id = item["id"] as? String else { return }
+            if let tid, turn != tid {
+                turn = tid
+                open = true
+                questions.removeAll()
+            }
+            if open { state = kind == "Reasoning" ? "thinking" : "running" }
+            var row: Object = ["id": id]
+            switch kind {
+            case "UserMessage":
+                let content = item["content"] as? [Object] ?? []
+                row["type"] = "userMessage"
+                row["content"] = content
+                if let replies = RemoteCodexContent.questionReplies(row) {
+                    for reply in replies { questions.remove(reply.call) }
+                } else { questions.removeAll() }
+            case "AgentMessage":
+                let parts = (item["content"] as? [Object] ?? []).compactMap { $0["text"] as? String }
+                row["type"] = "agentMessage"
+                row["text"] = parts.joined(separator: "\n")
+                if let list = item["questions"] as? [Object], !list.isEmpty {
+                    row["questions"] = list
+                    if item["delivery"] as? String == "async" { questions.insert(id) }
+                }
+            case "CommandExecution":
+                row["type"] = "commandExecution"
+                row["command"] = RemoteCodexContent.clip(item["command"], 4096)
+                row["aggregatedOutput"] = RemoteCodexContent.clip(item["aggregated_output"], 12_000)
+            case "FileChange":
+                row["type"] = "fileChange"
+                row["changes"] = item["changes"]
+            case "McpToolCall", "CollabAgentToolCall", "SubAgentActivity", "ContextCompaction", "ImageView":
+                row["type"] = kind.prefix(1).lowercased() + kind.dropFirst()
+                for key in ["tool","server","kind"] { row[key] = item[key] as? String }
+            case "Reasoning": revision = end; return
+            default: return
+            }
+            if let status = item["status"] as? String { row["status"] = status.lowercased() }
+            guard let data = try? JSONSerialization.data(withJSONObject: row), data.count <= 12_000_000 else { return }
+            rows.removeAll { $0.0 == id }
+            rows.append((id, data))
+            while rows.count > 100 || rows.reduce(0, { $0 + $1.1.count }) > 12_000_000 { rows.removeFirst() }
+        default: return
+        }
+        revision = end
+    }
+}
+
+actor DesktopMonitor {
+    private struct Reader {
+        var file: URL
+        var offset: UInt64 = 0
+        var inode: UInt64 = 0
+        var modified = Date.distantPast
+        var timeline = DesktopTimeline()
+        var skipLine = false
+
+        mutating func update() throws {
+            let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+            guard let size = attrs[.size] as? UInt64, let node = attrs[.systemFileNumber] as? UInt64,
+                  let date = attrs[.modificationDate] as? Date, attrs[.type] as? FileAttributeType == .typeRegular else { return }
+            if inode == node && offset == size && modified == date { return }
+            let window: UInt64 = 2_097_152
+            if inode != node || offset >= size || size - offset > 16_777_216 {
+                timeline = DesktopTimeline()
+                offset = size > window ? size - window : 0
+                skipLine = offset != 0
+            }
+            inode = node
+            modified = date
+            let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            guard fd >= 0 else { return }
+            let f = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? f.close() }
+            try f.seek(toOffset: offset)
+            let base = offset
+            let data = try f.read(upToCount: Int(size - base)) ?? Data()
+            var start = data.startIndex
+            while let end = data[start...].firstIndex(of: 10) {
+                offset = base + UInt64(end + 1)
+                if !skipLine { timeline.consume(data[start..<end], end: offset) }
+                skipLine = false
+                start = end + 1
+            }
+        }
+    }
+
+    private var readers: [String: Reader] = [:]
+    private let home: URL
+
+    init(home: URL) { self.home = home }
+
+    func timeline(_ id: String) -> DesktopTimeline? {
+        if readers[id] == nil {
+            guard let file = DesktopIndex(home: home).file(id) else { return nil }
+            readers[id] = Reader(file: file)
+        }
+        do { try readers[id]?.update() } catch { readers[id] = nil }
+        return readers[id]?.timeline
+    }
+
+    func watch(_ ids: Set<String>) -> [String: DesktopTimeline] {
+        readers = readers.filter { ids.contains($0.key) }
+        for id in ids { _ = timeline(id) }
+        return readers.mapValues(\.timeline)
+    }
+
+    func projects() -> DesktopProjects { DesktopProjects(home: home) }
+}
+
+extension DesktopProjects {
+    static func selected(home: URL) -> String? {
+        let db = DesktopIndex(home: home)
+        let query = "SELECT value FROM settings WHERE scope='global' AND key='electron-renderer-content-owner'"
+        guard let value = db.rows(DesktopIndex.settings, query).first?.first,
+              let owner = try? JSONDecoder().decode(String.self, from: Data(value.utf8)),
+              let route = db.rows(DesktopIndex.settings,
+                "SELECT value FROM settings WHERE scope=? AND key='desktop-last-route-v1'",
+                "electron-owner-atoms:" + owner).first?.first,
+              let json = try? JSONSerialization.jsonObject(with: Data(route.utf8), options: .fragmentsAllowed),
+              let path = (json as? String) ?? (json as? [String: Any])?["route"] as? String,
+              let url = URLComponents(string: path), url.host == nil, url.scheme == nil,
+              url.query == nil || url.query == "hostId=local", url.path.hasPrefix("/local/") else { return nil }
+        return UUID(uuidString: String(url.path.dropFirst(7)))?.uuidString.lowercased()
+    }
+}

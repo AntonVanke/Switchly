@@ -18,7 +18,27 @@ final class RemoteCodex {
     private var connection: RemoteCodexSession?
     private var startup: Task<RemoteCodexSession, Error>?
     private var generation = 0
-    private var projects: [String: String] = [:]
+    private let monitor: DesktopMonitor
+    private var projects = DesktopProjects()
+    private var serverProjects: [DesktopProjects.Project] = []
+    private var catalogDate = Date.distantPast
+    private var watching: Task<Void, Never>?
+    private var observed = [String: DesktopTimeline]()
+    private var watchlist = [String: Date]()
+    private var eventSerial = [String: UInt64]()
+    private var historyVersions = [String: String]()
+    private var deltas = [String: [(revision: String, hashes: [String: Int])]]()
+    private var firstPages = [String: (rows: [Object], cursor: String?)]()
+    private var submitted = [String: String]()
+    struct Card {
+        let thread: String
+        let call: String
+        let turn: String?
+        let questions: [Object]
+        let fromService: Bool
+    }
+    var cards = [String: Card]()
+    private let instance = UUID().uuidString
     private var workspaces: [String: String] = [:]
     private var seen: Set<String> = []
     private var tools: [String: String] = [:]
@@ -32,6 +52,7 @@ final class RemoteCodex {
     }
     private var uploads: URL { FileManager.default.temporaryDirectory.appendingPathComponent("SwitchlyAttachments") }
     var sharedDaemon = false
+    var desktopAnswersEnabled = false
     var prompts: [String: Prompt] = [:]
     var liveState: [String: String] = [:]
     var turns: [String: String] = [:]
@@ -44,7 +65,9 @@ final class RemoteCodex {
     init(program: URL? = nil, home: URL? = nil, emit: @escaping @MainActor (Object) -> Void) {
         self.emit = emit
         self.program = program
-        self.home = home ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+        let folder = home ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+        self.home = folder
+        monitor = DesktopMonitor(home: folder)
     }
 
     private func executable() throws -> URL {
@@ -75,7 +98,19 @@ final class RemoteCodex {
         liveState.removeAll()
         partials.removeAll()
         lastDelta.removeAll()
-        projects.removeAll()
+        watching?.cancel()
+        watching = nil
+        observed.removeAll()
+        watchlist.removeAll()
+        eventSerial.removeAll()
+        historyVersions.removeAll()
+        deltas.removeAll()
+        firstPages.removeAll()
+        cards.removeAll()
+        submitted.removeAll()
+        projects = DesktopProjects()
+        serverProjects.removeAll()
+        catalogDate = .distantPast
         workspaces.removeAll()
         seen.removeAll()
         attached.removeAll()
@@ -134,7 +169,11 @@ final class RemoteCodex {
         case "thread": return try await history(session, params)
         case "options": return try await options(session)
         case "send": return try await send(session, params)
-        case "answer": return try await answer(session, params)
+        case "answer":
+            if let key = params["requestId"] as? String, cards[key] != nil {
+                return try await answerDesktop(session, params, key: key)
+            }
+            return try await answer(session, params)
         case "stop":
             let thread = try validatedID(params)
             guard let turn = turns[thread], (params["turnId"] as? String ?? turn) == turn else {
@@ -153,51 +192,109 @@ final class RemoteCodex {
         return id
     }
 
+    func changed(_ id: String) {
+        eventSerial[id, default: 0] &+= 1
+        historyVersions[id] = nil
+        firstPages[id] = nil
+    }
+
+    private func follow(_ ids: [String]) async {
+        for id in ids { watchlist[id] = Date() }
+        if watching == nil {
+            watching = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(700)) } catch { break }
+                    await self?.tick()
+                }
+            }
+        }
+        for id in ids where observed[id] == nil {
+            observed[id] = await monitor.timeline(id)
+        }
+    }
+
+    private func tick() async {
+        watchlist = watchlist.filter { $0.value.timeIntervalSinceNow > -60 }
+        let snapshots = await monitor.watch(Set(watchlist.keys))
+        guard !Task.isCancelled else { return }
+        let before = observed
+        observed = snapshots
+        for (id, fresh) in snapshots where before[id]?.revision != fresh.revision {
+            historyVersions[id] = nil
+            cards = cards.filter { $0.value.thread != id || $0.value.fromService || fresh.questions.contains($0.value.call) }
+            if prompts.values.contains(where: { $0.thread == id }) { continue }
+            let status = desktopState(id) ?? liveState[id] ?? "idle"
+            var change: Object = ["event": "thread", "threadId": id, "state": status, "refresh": true]
+            change["turnId"] = turns[id]
+            emit(change)
+        }
+        for id in before.keys where snapshots[id] == nil {
+            firstPages[id] = nil
+            historyVersions[id] = nil
+            deltas[id] = nil
+            cards = cards.filter { $0.value.thread != id }
+        }
+    }
+
+    private func desktopState(_ id: String) -> String? {
+        guard let snapshot = observed[id] else { return nil }
+        if snapshot.questions.contains(where: { submitted[id + "/" + $0] == nil }) { return "waiting" }
+        return snapshot.state
+    }
+
     private func list(_ session: RemoteCodexSession, _ params: Object) async throws -> Object {
         var args: Object = ["limit": 60, "sortKey": "updated_at", "archived": false, "useStateDbOnly": true]
         if let cursor = params["cursor"] as? String { args["cursor"] = cursor }
-        if args["cursor"] == nil, let response = try? await session.call("project/list", ["limit": 100]) {
-            for project in response["data"] as? [Object] ?? [] {
-                if let id = project["id"] as? String { projects[id] = project["name"] as? String }
+        if args["cursor"] == nil {
+            projects = await monitor.projects()
+            if catalogDate.timeIntervalSinceNow < -30,
+               let response = try? await session.call("project/list", ["limit": 100], timeout: .seconds(2)) {
+                catalogDate = Date()
+                serverProjects = (response["data"] as? [Object] ?? []).compactMap { project in
+                    guard let id = project["id"] as? String, let name = project["name"] as? String else { return nil }
+                    let roots = (project["roots"] as? [Object] ?? []).compactMap { $0["path"] as? String }
+                    return .init(id: id, name: name, paths: roots)
+                }
             }
+            for project in serverProjects { projects.add(project) }
         }
         let result = try await session.call("thread/list", args)
         let threads = result["data"] as? [Object] ?? []
-        for thread in threads.prefix(5) where (thread["status"] as? Object)?["type"] as? String == "notLoaded" {
-            guard let id = thread["id"] as? String, let updated = thread["updatedAt"] as? Int,
-                  storedStatus[id]?.updated != updated || storedStatus[id]?.state == "running" else { continue }
-            guard let latest = try? await latestTurn(session, id, timeout: .seconds(2)) else { break }
-            storedStatus[id] = (updated, Content.state(thread, latestTurn: latest))
-        }
+        let recent = threads.filter { Date().timeIntervalSince1970 - ($0["updatedAt"] as? Double ?? 0) < 86400 }
+        await follow(recent.compactMap { $0["id"] as? String })
         let rows: [Object] = threads.compactMap { thread in
             guard let id = thread["id"] as? String else { return nil }
             seen.insert(id)
             let dir = thread["cwd"] as? String ?? ""
-            let pid = thread["projectId"] as? String ?? ""
-            let nonProjectPaths = ["", NSHomeDirectory(), nonProject.path, home.path]
-            let unassigned = thread["projectId"] is NSNull && !projects.isEmpty
-            let project = projects[pid] ?? ((unassigned || nonProjectPaths.contains(dir)) ? "" : (dir as NSString).lastPathComponent)
+            let project = projects.project(id, id: thread["projectId"] as? String, directory: dir)
             let preview = Content.clip(thread["preview"], 150)
             let title = Content.clip(thread["name"], 160)
             var row: Object = [
                 "id": id, "title": title.isEmpty ? (preview.isEmpty ? "新对话" : preview) : title,
-                "project": project, "state": state(for: thread),
+                "project": project?.name ?? "", "state": state(for: thread),
                 "snippet": preview, "updatedAt": thread["updatedAt"] as? Int ?? 0
             ]
-            if !project.isEmpty, !dir.isEmpty {
-                workspaces[dir] = pid
+            if let project, !dir.isEmpty {
+                workspaces[dir] = serverProjects.contains(where: { $0.id == project.id }) ? project.id : ""
                 row["cwd"] = dir
             }
             return row
         }
         var page: Object = ["threads": rows]
         page["cursor"] = result["nextCursor"] as? String
+        if args["cursor"] == nil {
+            let revision = String(try JSONSerialization.data(withJSONObject: page, options: .sortedKeys).hashValue)
+            if params["revision"] as? String == revision { return ["revision": revision, "unchanged": true] }
+            page["revision"] = revision
+        }
         return page
     }
 
     private func state(for thread: Object, latest: Object? = nil) -> String {
         let id = thread["id"] as? String ?? ""
         if prompts.values.contains(where: { $0.thread == id }) { return "waiting" }
+        if cards.values.contains(where: { $0.thread == id && $0.fromService }) { return "waiting" }
+        if turns[id] == nil, let status = desktopState(id) { return status }
         if (thread["status"] as? Object)?["type"] as? String == "notLoaded" {
             if let latest, let updated = thread["updatedAt"] as? Int {
                 storedStatus[id] = (updated, Content.state(thread, latestTurn: latest))
@@ -227,33 +324,92 @@ final class RemoteCodex {
 
     private func history(_ session: RemoteCodexSession, _ params: Object) async throws -> Object {
         let id = try validatedID(params)
-        let response = try await session.call("thread/read", ["threadId": id, "includeTurns": false])
-        guard let thread = response["thread"] as? Object, thread["id"] as? String == id else {
-            throw RemoteCodexError.detail("对话已不可用")
+        let first = params["cursor"] == nil
+        if first { await follow([id]) }
+        let timeline = first ? await monitor.timeline(id) : nil
+        var serviceCalls: [String: String] = [:]
+        if let timeline { observed[id] = timeline }
+        let stamp = "\(instance)-\(timeline?.revision ?? 0)-\(eventSerial[id] ?? 0)"
+        if first, timeline != nil, params["revision"] as? String == stamp, historyVersions[id] == stamp {
+            return ["unchanged": true, "revision": stamp]
         }
-        if sharedDaemon, (thread["status"] as? Object)?["type"] as? String == "active" {
-            try? await attach(session, id)
-        }
-        var latest: Object?
-        var raw: [Object] = []
         var page: Object = [:]
-        do {
-            var args: Object = ["threadId": id, "limit": 100, "sortDirection": "desc"]
-            args["cursor"] = params["cursor"] as? String
-            latest = try await latestTurn(session, id)
-            let result = try await session.call("thread/items/list", args)
-            raw = (result["data"] as? [Object] ?? []).reversed().compactMap { $0["item"] as? Object }
-            page["cursor"] = result["nextCursor"] as? String
-        } catch RemoteCodexError.rpc where params["cursor"] == nil {
-            let response = try await session.call("thread/read", ["threadId": id, "includeTurns": true])
-            let turns = (response["thread"] as? Object)?["turns"] as? [Object] ?? []
-            latest = turns.last
-            raw = turns.suffix(25).flatMap { $0["items"] as? [Object] ?? [] }
+        var latest: Object?
+        var thread: Object = ["id": id]
+        var raw: [Object] = []
+        if let cached = firstPages[id], first, timeline != nil, turns[id] == nil {
+            raw = cached.rows
+            page["cursor"] = cached.cursor
+        } else {
+            let response = try await session.call("thread/read", ["threadId": id, "includeTurns": false])
+            guard let value = response["thread"] as? Object, value["id"] as? String == id else {
+                throw RemoteCodexError.detail("对话已不可用")
+            }
+            thread = value
+            if sharedDaemon, (thread["status"] as? Object)?["type"] as? String == "active" {
+                try? await attach(session, id)
+            }
+            do {
+                var args: Object = ["threadId": id, "limit": 100, "sortDirection": "desc"]
+                args["cursor"] = params["cursor"] as? String
+                if timeline == nil || attached.contains(id) { latest = try await latestTurn(session, id) }
+                let result = try await session.call("thread/items/list", args)
+                raw = (result["data"] as? [Object] ?? []).reversed().compactMap { entry in
+                    guard let row = entry["item"] as? Object else { return nil }
+                    if let call = row["id"] as? String, row["delivery"] as? String == "async",
+                       let turn = entry["turnId"] as? String, turn == latest?["id"] as? String {
+                        serviceCalls[call] = turn
+                    }
+                    return row
+                }
+                page["cursor"] = result["nextCursor"] as? String
+            } catch RemoteCodexError.rpc where first {
+                let response = try await session.call("thread/read", ["threadId": id, "includeTurns": true])
+                let turns = (response["thread"] as? Object)?["turns"] as? [Object] ?? []
+                latest = turns.last
+                raw = turns.suffix(25).flatMap { $0["items"] as? [Object] ?? [] }
+            }
+            if let project = projects.project(id, id: thread["projectId"] as? String, directory: thread["cwd"] as? String ?? "") {
+                page["project"] = project.name
+            }
         }
-        let current = state(for: thread, latest: latest)
+        if let timeline {
+            let tail = timeline.items
+            let known = Set(raw.compactMap { $0["id"] as? String })
+            let start = tail.lastIndex { known.contains($0["id"] as? String ?? "") }.map { $0 + 1 } ?? 0
+            raw.append(contentsOf: tail.dropFirst(start))
+            if firstPages.count >= 6 { firstPages.removeAll() }
+            if raw.count < 180 && !raw.contains(where: { $0["type"] as? String == "imageGeneration" }) {
+                firstPages[id] = (raw, page["cursor"] as? String)
+            } else { firstPages[id] = nil }
+        }
+        var current = state(for: thread, latest: latest)
         if attached.contains(id), latest?["status"] as? String == "inProgress",
            let turn = latest?["id"] as? String, turns[id] == nil { turns[id] = turn }
-        var items = raw.flatMap(Content.item)
+        var items = Content.transcript(raw)
+        if first {
+            for index in items.indices where items[index]["kind"] as? String == "question" {
+                guard let call = items[index]["id"] as? String, let questions = items[index]["questions"] as? [Object],
+                      items[index]["answered"] == nil else { continue }
+                if let response = submitted[id + "/" + call] {
+                    items[index]["answered"] = response
+                } else if timeline?.questions.contains(call) == true || (timeline == nil && serviceCalls[call] != nil)
+                            || cards[id + "/" + call]?.fromService == true {
+                    let key = id + "/" + call
+                    let fromService = timeline == nil || turns[id] != nil
+                    cards[key] = Card(thread: id, call: call, turn: serviceCalls[call] ?? timeline?.turn ?? cards[key]?.turn,
+                                      questions: questions, fromService: fromService)
+                    items[index]["requestId"] = key
+                    current = "waiting"
+                }
+            }
+            let activeKeys = Set(items.compactMap { $0["requestId"] as? String })
+            cards = cards.filter { $0.value.thread != id || activeKeys.contains($0.key) }
+            if timeline != nil {
+                historyVersions[id] = stamp
+                page["revision"] = stamp
+            }
+        }
         if params["cursor"] == nil {
             if let error = latest?["error"] as? Object {
                 items.append(["id": "failure-\(latest?["id"] as? String ?? id)", "kind": "error",
@@ -265,7 +421,7 @@ final class RemoteCodex {
             }
             let pending = prompts.values.filter { $0.thread == id }
             items += pending.map(\.item)
-            if current == "waiting" && pending.isEmpty {
+            if current == "waiting" && pending.isEmpty && !items.contains(where: { $0["requestId"] != nil }) {
                 items.append(["id": "waiting-\(id)", "kind": "activity", "text": "请在 Mac 上处理此请求"])
             }
         }
@@ -279,6 +435,25 @@ final class RemoteCodex {
         }
         page["state"] = current
         page["turnId"] = turns[id]
+        if first, timeline != nil {
+            let order = items.compactMap { $0["id"] as? String }
+            if order.count == items.count, Set(order).count == order.count {
+                var hashes = [String: Int]()
+                for (key, item) in zip(order, items) {
+                    hashes[key] = try JSONSerialization.data(withJSONObject: item, options: [.sortedKeys, .withoutEscapingSlashes]).hashValue
+                }
+                if let previous = params["revision"] as? String,
+                   let base = deltas[id]?.first(where: { $0.revision == previous }) {
+                    page["baseRevision"] = previous
+                    page["order"] = order
+                    items = zip(order, items).compactMap { base.hashes[$0] == hashes[$0] ? nil : $1 }
+                }
+                var versions = deltas[id] ?? []
+                versions.removeAll { $0.revision == stamp }
+                versions.append((stamp, hashes))
+                deltas[id] = Array(versions.suffix(4))
+            }
+        }
         page["items"] = items
         return page
     }
@@ -349,6 +524,10 @@ final class RemoteCodex {
         let id: String
         if existingID != nil {
             id = try validatedID(params)
+            if turns[id] == nil, let timeline = await monitor.timeline(id), timeline.open {
+                guard sharedDaemon else { throw RemoteCodexError.detail("任务正在桌面执行，可在提问卡片中回答") }
+                try await attachRunning(session, id, expected: timeline.turn)
+            }
             if !attached.contains(id) {
                 let latest = try await latestTurn(session, id)
                 if latest?["status"] as? String == "inProgress", !sharedDaemon {
@@ -392,5 +571,105 @@ final class RemoteCodex {
             response["turnId"] = turn
         }
         return response
+    }
+}
+
+extension RemoteCodex {
+    private func attachRunning(_ session: RemoteCodexSession, _ id: String, expected: String?) async throws {
+        guard sharedDaemon, let expected,
+              let thread = try await session.call("thread/read", ["threadId": id, "includeTurns": false])["thread"] as? Object,
+              (thread["status"] as? Object)?["type"] as? String == "active",
+              let latest = try await latestTurn(session, id), latest["id"] as? String == expected,
+              latest["status"] as? String == "inProgress" else {
+            throw RemoteCodexError.detail("此任务由桌面窗口单独运行")
+        }
+        try await attach(session, id)
+        turns[id] = expected
+    }
+
+    private func answerDesktop(_ session: RemoteCodexSession, _ params: Object, key: String) async throws -> Object {
+        let stale = RemoteCodexError.detail("提问已更新，请刷新对话")
+        guard let card = cards[key], let id = params["threadId"] as? String, card.thread == id,
+              let answers = params["answers"] as? [String: [String]], submitted[key] == nil,
+              sending.insert(id).inserted else { throw stale }
+        defer { sending.remove(id) }
+        let text = try Content.replyText(call: card.call, questions: card.questions, answers: answers)
+        let answer = card.questions.indices.map { answers[String($0)]?.joined(separator: "\n") ?? "" }.joined(separator: "\n")
+        func current() async throws -> DesktopTimeline {
+            guard let snapshot = await monitor.timeline(id), snapshot.turn == card.turn, snapshot.questions.contains(card.call),
+                  cards[key] != nil, connection === session else { throw stale }
+            return snapshot
+        }
+        let input: [Object] = [["type": "text", "text": text, "text_elements": [String]()]]
+        if card.fromService {
+            guard let expected = card.turn, connection === session else { throw stale }
+            if let turn = turns[id] {
+                guard turn == expected else { throw stale }
+                _ = try await session.call("turn/steer", ["threadId": id, "input": input, "expectedTurnId": turn])
+            } else {
+                guard let previous = try await latestTurn(session, id), previous["id"] as? String == expected,
+                      cards[key] != nil else { throw stale }
+                if previous["status"] as? String == "inProgress" {
+                    try await attachRunning(session, id, expected: expected)
+                    _ = try await session.call("turn/steer", ["threadId": id, "input": input, "expectedTurnId": expected])
+                } else {
+                    try await attach(session, id)
+                    guard cards[key] != nil, turns[id] == nil, connection === session,
+                          try await latestTurn(session, id)?["id"] as? String == expected else { throw stale }
+                    let response = try await session.call("turn/start", ["threadId": id, "input": input])
+                    guard let turn = (response["turn"] as? Object)?["id"] as? String else { throw stale }
+                    turns[id] = turn
+                }
+            }
+            return finishAnswer(id, key, answer)
+        }
+        let snapshot = try await current()
+        if snapshot.open && turns[id] == nil && sharedDaemon {
+            do { try await attachRunning(session, id, expected: card.turn) }
+            catch RemoteCodexError.detail { }
+        }
+        if let turn = turns[id] {
+            guard turn == card.turn else { throw stale }
+            _ = try await session.call("turn/steer", ["threadId": id, "input": input, "expectedTurnId": turn])
+        } else if snapshot.open {
+            guard desktopAnswersEnabled else {
+                throw RemoteCodexError.detail("请在 Mac 的「手机控制」开启「允许手机操作桌面提问卡片」")
+            }
+            guard card.questions.count == 1, let question = card.questions.first,
+                  let title = question["question"] as? String, answers["0"]?.count == 1 else {
+                throw RemoteCodexError.detail("请在 Mac 上提交多题或带补充说明的回答")
+            }
+            let option = (question["options"] as? [Object] ?? []).contains { $0["label"] as? String == answer }
+            try await DesktopQuestionControl.submit(home: home, thread: id, question: title, text: answer, option: option)
+            var received = false
+            for _ in 0..<30 {
+                try await Task.sleep(for: .milliseconds(160))
+                if let fresh = await monitor.timeline(id), fresh.items.contains(where: { item in
+                    Content.questionReplies(item)?.contains(where: { $0.call == card.call && $0.text == answer }) == true
+                }) { received = true; break }
+            }
+            guard received else { throw RemoteCodexError.detail("尚未收到桌面回执，请查看原对话") }
+        } else {
+            guard snapshot.state == "idle" || snapshot.state == "paused" else { throw stale }
+            let last = try await latestTurn(session, id)
+            guard last?["status"] as? String != "inProgress", last?["id"] as? String == card.turn else { throw stale }
+            try await attach(session, id)
+            guard try await !current().open, turns[id] == nil else { throw stale }
+            let response = try await session.call("turn/start", ["threadId": id, "input": input])
+            guard let turn = (response["turn"] as? Object)?["id"] as? String else { throw stale }
+            turns[id] = turn
+        }
+        return finishAnswer(id, key, answer)
+    }
+
+    private func finishAnswer(_ id: String, _ key: String, _ answer: String) -> Object {
+        submitted[key] = answer
+        cards[key] = nil
+        changed(id)
+        liveState[id] = "running"
+        var event: Object = ["event": "thread", "threadId": id, "resolved": key, "state": "running", "refresh": true]
+        event["turnId"] = turns[id]
+        emit(event)
+        return ["state": "running"]
     }
 }
