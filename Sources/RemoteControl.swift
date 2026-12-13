@@ -113,7 +113,11 @@ final class RemoteControl {
     private var answering = Set<String>()
     private let uploads = RemoteUploads()
     private var relayToken: String?
-    private lazy var codex = RemoteCodex { [weak self] event in self?.broadcast(event) }
+    private lazy var codex: RemoteCodex = {
+        let bridge = RemoteCodex { [weak self] event in self?.broadcast(event) }
+        bridge.onGeneration = { [weak self] signal in self?.model.makeUsageDashboard().trackGeneration(signal) }
+        return bridge
+    }()
     private var pending: String?
     private var expiry: Task<Void, Never>?
     private var idleUsage: Task<Void, Never>?

@@ -6,6 +6,7 @@ actor GenerationSpeedMeter {
         let model: String
         let source: GenerationSpeed.Source
         let start, end, tokens: Int64
+        let turn: String?
 
         // Split a segment crossing an hour proportionally, keeping exact token totals.
         func add(to total: inout GenerationSpeed.Totals, from: Int64, until: Int64) {
@@ -24,11 +25,30 @@ actor GenerationSpeedMeter {
                 let id: String?
             }
             let type, turn_id, model, to_model, actual_model, response_model, server_model: String?
+            struct Usage: Decodable { let output_tokens, reasoning_output_tokens: Int64? }
+            let response_id: String?
+            let usage: Usage?
             let content_token_count, started_at_ms, completed_at_ms: Int64?
             let item: Item?
         }
         let type: String
+        let timestamp: String?
         let payload: Payload
+
+        var time: Int64? {
+            guard let timestamp, let value = (try? Date(timestamp, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+                ?? (try? Date(timestamp, strategy: .iso8601)) else { return nil }
+            return Int64((value.timeIntervalSince1970 * 1000).rounded())
+        }
+    }
+
+    private struct Span: Codable {
+        let turn: String
+        let start: Int64
+        var end: Int64
+        var reported: String?
+        var hasOutput: Bool
+        var contiguous = true
     }
 
     private struct Cursor: Codable {
@@ -39,6 +59,8 @@ actor GenerationSpeedMeter {
         var selected: String?
         var rerouted: String?
         var samples: [String: Sample] = [:]
+        var generated: [String: Sample] = [:]
+        var span: Span?
 
         private static func model(_ value: String?) -> String? {
             guard let value, !value.isEmpty, value.utf8.count <= 96,
@@ -51,30 +73,66 @@ actor GenerationSpeedMeter {
             guard let row = try? JSONDecoder().decode(Event.self, from: data) else { return }
             let p = row.payload
             if row.type == "turn_context" {
-                if turn != p.turn_id || p.turn_id == nil { rerouted = nil }
+                if turn != p.turn_id || p.turn_id == nil { rerouted = nil; span = nil }
                 turn = p.turn_id
                 selected = Self.model(p.model)
                 return
             }
+            // End at the model's last output, before execution or a delayed usage receipt.
+            if row.type == "response_item", let prior = span {
+                if ["custom_tool_call","function_call"].contains(p.type ?? ""), let end = row.time, end >= prior.end {
+                    span?.end = end
+                    span?.hasOutput = true
+                }
+                return
+            }
+            if row.type == "token_usage_record" {
+                defer { span = nil }
+                guard let span, span.contiguous, span.turn == p.turn_id, let id = p.response_id, !id.isEmpty, id.utf8.count <= 160,
+                      let count = p.usage?.output_tokens, (1...100_000_000).contains(count),
+                      span.hasOutput || p.usage?.reasoning_output_tokens == count,
+                      let receipt = row.time, (-50...5000).contains(receipt - span.end),
+                      (500...86_400_000).contains(span.end - span.start), span.end > cutoff, span.end <= now + 1000 else { return }
+                let route = span.turn == turn ? rerouted : nil
+                let requested = Self.model(p.model) ?? (span.turn == turn ? selected : nil)
+                generated[id] = Sample(model: span.reported ?? route ?? requested ?? "unknown",
+                    source: span.reported != nil ? .reported : route != nil ? .rerouted : requested != nil ? .selected : .unknown,
+                    start: span.start, end: span.end, tokens: count, turn: span.turn)
+                return
+            }
             guard row.type == "event_msg" else { return }
+            if ["task_started","task_complete","turn_aborted","stream_error","token_count"].contains(p.type ?? "") {
+                span = nil
+                return
+            }
             let matches = p.turn_id == turn
             if p.type == "model_reroute" || p.type == "model_rerouted" {
                 if matches || p.turn_id == nil { rerouted = Self.model(p.to_model) }
                 return
             }
-            guard p.type == "item_completed", p.item?.type == "AgentMessage",
-                  let id = p.item?.id, !id.isEmpty, id.utf8.count <= 160,
-                  let count = p.content_token_count, (1...100_000_000).contains(count),
+            guard p.type == "item_completed", let kind = p.item?.type, kind == "AgentMessage" || kind == "Reasoning",
                   let start = p.started_at_ms, let end = p.completed_at_ms,
-                  start > 0, end > cutoff, end <= now + 1000,
-                  (500...86_400_000).contains(end - start) else { return }
+                  start > 0, end >= start, end > cutoff, end <= now + 1000 else { return }
             let reported = Self.model(p.server_model ?? p.actual_model ?? p.response_model)
+            if let turn = p.turn_id {
+                if let prior = span, prior.turn == turn {
+                    if !(-10...1500).contains(start - prior.end) { span?.contiguous = false }
+                    if kind == "AgentMessage" { span?.hasOutput = true }
+                    span?.end = max(end, prior.end)
+                    span?.reported = reported ?? prior.reported
+                } else {
+                    span = Span(turn: turn, start: start, end: end, reported: reported, hasOutput: kind == "AgentMessage")
+                }
+            }
+            guard kind == "AgentMessage", let id = p.item?.id, !id.isEmpty, id.utf8.count <= 160,
+                  let count = p.content_token_count, (1...100_000_000).contains(count),
+                  (500...86_400_000).contains(end - start) else { return }
             let route = matches ? rerouted : nil
             let requested = matches ? selected : nil
             let model = reported ?? route ?? requested ?? "unknown"
             let source: GenerationSpeed.Source = reported != nil ? .reported :
                 route != nil ? .rerouted : requested != nil ? .selected : .unknown
-            samples[id + ":" + String(start)] = Sample(model: model, source: source, start: start, end: end, tokens: count)
+            samples[id + ":" + String(start)] = Sample(model: model, source: source, start: start, end: end, tokens: count, turn: p.turn_id)
         }
     }
 
@@ -91,21 +149,23 @@ actor GenerationSpeedMeter {
     private let calendar: Calendar
     private var cursors: [String: Cursor] = [:]
     private var files: [File] = []
+    private var previewSizes = [String: Int64]()
     private var discovered = Date.distantPast
     private var saved = Date.distantPast
     private var dirty = false
     private var lastReport: GenerationSpeed?
+    private var streamEvents: GenerationSpeedEvents
     private var lastRead = Date.distantPast
-    private static let context = Data("\"turn_context\"".utf8)
-    private static let completed = Data("\"item_completed\"".utf8)
-    private static let route = Data("\"model_reroute".utf8)
-    private static let agent = Data("\"AgentMessage\"".utf8)
+    private static let markers = ["turn_context","model_reroute","model_rerouted","token_usage_record",
+        "task_started","task_complete","turn_aborted","stream_error","token_count","custom_tool_call","function_call",
+        "AgentMessage","Reasoning"].map { Data(("\"" + $0 + "\"").utf8) }
     private static let maxLine = 1 << 20
 
     init(home: URL? = nil, cache: URL? = nil, byteBudget: Int = 128 << 20,
          calendar: Calendar = .autoupdatingCurrent) {
         self.home = (home ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex"))
             .resolvingSymlinksInPath()
+        self.streamEvents = GenerationSpeedEvents(home: self.home)
         self.cache = cache
         self.byteBudget = max(1, byteBudget)
         self.calendar = calendar
@@ -175,8 +235,7 @@ actor GenerationSpeedMeter {
                         let prefixEnd = min(end, i + max(0, 512 - partial.count))
                         partial.append(base + i, count: prefixEnd - i)
                         if partial.count >= 512 || end < n {
-                            if partial.range(of: Self.context) == nil && partial.range(of: Self.route) == nil &&
-                                (partial.range(of: Self.completed) == nil || partial.range(of: Self.agent) == nil) {
+                            if !Self.markers.contains(where: { partial.range(of: $0) != nil }) {
                                 skip = true
                             } else {
                                 partial.append(base + prefixEnd, count: end - prefixEnd)
@@ -213,9 +272,10 @@ actor GenerationSpeedMeter {
         let current = calendar.dateInterval(of: .hour, for: now)?.start ?? now
         let first = Int64(current.timeIntervalSince1970) * 1000 - 23 * hour
         let cutoff = first - 7 * 24 * hour
-        if now.timeIntervalSince(discovered) >= 5 || now < discovered { discover(now, since: cutoff) }
+        if now.timeIntervalSince(discovered) >= 1 || now < discovered { discover(now, since: cutoff) }
         var budget = byteBudget
         var pending = false
+        var previews = 3
         for f in files {
             if Task.isCancelled { break }
             guard let item = Self.file(f.path), item.key == f.key else {
@@ -233,16 +293,50 @@ actor GenerationSpeedMeter {
                     scan(item, cursor: &cursor, budget: &budget, cutoff: cutoff, now: ms)
                     cursors[item.key] = cursor
                 }
-                if budget <= 0 && cursor.offset < item.size { pending = true }
+                if budget <= 0 && cursor.offset < item.size {
+                    pending = true
+                    // Surface recent counters while the sequential cursor catches up. The same ids
+                    // are overwritten by the full scan, which also restores the full model context.
+                    if previews > 0, item.modified >= now.timeIntervalSince1970 - 3600,
+                       previewSizes[item.key] != item.size {
+                        previews -= 1
+                        var tailBudget = 2 << 20
+                        let offset = max(0, item.size - Int64(tailBudget))
+                        var tail = Cursor(offset: offset, skipping: offset > 0)
+                        scan(item, cursor: &tail, budget: &tailBudget, cutoff: cutoff, now: ms)
+                        cursor.samples.merge(tail.samples) { old, _ in old }
+                        cursor.generated.merge(tail.generated) { old, _ in old }
+                        cursors[item.key] = cursor
+                        previewSizes[item.key] = item.size
+                    }
+                } else { previewSizes[item.key] = nil }
             }
         }
+        let rows = summarize(\.samples, now: ms, first: first, cutoff: cutoff, pending: pending)
+        let output = summarize(\.generated, now: ms, first: first, cutoff: cutoff, pending: pending)
+        let labels = (0..<24).map { i -> String in
+            let time = Date(timeIntervalSince1970: Double(first / 1000) + Double(i) * 3600)
+            return String(format: "%02d:00", calendar.component(.hour, from: time))
+        }
+        let report = GenerationSpeed(hourStart: first / 1000, labels: labels, indexing: pending, models: rows,
+                                     generated: output.isEmpty ? nil : output).overlay(streamEvents.read(at: ms))
+        lastRead = now
+        lastReport = report
+        if !pending && (saved == .distantPast || now.timeIntervalSince(saved) >= 5) { save(now) }
+        return report
+    }
+
+    private func summarize(_ field: WritableKeyPath<Cursor, [String: Sample]>, now ms: Int64, first: Int64,
+                           cutoff: Int64, pending: Bool) -> [GenerationSpeed.Model] {
+        let hour: Int64 = 3_600_000
         var models = [String: GenerationSpeed.Model]()
         var included = Set<String>()
+        var windows = [String: String]()
         for key in cursors.keys {
-            guard let entries = cursors[key]?.samples, !entries.isEmpty else { continue }
+            guard let entries = cursors[key]?[keyPath: field], !entries.isEmpty else { continue }
             for (id, sample) in entries {
                 if sample.end <= cutoff {
-                    cursors[key]?.samples[id] = nil
+                    cursors[key]?[keyPath: field][id] = nil
                     dirty = true
                     continue
                 }
@@ -251,7 +345,7 @@ actor GenerationSpeedMeter {
                 if sample.end > model.lastAt {
                     model.lastAt = sample.end
                     model.source = sample.source
-                    model.latest = sample.end > first ? 1000 * Double(sample.tokens) / Double(sample.end - sample.start) : nil
+                    if sample.end > first { windows[sample.model] = key }
                 }
                 sample.add(to: &model.history, from: cutoff, until: first)
                 if sample.end > first {
@@ -269,6 +363,28 @@ actor GenerationSpeedMeter {
                 models[sample.model] = model
             }
         }
+        // Weight short bursts by generation time. Never blend concurrent conversations or idle gaps.
+        for (model, window) in windows {
+            guard let entries = cursors[window]?[keyPath: field], let end = models[model]?.lastAt else { continue }
+            let recent = entries.values.filter { $0.model == model && $0.end <= end && $0.end > end - 12_000 }
+                .sorted { $0.end > $1.end }
+            var elapsed: Int64 = 0, weighted = 0.0, segments = 0
+            var nextStart = end
+            for sample in recent {
+                guard sample.turn == recent.first?.turn, nextStart >= sample.end, nextStart - sample.end <= 4000,
+                      elapsed < 6000 else { break }
+                let duration = sample.end - sample.start
+                let weight = min(duration, 6000 - elapsed, sample.end - (end - 12_000))
+                weighted += Double(sample.tokens) * Double(weight) / Double(duration)
+                elapsed += weight
+                segments += 1
+                nextStart = sample.start
+            }
+            if elapsed > 0 {
+                models[model]?.latest = 1000 * weighted / Double(elapsed)
+                models[model]?.sampleCount = segments
+            }
+        }
         var rows = [GenerationSpeed.Model]()
         for item in models.values {
             var row = item
@@ -283,15 +399,7 @@ actor GenerationSpeedMeter {
             if left.lastAt == right.lastAt { return left.id < right.id }
             return left.lastAt > right.lastAt
         }
-        let labels = (0..<24).map { i -> String in
-            let time = Date(timeIntervalSince1970: Double(first / 1000) + Double(i) * 3600)
-            return String(format: "%02d:00", calendar.component(.hour, from: time))
-        }
-        let report = GenerationSpeed(hourStart: first / 1000, labels: labels, indexing: pending, models: rows)
-        lastRead = now
-        lastReport = report
-        if !pending || now.timeIntervalSince(saved) > 10 { save(now) }
-        return report
+        return rows
     }
 
     private func save(_ now: Date) {
@@ -305,5 +413,24 @@ actor GenerationSpeedMeter {
             defer { try? FileManager.default.removeItem(at: tmp) }
             if rename(tmp.path, cache.path) == 0 { dirty = false; saved = now }
         } catch { return }
+    }
+}
+
+extension GenerationSpeed {
+    func overlay(_ reading: GenerationStream.Reading?) -> Self {
+        guard let reading, reading.at > (mostRecent?.lastAt ?? 0) else { return self }
+        func preview(_ rows: [Model]) -> [Model] {
+            var updated = rows.filter { $0.id != reading.model }
+            var model = rows.first(where: { $0.id == reading.model }) ?? Model(id: reading.model)
+            if model.id != "unknown" { model.source = .selected }
+            model.latest = reading.rate
+            model.estimating = true
+            model.sampleCount = nil
+            model.lastAt = reading.at
+            updated.insert(model, at: 0)
+            return updated
+        }
+        return Self(hourStart: hourStart, labels: labels, indexing: indexing,
+                    models: preview(models), generated: generated.map(preview))
     }
 }

@@ -57,7 +57,7 @@ for(const bad of [{...last,offset:1},{...last,transfer:'b'},{...last,part:''},{.
 }
 console.log('Original image reconstruction and mixed or incomplete parts passed')
 
-const {joinHistory,insertHistory,joinIndex}=await import('../Remote/web/src/history.ts')
+const {joinHistory,insertHistory,joinIndex,settleHistory}=await import('../Remote/web/src/history.ts')
 const page=(ids,cursor)=>({items:ids.map(id=>({id:String(id),kind:'assistant',text:'m'+id})),state:'idle',cursor})
 const ids=p=>p.items.map(row=>+row.id)
 const oldPage=page([1,2,3,4])
@@ -92,3 +92,24 @@ assert.equal(page1.cursor,'first')
 assert.deepEqual(ids(insertHistory(page1,page([1]),'first')),[1,2,3,4])
 assert.deepEqual(joinIndex([{id:'one',title:'old',updatedAt:1},{id:'two',updatedAt:4}],[{id:'one',title:'new',updatedAt:7}]).map(t=>t.title||t.id),['new','two'])
 console.log('Saved threads, partial history, gaps, pagination and empty replies passed')
+const waiting={state:'waiting',turnId:'turn',canSteer:true,steerTurnId:'turn',items:[card,{id:'a',kind:'approval',decisions:['accept'],requestId:'prompt'}]}
+assert.deepEqual(settleHistory(waiting),waiting)
+for(const state of ['idle','paused','failed','waiting']){
+  const result=settleHistory({...waiting,state,durationMs:145556})
+  assert.equal(result.state,state==='waiting'?'idle':state)
+  assert.equal(result.durationMs,145556)
+  assert.equal(result.turnId,undefined)
+  assert.ok(!result.canSteer)
+  assert.deepEqual(result.items[0].questions,qs)
+  assert.ok(result.items.every(i=>!i.requestId&&!i.decisions))
+}
+assert.equal(settleHistory({...waiting,state:'idle'}).items[0].requestId,undefined)
+assert.equal(joinIndex([],[{id:'thread',state:'waiting',durationMs:145556}])[0].state,'idle')
+assert.equal(joinIndex([],[{id:'thread',state:'waiting',startedAt:100}])[0].state,'waiting')
+console.log('Terminal and cached question states, frozen elapsed time and stale action cleanup passed')
+const {formatAnswerDraft}=await import('../Remote/web/src/questions.ts')
+const local={choices:{0:['手机'],1:['左侧']},notes:{1:'附注',2:'你好\n中文 123 🐳'},step:2,requestId:'t/q'}
+assert.equal(formatAnswerDraft([{id:'0'},{id:'1'},{id:'2'}],local),'1. 手机\n2. 左侧\n附注\n3. 你好\n中文 123 🐳')
+assert.equal(formatAnswerDraft([{id:'2'}],local),'你好\n中文 123 🐳')
+assert.equal(formatAnswerDraft([{id:'0'},{id:'1'},{id:'2'}],{...local,choices:{}}),'2. 附注\n3. 你好\n中文 123 🐳')
+assert.equal(formatAnswerDraft([{id:'unanswered'}],local),'')

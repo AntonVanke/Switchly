@@ -36,6 +36,8 @@ struct GenerationSpeed: Codable, Equatable, Sendable {
         var source: Source = .unknown
         var lastAt: Int64 = 0
         var latest: Double?
+        var sampleCount: Int?
+        var estimating: Bool?
         var day = Totals()
         var history = Totals()
         var recent = Totals()
@@ -54,11 +56,22 @@ struct GenerationSpeed: Codable, Equatable, Sendable {
     let indexing: Bool
     let models: [Model]
 
-    var mostRecent: Model? { models.max(by: { $0.lastAt < $1.lastAt }) }
+    var generated: [Model]?
+
+    var prefersOutput: Bool {
+        guard let output = generated?.first else { return false }
+        return output.lastAt >= (models.first?.lastAt ?? 0)
+    }
+
+    var mostRecent: Model? { prefersOutput ? generated?.first : models.first }
+
+    var sampleInterval: Duration {
+        indexing ? .milliseconds(160) : .milliseconds(350)
+    }
 
     func latestRate(now: Date = .now) -> Double? {
         guard let model = mostRecent,
-              (-1...60).contains(now.timeIntervalSince1970 - Double(model.lastAt) / 1000) else { return nil }
+              (-1...12).contains(now.timeIntervalSince1970 - Double(model.lastAt) / 1000) else { return nil }
         return model.latest
     }
 }

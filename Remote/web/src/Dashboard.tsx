@@ -8,10 +8,10 @@ import './dashboard.css'
 
 type Totals={tokens:number,milliseconds:number,segments:number}
 type Model={
-  id:string,source:'reported'|'rerouted'|'selected'|'unknown',lastAt:number,latest?:number,
+  id:string,source:'reported'|'rerouted'|'selected'|'unknown',lastAt:number,latest?:number,sampleCount?:number,estimating?:boolean,
   day:Totals,history:Totals,recent:Totals,baseline?:number,slower:boolean,hours:Totals[]
 }
-type Report={revision:string,indexing:boolean,labels:string[],hourStart:number,models:Model[]}
+type Report={revision:string,indexing:boolean,labels:string[],hourStart:number,models:Model[],generated?:Model[]}
 const sources={reported:'服务端返回',rerouted:'服务端重定向',selected:'会话所选模型',unknown:'未记录模型'}
 const rate=(t:Totals)=>t.milliseconds&&t.tokens?t.tokens*1000/t.milliseconds:undefined
 const fixed=(n?:number)=>n===undefined?'-':n.toFixed(1)
@@ -24,7 +24,8 @@ function difference(value?:number,base?:number){
 }
 function since(at:number,now:number){
   const elapsed=(now-at)/1000
-  if(elapsed<60)return '刚刚'
+  if(elapsed<2)return '刚刚'
+  if(elapsed<60)return Math.floor(elapsed)+' 秒前'
   if(elapsed<3600)return Math.floor(elapsed/60)+' 分钟前'
   if(elapsed<86400)return Math.floor(elapsed/3600)+' 小时前'
   return Math.floor(elapsed/86400)+' 天前'
@@ -42,7 +43,7 @@ function useSpeed(online:boolean){
       clearTimeout(timer)
       if(stopped||document.hidden||reading)return
       reading=true
-      let delay=2000
+      let delay=850
       try{
         const reply:Report|{unchanged:true}=await client.request('speed',{revision:latest.current?.revision})
         if(stopped)return
@@ -51,7 +52,9 @@ function useSpeed(online:boolean){
           latest.current=reply
           setReport(reply)
         }
-        if(latest.current?.indexing)delay=260
+        const report=latest.current
+        if(report?.indexing)delay=240
+        else if(report?.models[0]?.estimating||Date.now()-Math.max(report?.models[0]?.lastAt??0,report?.generated?.[0]?.lastAt??0)<10000)delay=400
         setError('')
       }catch(err){
         if(!stopped){
@@ -141,14 +144,18 @@ function SpeedDigits({value,animate}:{value?:number,animate:boolean}){
 function Speed({online}:{online:boolean}){
   const {report,error,reload}=useSpeed(online)
   const [chosen,setChosen]=useState<string>()
+  const [output,setOutput]=useState<boolean>()
   const [stamp,setStamp]=useState<number>()
   const [info,setInfo]=useState(false)
   const [now,setNow]=useState(Date.now)
   useEffect(()=>{
-    const id=setInterval(()=>setNow(Date.now()),15000)
+    const id=setInterval(()=>setNow(Date.now()),1000)
     return ()=>clearInterval(id)
   },[])
-  const m=report?.models.find(v=>v.id===chosen)??report?.models[0]
+  const showOutput=!!report?.generated?.length&&(!report.models.length||
+    (output??(report.generated[0].lastAt>=report.models[0].lastAt)))
+  const rows=(showOutput?report?.generated:report?.models)??[]
+  const m=rows.find(v=>v.id===chosen)??rows[0]
   if(!m||!report)return <div className="scroll pad">
     {error?<Problem message={error} retry={reload}/>:<p className="speedEmpty muted">{!online?'等待 Mac 上线':!report||report.indexing?'正在统计生成速度…':'暂无生成速度'}</p>}
   </div>
@@ -162,18 +169,21 @@ function Speed({online}:{online:boolean}){
   return <div className="scroll speed">
     {error&&<Problem message={error} retry={reload}/>}
     <section className="speedMain">
-      <div className="spread muted tiny"><span className="row"><i key={m.lastAt} className={'sampleDot'+(online&&age<900000?' fresh':'')+(pulse?' pulse':'')}/>最近一段 · {since(m.lastAt,now)}</span>
+      {!!report.generated?.length&&!!report.models.length&&<Segments options={['模型输出','回复正文']}
+        current={showOutput?0:1} select={i=>setOutput(i===0)}/>}
+      <div className="spread muted tiny"><span className="row"><i key={m.lastAt} className={'sampleDot'+(online&&age<900000?' fresh':'')+(pulse?' pulse':'')}/>{m.estimating?(online&&age<2500?'正文流速 · 估算':'上次估算 · '+since(m.lastAt,now)):
+          ((m.sampleCount??1)>1?'近 '+m.sampleCount+' 段':'最近一段')+' · '+since(m.lastAt,now)}</span>
         {report.indexing&&<span>统计中…</span>}<IconButton icon={Info} label="统计口径" kind="plain" onClick={()=>setInfo(true)}/></div>
       <div className="speedNow"><SpeedDigits value={m.latest} animate={pulse}/><span className="muted">Token/s</span>{m.slower&&online&&<b className="slowTag">近期偏慢</b>}</div>
       <div className="spread"><strong className="txt" title={m.id}>{name(m.id)}</strong><span className="tiny muted">{sources[m.source]}</span></div>
       <div className="speedMetrics">
-        <div>24 小时均速<b>{fixed(rate(m.day))}</b></div><div>7 天基线<b>{fixed(m.baseline)}</b></div><div>较基线<b>{difference(m.latest,m.baseline)}</b></div>
+        <div>24 小时均速<b>{fixed(rate(m.day))}</b></div><div>7 天基线<b>{fixed(m.baseline)}</b></div><div>较基线<b>{difference(m.estimating?undefined:m.latest,m.baseline)}</b></div>
       </div>
       <div className="spread speedTitle"><h2>模型速度</h2><span>Token/s · 较基线</span></div>
-      {report.models.map(row=><button className="speedModel" key={row.id} aria-pressed={row.id===m.id}
+      {rows.map(row=><button className="speedModel" key={row.id} aria-pressed={row.id===m.id}
         onClick={()=>{setChosen(row.id);setStamp(undefined)}}>
         <span className="txt" title={row.id}><b>{name(row.id)}</b><small>{since(row.lastAt,now)}</small></span>
-        <Plot model={row}/><b key={fixed(row.latest)} className={online&&Date.now()-row.lastAt<8000?'speedDigit':''}>{fixed(row.latest)}</b><b className={row.slower?'speedSlow':''}>{difference(row.latest,row.baseline)}</b>
+        <Plot model={row}/><b key={fixed(row.latest)} className={online&&Date.now()-row.lastAt<8000?'speedDigit':''}>{fixed(row.latest)}</b><b className={row.slower?'speedSlow':''}>{difference(row.estimating?undefined:row.latest,row.baseline)}</b>
       </button>)}
     </section>
     <section className="speedTrend">
@@ -192,7 +202,7 @@ function Speed({online}:{online:boolean}){
       <div className="line spread">近 15 分钟均速<b className={m.slower?'speedSlow':''}>{withUnit(rate(m.recent))}</b></div>
     </section>
     {info&&<Sheet title="统计口径" close={()=>setInfo(false)}>
-      <div className="speedInfo"><p>统计 Mac 上有输出 Token 数、计时至少 0.5 秒的可见回复。每段完成后更新，按总输出量除以总生成时长计算均速。</p>
+      <div className="speedInfo"><p>「模型输出」含推理、工具调用参数和正文。「回复正文」只计可见文本。流式估算不计入历史。</p><p>用实际 Token 数除以生成用时，排除工具执行和等待。仅统计至少 0.5 秒的有效片段，连续短片段按用时加权。</p>
       <p>基线取图表前 7 天，至少 5 段、200 Token。近 15 分钟至少 3 段、100 Token，且均速比基线低 20% 以上时标记偏慢。</p>
       <p>时段按 Mac 的本地时间显示。</p></div>
     </Sheet>}

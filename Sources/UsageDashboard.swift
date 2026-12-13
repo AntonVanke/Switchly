@@ -22,6 +22,7 @@ final class UsageDashboard: ObservableObject {
     private let accounts: CodexAccounts
     private let meter: LocalUsageMeter
     private let speedMeter: GenerationSpeedMeter
+    private var streams = GenerationStream()
     private var speedTask: Task<Void, Never>?
     @Published private(set) var speed: GenerationSpeed?
     private(set) var speedRevision = UUID().uuidString
@@ -36,7 +37,7 @@ final class UsageDashboard: ObservableObject {
         self.accounts = accounts
         meter = LocalUsageMeter(home: home, cacheURL: directory.appendingPathComponent("local-usage-v1.json"))
         local = meter.cachedReading
-        speedMeter = GenerationSpeedMeter(home: home, cache: directory.appendingPathComponent("speed-v1.json"))
+        speedMeter = GenerationSpeedMeter(home: home, cache: directory.appendingPathComponent("speed-v2.json"))
         cacheURL = directory.appendingPathComponent("usage-v1.json")
         saved = Self.loadCache(cacheURL)
     }
@@ -54,9 +55,14 @@ final class UsageDashboard: ObservableObject {
         return (try? JSONDecoder().decode([Int: AccountUsage].self, from: bytes)) ?? [:]
     }
 
+    func trackGeneration(_ signal: GenerationStream.Signal) {
+        streams.record(signal, at: Int64(Date().timeIntervalSince1970 * 1000))
+    }
+
     @discardableResult
     func sampleSpeed() async -> GenerationSpeed {
-        let reading = await speedMeter.read()
+        let report = await speedMeter.read()
+        let reading = report.overlay(streams.latest(at: Int64(Date().timeIntervalSince1970 * 1000)))
         if speed != reading {
             speedRevision = UUID().uuidString
             speed = reading
@@ -70,7 +76,7 @@ final class UsageDashboard: ObservableObject {
         if !mobile && speedTask == nil {
             speedTask = Task { [weak self] in
                 while !Task.isCancelled, let reading = await self?.sampleSpeed() {
-                    do { try await Task.sleep(for: reading.indexing ? .milliseconds(180) : .seconds(2)) }
+                    do { try await Task.sleep(for: reading.sampleInterval) }
                     catch { return }
                 }
             }

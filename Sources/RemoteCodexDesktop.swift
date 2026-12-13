@@ -141,7 +141,7 @@ struct RemoteTaskClock: Sendable {
             return n > 10_000_000_000 ? n / 1000 : n
         }
         guard let s = raw as? String else { return nil }
-        let date = (try? Date(s, strategy: .iso8601.time(includingFractionalSeconds: true))) ?? (try? Date(s, strategy: .iso8601))
+        let date = (try? Date(s, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))) ?? (try? Date(s, strategy: .iso8601))
         return date?.timeIntervalSince1970
     }
 
@@ -208,8 +208,9 @@ struct DesktopTimeline: Sendable {
             durationMs = event["duration_ms"] as? Int ?? RemoteTaskClock.elapsed(startedAt,
                 RemoteTaskClock.seconds(event["completed_at"]) ?? RemoteTaskClock.seconds(record["timestamp"]))
             open = false
+            questions.removeAll()
             state = type == "turn_aborted" ? "paused" : event["error"] is Object ? "failed" : "idle"
-        case "stream_error": state = "reconnecting"
+        case "stream_error" where open: state = "reconnecting"
         case "item_completed":
             guard let item = event["item"] as? Object, let kind = item["type"] as? String,
                   let id = item["id"] as? String else { return }
@@ -237,7 +238,7 @@ struct DesktopTimeline: Sendable {
                 row["text"] = parts.joined(separator: "\n")
                 if let list = item["questions"] as? [Object], !list.isEmpty {
                     row["questions"] = list
-                    if item["delivery"] as? String == "async" { questions.insert(id) }
+                    if open, item["delivery"] as? String == "async" { questions.insert(id) }
                 }
             case "CommandExecution":
                 row["type"] = "commandExecution"

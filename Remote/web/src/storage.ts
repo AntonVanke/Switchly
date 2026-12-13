@@ -95,7 +95,7 @@ export class DeviceStorage{
     const target:Selection=JSON.parse(dec.decode(await this.unseal('@editor',meta)))
     const name=target.id||'new:'+(target.cwd||'')
     const draft=await this.draft(name)
-    if(draft&&(draft.text||draft.files.length||draft.tool||draft.plan))return {target,name,draft}
+    if(draft&&(draft.text||draft.files.length||draft.tool||draft.plan||draft.replies))return {target,name,draft}
   }
 
   async draft(name:string):Promise<Draft|undefined>{
@@ -132,7 +132,7 @@ export class DeviceStorage{
       if(this.writers.get(name)!==task)return
       const id=await this.draftID(name)
       const {files,...rest}=draft
-      const keep=!!(rest.text||files.length||rest.tool||rest.model||rest.plan)
+      const keep=!!(rest.text||files.length||rest.tool||rest.model||rest.plan||rest.replies)
       const meta=keep?await this.seal(id,enc.encode(JSON.stringify({...rest,
         files:files.map(({name,type,lastModified})=>({name,type,lastModified}))}))):undefined
       const prev=this.savedFiles.get(name)

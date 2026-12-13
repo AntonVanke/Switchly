@@ -1,7 +1,8 @@
 import {useCallback, useEffect, useRef, useState} from 'react'
-import {joinHistory,insertHistory,joinIndex} from './history'
+import {joinHistory,insertHistory,joinIndex,settleHistory,settledState} from './history'
 import {cachedHistory,client} from './transport'
 import {errorText} from './ui'
+import type {AnswerDraft} from './questions'
 
 export type Phase = 'idle'|'running'|'thinking'|'waiting'|'reconnecting'|'failed'|'paused'
 export type TaskTime = {startedAt?:number,durationMs?:number,cachedAt?:number}
@@ -27,7 +28,7 @@ export type Account = {
 }
 export type Accounts = {accounts:Account[], busy:boolean, progress:string, notice?:string, autoSwitch:boolean, resumeEnabled:boolean, host:string}
 export type Usage = {series:{id:number, daily:Record<string,number>}[], loading:boolean, localToday?:number}
-export type Draft = {text:string, model?:string, depth?:string, fast?:boolean, tool?:string, toolName?:string, plan?:boolean, files:File[]}
+export type Draft = {text:string, replies?:Record<string,AnswerDraft&{text:string}>, model?:string, depth?:string, fast?:boolean, tool?:string, toolName?:string, plan?:boolean, files:File[]}
 
 export const running = (s:Phase) => ['running','thinking','reconnecting'].includes(s)
 
@@ -74,12 +75,12 @@ type Page<T> = (T & {unchanged?:false,revision?:string}) | {unchanged:true,revis
 function clock(prev:TaskTime,e:ThreadEvent):TaskTime{
   const active=e.state==='waiting'||!!e.state&&running(e.state)
   return {startedAt:e.startedAt??prev.startedAt,
-    durationMs:active?undefined:e.durationMs??prev.durationMs}
+    durationMs:e.durationMs??(active?undefined:prev.durationMs)}
 }
 
 function updateList(rows:Thread[], e:ThreadEvent) {
   return rows.map(t=>t.id===e.threadId ? {
-    ...t,...clock(t,e), state:e.state??t.state, snippet:e.item?.questions?.[0]?.question||e.item?.title||e.item?.text?.slice(-128)||t.snippet,
+    ...t,...clock(t,e), state:settledState(e.state??t.state,e.durationMs), snippet:e.item?.questions?.[0]?.question||e.item?.title||e.item?.text?.slice(-128)||t.snippet,
     updatedAt:Date.now()/1000
   }:t)
 }
@@ -158,12 +159,12 @@ function useWarmHistory(rows:Thread[],online:boolean,selected?:string) {
 }
 
 export function useThreads(online:boolean,selected?:string) {
-  const [rows,setRows]=useState<Thread[]>(()=>client.recent?.threads||[])
+  const [rows,setRows]=useState<Thread[]>(()=>joinIndex([],client.recent?.threads||[]))
   const [warm,setWarm]=useState(false)
   useWarmHistory(rows,online&&warm,selected)
   useLocalHistory('@threads',rows.some(t=>!t.cachedAt)?rows:undefined)
   useEffect(()=>client.subscribe(e=>{
-    if(e.event==='recent')setRows(prev=>prev.some(t=>!t.cachedAt)?prev:client.recent?.threads||[])
+    if(e.event==='recent')setRows(prev=>prev.some(t=>!t.cachedAt)?prev:joinIndex([],client.recent?.threads||[]))
   }),[])
   const [cursor,setCursor]=useState<string>()
   const [error,setError]=useState('')
@@ -188,7 +189,7 @@ export function useThreads(online:boolean,selected?:string) {
         if(!paged.current)known.current.clear()
         for(const row of page.threads)known.current.add(row.id)
         setRows(prev=>{
-          let next=paged.current||page.cursor||!page.threads.length?joinIndex(prev,page.threads):[...page.threads]
+          let next=joinIndex(paged.current||page.cursor||!page.threads.length?prev:[],page.threads)
           for(const e of updates.values())next=updateList(next,e)
           return next.sort(byTime)
         })
@@ -290,7 +291,8 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
   const loading=useRef<ThreadEvent[]|undefined>(undefined)
   const refetch=useRef<''|'check'|'full'>('')
   const lastEvent=useRef(0)
-  const apply=useCallback((next:History)=>{
+  const apply=useCallback((page:History)=>{
+    const next=settleHistory(page)
     latest.current=next
     setData(next)
     if(!next.cachedAt)cache.put(threadId,next)

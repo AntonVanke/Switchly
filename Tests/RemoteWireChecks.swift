@@ -68,7 +68,24 @@ struct RemoteWireChecks {
         precondition(merged.count == 152 && merged.last?["id"] as? String == "follow-up")
         precondition(page["state"] as? String == "paused" && page["project"] as? String == "Studio")
         precondition(recent.record(method:"thread",params:["threadId":id],result:["items":activity]))
+        precondition(recent.event(["event":"thread","threadId":id,"state":"idle","durationMs":145556]))
+        precondition(recent.event(["event":"thread","threadId":id,"state":"waiting","startedAt":1797159000]))
+        let active = try JSONSerialization.jsonObject(with:recent.encode(limit:2 << 20)!) as! [String:Any]
+        let again = (active["pages"] as! [String:[String:Any]])[id]!
+        precondition(again["durationMs"] == nil && again["state"] as? String == "waiting")
+        precondition(recent.event(["event":"thread","threadId":id,"state":"idle"]))
+        precondition(recent.event(["event":"thread","threadId":id,"state":"idle","durationMs":1250]))
+        let otherID = UUID().uuidString
+        let summaries: [[String:Any]] = [["id":id,"state":"idle","durationMs":2356],
+                                        ["id":otherID,"state":"waiting"]]
+        precondition(recent.record(method:"threads",params:[:],result:["threads":summaries]))
+        precondition(recent.event(["event":"thread","threadId":otherID,"state":"idle","durationMs":145556]))
         let compatible = try recent.encode()!
+        let cache = try JSONSerialization.jsonObject(with:compatible) as! [String:Any]
+        let list = cache["threads"] as! [[String:Any]]
+        precondition(list.last?["state"] as? String == "idle" && list.last?["durationMs"] as? Int == 145556)
+        let complete = (cache["pages"] as! [String:[String:Any]])[id]!
+        precondition(complete["durationMs"] as? Int == 2356)
         let wrapped = try mac.snapshot(compatible)
         precondition(wrapped.utf8.count < 128 << 10)
         print("Remote encryption, replay, snapshot filtering and integrity checks passed")

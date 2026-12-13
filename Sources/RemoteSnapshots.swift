@@ -72,6 +72,16 @@ struct RemoteRecent {
                 result["snippet"] = Self.clip(row["snippet"] as? String ?? "",384)
                 return result
             }
+            for row in threads {
+                guard let id = row["id"] as? String, let page = pages[id],
+                      let status = row["state"] as? String, ["idle", "paused", "failed"].contains(status),
+                      let duration = row["durationMs"] as? Int else { continue }
+                let start = row["startedAt"] as? Double
+                if let start, let old = page.meta["startedAt"] as? Double, start < old { continue }
+                pages[id]?.meta["durationMs"] = duration
+                pages[id]?.meta["state"] = status
+                if let start { pages[id]?.meta["startedAt"] = start }
+            }
             return true
         }
         guard let id = params["threadId"] as? String, UUID(uuidString:id) != nil,
@@ -110,20 +120,33 @@ struct RemoteRecent {
 
     mutating func event(_ value: Object) -> Bool {
         guard value["event"] as? String == "thread", let id = value["threadId"] as? String,
-              Date().timeIntervalSince(lastSeen) < 1800, var page = pages[id] else { return false }
-        let item = (value["item"] as? Object).flatMap(Entry.init)
-        let status = value["state"] as? String ?? page.meta["state"] as? String ?? "idle"
-        guard item != nil || status != page.meta["state"] as? String else { return false }
-        if let item {
-            if let i = page.items.firstIndex(where: { $0.id == item.id }) { page.items[i] = item }
-            else { page.items.append(item) }
-            if page.items.count > 600 { page.items.removeFirst() }
+              Date().timeIntervalSince(lastSeen) < 1800 else { return false }
+        let index = threads.firstIndex { $0["id"] as? String == id }
+        guard let meta = pages[id]?.meta ?? index.map({ threads[$0] }) else { return false }
+        let item = pages[id] == nil ? nil : (value["item"] as? Object).flatMap(Entry.init)
+        let status = value["state"] as? String ?? meta["state"] as? String ?? "idle"
+        let active = ["running","thinking","reconnecting","waiting"].contains(status)
+        let duration = active ? nil : (value["durationMs"] as? Int ?? meta["durationMs"] as? Int)
+        let start = value["startedAt"] as? Double ?? meta["startedAt"] as? Double
+        let changedIndex = index.map { threads[$0]["state"] as? String != status ||
+            threads[$0]["durationMs"] as? Int != duration || threads[$0]["startedAt"] as? Double != start } ?? false
+        guard changedIndex || item != nil || status != meta["state"] as? String ||
+              duration != meta["durationMs"] as? Int || start != meta["startedAt"] as? Double else { return false }
+        if var page = pages[id] {
+            if let item {
+                if let i = page.items.firstIndex(where: { $0.id == item.id }) { page.items[i] = item }
+                else { page.items.append(item) }
+                if page.items.count > 600 { page.items.removeFirst() }
+            }
+            page.meta["state"] = status
+            page.meta["durationMs"] = duration
+            page.meta["startedAt"] = start
+            pages[id] = page
         }
-        page.meta["state"] = status
-        for key in ["durationMs","startedAt"] where value[key] != nil { page.meta[key] = value[key] }
-        pages[id] = page
-        if let i = threads.firstIndex(where: { $0["id"] as? String == id }) {
+        if let i = index {
             threads[i]["state"] = status
+            threads[i]["durationMs"] = duration
+            threads[i]["startedAt"] = start
             threads[i]["updatedAt"] = Date().timeIntervalSince1970
         }
         return true

@@ -57,6 +57,10 @@ final class RemoteCodex {
     private var following = Set<String>()
     private var queueWorkers = [String: Task<Void, Never>]()
     private var configurations = [String: Object]()
+    var onGeneration: (GenerationStream.Signal) -> Void = { _ in }
+    func generatingModel(_ thread: String) -> String {
+        configurations[thread]?["model"] as? String ?? observed[thread]?.model ?? "unknown"
+    }
     private var storedStatus: [String: (updated: Int, state: String)] = [:]
     private var nonProject: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -107,6 +111,7 @@ final class RemoteCodex {
     }
 
     private func clear() {
+        onGeneration(.reset)
         prompts.removeAll()
         turns.removeAll()
         liveState.removeAll()
@@ -274,9 +279,9 @@ final class RemoteCodex {
         observed = snapshots
         for (id, fresh) in snapshots where before[id]?.revision != fresh.revision {
             historyVersions[id] = nil
-            cards = cards.filter { $0.value.thread != id || $0.value.fromService || fresh.questions.contains($0.value.call) }
+            reconcile(id, with: fresh)
             if prompts.values.contains(where: { $0.thread == id }) { continue }
-            let status = desktopState(id) ?? liveState[id] ?? "idle"
+            let status = state(for: ["id": id])
             var change: Object = ["event": "thread", "threadId": id, "state": status, "refresh": true]
             change["turnId"] = turns[id]
             addClock(to: &change, thread: id)
@@ -290,9 +295,37 @@ final class RemoteCodex {
         }
     }
 
+    private func settle(_ id: String, turn: String, state: String) {
+        guard turns[id] == nil || turns[id] == turn else { return }
+        if turns[id] != nil || observed[id]?.turn == turn || cards.values.contains(where: { $0.thread == id && $0.turn == turn }) {
+            completedTurns[id] = turn
+        }
+        turns[id] = nil
+        liveState[id] = state
+        prompts = prompts.filter { $0.value.thread != id || $0.value.turn != turn }
+        cards = cards.filter { $0.value.thread != id || $0.value.turn != turn }
+        partials[id] = nil
+        lastDelta[id] = nil
+        onGeneration(.end(thread: id))
+        releaseIfIdle(id)
+    }
+
+    private func reconcile(_ id: String, with snapshot: DesktopTimeline) {
+        if let turn = snapshot.turn, !snapshot.open, turns[id] == turn, let state = snapshot.state {
+            settle(id, turn: turn, state: state)
+        }
+        cards = cards.filter { _, card in
+            guard card.thread == id else { return true }
+            if let active = turns[id], active != snapshot.turn { return card.turn == active }
+            return snapshot.open && card.turn == snapshot.turn &&
+                (card.fromService || snapshot.questions.contains(card.call))
+        }
+    }
+
     private func desktopState(_ id: String) -> String? {
         guard let snapshot = observed[id] else { return nil }
-        if snapshot.questions.contains(where: { submitted[id + "/" + $0] == nil }) { return "waiting" }
+        if let turn = snapshot.turn, snapshot.open, completedTurns[id] == turn { return liveState[id] ?? "idle" }
+        if snapshot.open, snapshot.questions.contains(where: { submitted[id + "/" + $0] == nil }) { return "waiting" }
         return snapshot.state
     }
 
@@ -477,7 +510,10 @@ final class RemoteCodex {
         if first { await follow([id]) }
         let timeline = first ? await monitor.timeline(id) : nil
         var serviceCalls: [String: String] = [:]
-        if let timeline { observed[id] = timeline }
+        if let timeline {
+            observed[id] = timeline
+            reconcile(id, with: timeline)
+        }
         let stamp = "\(instance)-\(timeline?.revision ?? 0)-\(eventSerial[id] ?? 0)"
         if first, timeline != nil, params["revision"] as? String == stamp, historyVersions[id] == stamp {
             return ["unchanged": true, "revision": stamp]
@@ -519,6 +555,7 @@ final class RemoteCodex {
                 raw = (result["data"] as? [Object] ?? []).reversed().compactMap { entry in
                     guard let row = entry["item"] as? Object else { return nil }
                     if let call = row["id"] as? String, row["delivery"] as? String == "async",
+                       latest?["status"] as? String == "inProgress",
                        let turn = entry["turnId"] as? String, turn == latest?["id"] as? String {
                         serviceCalls[call] = turn
                     }
@@ -529,6 +566,11 @@ final class RemoteCodex {
                 let response = try await session.call("thread/read", ["threadId": id, "includeTurns": true])
                 let turns = (response["thread"] as? Object)?["turns"] as? [Object] ?? []
                 latest = turns.last
+                if latest?["status"] as? String == "inProgress", let turn = latest?["id"] as? String {
+                    for row in latest?["items"] as? [Object] ?? [] where row["delivery"] as? String == "async" {
+                        if let call = row["id"] as? String { serviceCalls[call] = turn }
+                    }
+                }
                 if turns.count > 25 { page["partial"] = true }
                 raw = turns.suffix(25).flatMap { $0["items"] as? [Object] ?? [] }
             }
@@ -547,9 +589,14 @@ final class RemoteCodex {
         if first, let latest, turns[id] == nil || latest["id"] as? String == turns[id] {
             clocks[id] = RemoteTaskClock(latest, prior: clocks[id])
         }
-        var current = state(for: thread, latest: latest)
-        if attached.contains(id), releasing[id] == nil, latest?["status"] as? String == "inProgress",
-           let turn = latest?["id"] as? String, completedTurns[id] != turn, turns[id] == nil { turns[id] = turn }
+        let latestID = latest?["id"] as? String
+        let terminal = latestID != nil && ["completed","interrupted","failed"].contains(latest?["status"] as? String ?? "")
+        let closedDesktop = timeline?.open == false && timeline?.turn == latestID
+        if first, terminal, let latestID, timeline == nil || turns[id] == latestID || timeline?.turn == latestID {
+            settle(id, turn: latestID, state: Content.state([:], latestTurn: latest))
+        }
+        if first, attached.contains(id), releasing[id] == nil, latest?["status"] as? String == "inProgress",
+           let latestID, completedTurns[id] != latestID, !closedDesktop, turns[id] == nil { turns[id] = latestID }
         var items = Content.transcript(raw, thread: id, resources: resources)
         if first {
             for index in items.indices where items[index]["kind"] as? String == "question" {
@@ -558,14 +605,16 @@ final class RemoteCodex {
                 if let response = submitted[id + "/" + call] {
                     items[index]["answered"] = response.joined(separator: "\n")
                     items[index]["answers"] = Dictionary(uniqueKeysWithValues: response.enumerated().map { (String($0.offset), $0.element) })
-                } else if timeline?.questions.contains(call) == true || (timeline == nil && serviceCalls[call] != nil)
-                            || cards[id + "/" + call]?.fromService == true {
+                } else {
                     let key = id + "/" + call
-                    let fromService = timeline == nil || turns[id] != nil
-                    cards[key] = Card(thread: id, call: call, turn: serviceCalls[call] ?? timeline?.turn ?? cards[key]?.turn,
-                                      questions: questions, fromService: fromService)
+                    let desktopTurn = timeline?.open == true && timeline?.questions.contains(call) == true ? timeline?.turn : nil
+                    let pending = cards[key].flatMap { $0.fromService && $0.turn == turns[id] ? $0.turn : nil }
+                    guard let turn = desktopTurn ?? serviceCalls[call] ?? pending,
+                          turn != completedTurns[id], turns[id] == nil || turns[id] == turn,
+                          !(terminal && turn == latestID), !(timeline?.open == false && timeline?.turn == turn) else { continue }
+                    cards[key] = Card(thread: id, call: call, turn: turn, questions: questions,
+                                      fromService: desktopTurn == nil || turns[id] == turn)
                     items[index]["requestId"] = key
-                    current = "waiting"
                 }
             }
             let activeKeys = Set(items.compactMap { $0["requestId"] as? String })
@@ -575,6 +624,7 @@ final class RemoteCodex {
                 page["revision"] = stamp
             }
         }
+        let current = state(for: thread, latest: latest)
         if params["cursor"] == nil {
             if let error = latest?["error"] as? Object {
                 items.append(["id": "failure-\(latest?["id"] as? String ?? id)", "kind": "error",
@@ -1096,7 +1146,7 @@ extension RemoteCodex {
     }
 
     private func answerDesktop(_ session: RemoteCodexSession, _ params: Object, key: String) async throws -> Object {
-        let stale = RemoteCodexError.detail("提问已更新，请刷新对话")
+        let stale = RemoteCodexError.detail("此提问已结束或已在其他设备回答")
         guard let card = cards[key], let id = params["threadId"] as? String, card.thread == id,
               let answers = params["answers"] as? [String: [String]], submitted[key] == nil,
               sending.insert(id).inserted else { throw stale }
@@ -1108,41 +1158,49 @@ extension RemoteCodex {
         let text = try Content.replyText(call: card.call, replies: replies)
         let answer = replies.map(\.text)
         func current() async throws -> DesktopTimeline {
-            guard let snapshot = await monitor.timeline(id), snapshot.turn == card.turn, snapshot.questions.contains(card.call),
+            guard let snapshot = await monitor.timeline(id), snapshot.open, snapshot.turn == card.turn,
+                  snapshot.questions.contains(card.call), completedTurns[id] != card.turn,
                   cards[key] != nil, connection === session else { throw stale }
             return snapshot
         }
         let input: [Object] = [["type": "text", "text": text, "text_elements": [String]()]]
+        guard let expected = card.turn, expected != completedTurns[id], connection === session else { throw stale }
         if card.fromService {
-            guard let expected = card.turn, connection === session else { throw stale }
-            if let turn = turns[id] {
-                guard turn == expected else { throw stale }
-                _ = try await session.call("turn/steer", ["threadId": id, "input": input, "expectedTurnId": turn])
-            } else {
-                guard let previous = try await latestTurn(session, id), previous["id"] as? String == expected,
-                      cards[key] != nil else { throw stale }
-                if previous["status"] as? String == "inProgress" {
-                    try await attachRunning(session, id, expected: expected)
-                    _ = try await session.call("turn/steer", ["threadId": id, "input": input, "expectedTurnId": expected])
-                } else {
-                    try await attach(session, id)
-                    guard cards[key] != nil, turns[id] == nil, connection === session,
-                          try await latestTurn(session, id)?["id"] as? String == expected else { throw stale }
-                    _ = try await startTurn(session, id: id, args: ["threadId": id, "input": input])
-                }
+            if let snapshot = await monitor.timeline(id), snapshot.turn == expected, !snapshot.open {
+                reconcile(id, with: snapshot)
+                throw stale
             }
-            return finishAnswer(id, key, answer)
-        }
-        let snapshot = try await current()
-        if snapshot.open && turns[id] == nil && sharedDaemon {
-            do { try await attachRunning(session, id, expected: card.turn) }
-            catch RemoteCodexError.detail { }
-            catch RemoteCodexError.occupied { }
+            let latest: Object?
+            do { latest = try await latestTurn(session, id) }
+            catch RemoteCodexError.rpc {
+                let result = try await session.call("thread/read", ["threadId": id, "includeTurns": true])
+                latest = ((result["thread"] as? Object)?["turns"] as? [Object])?.last
+            }
+            guard let latest, latest["id"] as? String == expected, cards[key] != nil,
+                  connection === session, turns[id] == nil || turns[id] == expected else { throw stale }
+            guard latest["status"] as? String == "inProgress" else {
+                clocks[id] = RemoteTaskClock(latest, prior: clocks[id])
+                settle(id, turn: expected, state: Content.state([:], latestTurn: latest))
+                changed(id)
+                var event: Object = ["event": "thread", "threadId": id, "state": liveState[id] ?? "idle", "refresh": true]
+                addClock(to: &event, thread: id)
+                emit(event)
+                throw stale
+            }
+            if turns[id] == nil { try await attachRunning(session, id, expected: expected) }
+        } else {
+            _ = try await current()
+            if turns[id] == nil && sharedDaemon {
+                do { try await attachRunning(session, id, expected: expected) }
+                catch RemoteCodexError.detail { }
+                catch RemoteCodexError.occupied { }
+            }
         }
         if let turn = turns[id] {
-            guard turn == card.turn else { throw stale }
+            guard turn == expected, completedTurns[id] != turn, cards[key] != nil, connection === session else { throw stale }
             _ = try await session.call("turn/steer", ["threadId": id, "input": input, "expectedTurnId": turn])
-        } else if snapshot.open {
+        } else {
+            guard !card.fromService else { throw stale }
             guard desktopAnswersEnabled else {
                 throw RemoteCodexError.detail("请在 Mac 的「手机控制」开启「允许手机操作桌面提问卡片」")
             }
@@ -1158,13 +1216,6 @@ extension RemoteCodex {
                 }
             }
             guard received else { throw RemoteCodexError.detail("尚未收到桌面回执，请查看原对话") }
-        } else {
-            guard snapshot.state == "idle" || snapshot.state == "paused" else { throw stale }
-            let last = try await latestTurn(session, id)
-            guard last?["status"] as? String != "inProgress", last?["id"] as? String == card.turn else { throw stale }
-            try await attach(session, id)
-            guard try await !current().open, turns[id] == nil else { throw stale }
-            _ = try await startTurn(session, id: id, args: ["threadId": id, "input": input])
         }
         return finishAnswer(id, key, answer)
     }

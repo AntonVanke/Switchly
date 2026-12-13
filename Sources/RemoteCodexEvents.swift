@@ -15,7 +15,9 @@ extension RemoteCodex {
     }
 
     private func clearTurn(_ thread: String, _ state: String) {
-        turns[thread] = nil
+        onGeneration(.end(thread: thread))
+        if let turn = turns.removeValue(forKey: thread) { completedTurns[thread] = turn }
+        cards = cards.filter { $0.value.thread != thread }
         partials[thread] = nil
         lastDelta[thread] = nil
         for (key, value) in prompts where value.thread == thread {
@@ -36,6 +38,7 @@ extension RemoteCodex {
             return
         }
         guard let thread = p["threadId"] as? String else { return }
+        if let turn = p["turnId"] as? String, turn == completedTurns[thread] { return }
         switch method {
         case "thread/queue/changed":
             queueChanged(session, thread)
@@ -55,9 +58,10 @@ extension RemoteCodex {
             detach(thread)
             clearTurn(thread, "idle")
         case "turn/started":
-            guard let turn = p["turn"] as? Object else { return }
+            guard let turn = p["turn"] as? Object, let started = turn["id"] as? String else { return }
+            if completedTurns[thread] == started { completedTurns[thread] = nil }
             cards = cards.filter { $0.value.thread != thread || $0.value.turn == turn["id"] as? String }
-            turns[thread] = turn["id"] as? String
+            turns[thread] = started
             clocks[thread] = RemoteTaskClock(turn, prior: clocks[thread], fallback: Date().timeIntervalSince1970)
             publish(thread, state: "running")
         case "turn/completed":
@@ -69,7 +73,12 @@ extension RemoteCodex {
         case "item/started", "item/completed":
             guard let item = p["item"] as? Object else { return }
             if item["type"] as? String == "userMessage" { acknowledgeQueue(thread, items: [item]) }
-            if method == "item/completed", let id = item["id"] as? String { partials[thread]?[id] = nil }
+            if method == "item/completed", let id = item["id"] as? String {
+                partials[thread]?[id] = nil
+                if item["type"] as? String == "agentMessage" {
+                    onGeneration(.complete(thread: thread, item: id, tokens: p["contentTokenCount"] as? Int))
+                }
+            }
             if item["type"] as? String == "reasoning" {
                 publish(thread, state: method == "item/started" ? "thinking" : "running")
             }
@@ -93,6 +102,7 @@ extension RemoteCodex {
             }
         case "item/agentMessage/delta":
             guard let key = p["itemId"] as? String, let delta = p["delta"] as? String else { return }
+            if !delta.isEmpty { onGeneration(.delta(thread: thread, item: key, model: generatingModel(thread))) }
             if (partials[thread]?[key]?.utf8.count ?? 0) >= 256_000 { return }
             partials[thread, default: [:]][key, default: ""] += delta
             let now = ProcessInfo.processInfo.systemUptime
@@ -130,7 +140,8 @@ extension RemoteCodex {
     }
 
     private func prompt(_ method: String, id: Any, _ params: Object) -> Bool {
-        guard let thread = params["threadId"] as? String, let turn = params["turnId"] as? String else { return false }
+        guard let thread = params["threadId"] as? String, let turn = params["turnId"] as? String,
+              completedTurns[thread] != turn else { return false }
         let request = key(for: id, thread: thread) ?? UUID().uuidString
         var item: Object = ["id": "prompt-" + request, "requestId": request]
         switch method {

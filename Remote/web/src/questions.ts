@@ -1,4 +1,20 @@
-import type {Item} from './data'
+import type {Item,Question} from './data'
+
+export type AnswerDraft={
+  step:number,choices:Record<string,string[]>,notes:Record<string,string>,requestId:string
+}
+
+export function answerParts(id:string,draft:AnswerDraft){
+  const note=draft.notes[id]?.trim()
+  return [...(draft.choices[id]||[]),...(note?[note]:[])]
+}
+
+export function formatAnswerDraft(questions:Question[],draft:AnswerDraft){
+  return questions.map((q,index)=>{
+    const value=answerParts(q.id,draft).join('\n')
+    return value&&questions.length>1?(index+1)+'. '+value:value
+  }).filter(Boolean).join('\n')
+}
 
 const envelope=/^\s*<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>\s*$/u
 

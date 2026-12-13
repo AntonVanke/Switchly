@@ -46,6 +46,10 @@
 | --- | --- | --- |
 | ![等待回答](mobile-answer.png) | ![已提交的答案](mobile-answered.png) | ![活动详情](mobile-activity.png) |
 
+| 填写第三题 | 任务先结束 | 回答放入草稿 |
+| --- | --- | --- |
+| ![填写第三题](mobile-question-active.png) | ![任务先结束](mobile-question-unconfirmed.png) | ![回答放入草稿](mobile-question-restored.png) |
+
 | 图文草稿 | 离线阅读 | 深色模式 |
 | --- | --- | --- |
 | ![图文草稿](mobile-draft.png) | ![离线阅读](mobile-offline.png) | ![深色模式](mobile-night.png) |

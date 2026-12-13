@@ -118,6 +118,7 @@ struct SwitchPanel: View {
     var showSettings: () -> Void = {}
     @PanelState private var rate: Double?
     @PanelState private var sampleStamp: Int64?
+    @PanelState private var estimating = false
     @AppStorage("hideAccountAddresses") private var hideAccountAddresses = false
     @AppStorage("quotaPeriod") private var period = QuotaPeriod.automatic
     @AppStorage("showResetTime") private var showResetTime = true
@@ -208,6 +209,7 @@ struct SwitchPanel: View {
                                 SpeedSignal(sample: sampleStamp, active: true).scaleEffect(0.74).offset(x: 2, y: -3)
                             }
                         }
+                    if estimating { Text("≈").font(.caption) }
                     SpeedReading(value: rate, placeholder: "–")
                         .font(.callout.weight(.semibold)).monospacedDigit()
                     Text("Token/s").font(.caption).foregroundStyle(Color(nsColor: .secondaryLabelColor))
@@ -218,16 +220,17 @@ struct SwitchPanel: View {
             .buttonStyle(.plain)
             .foregroundStyle(rate == nil ? Color.secondary : Color.accentColor)
             .accessibilityLabel("仪表盘")
-            .accessibilityValue(rate.map { String(format: "%.1f Token/s", $0) } ?? "暂无采样")
-            .help("最近一段回复的生成速度 · 打开仪表盘")
+            .accessibilityValue(rate.map { (estimating ? "约 " : "") + String(format: "%.1f Token/s", $0) } ?? "暂无采样")
+            .help(estimating ? "正文流速估算 · 打开仪表盘" : "最近生成速度 · 打开仪表盘")
             .task(id: model.panelVisible) {
-                guard model.panelVisible else { rate = nil; sampleStamp = nil; return }
+                guard model.panelVisible else { rate = nil; sampleStamp = nil; estimating = false; return }
                 while !Task.isCancelled {
                     let report = await model.makeUsageDashboard().sampleSpeed()
                     guard !Task.isCancelled else { return }
                     rate = report.latestRate()
+                    estimating = rate != nil && report.mostRecent?.estimating == true
                     sampleStamp = report.mostRecent?.pulseStamp()
-                    try? await Task.sleep(for: report.indexing ? .milliseconds(500) : .seconds(2))
+                    try? await Task.sleep(for: report.sampleInterval)
                 }
             }
             if model.refreshing {

@@ -1,4 +1,4 @@
-import {memo,useState,useLayoutEffect,useRef} from 'react'
+import {memo,useLayoutEffect,useRef} from 'react'
 import type {Root,Element as MarkElement} from 'hast'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -8,7 +8,7 @@ import {Problem} from './ui'
 import {animate,reducedMotion,usePromptStep} from './motion'
 import {Code} from './Code'
 import {Gallery,ImageItem,Preview} from './Media'
-import {answerFor} from './questions'
+import {answerFor,answerParts,type AnswerDraft} from './questions'
 import {StructuredText} from './StructuredText'
 
 const labels:Record<string,string>={
@@ -17,7 +17,7 @@ const labels:Record<string,string>={
 }
 
 type Answer = {answers?:Record<string,string[]>, decision?:string}
-type Props = {item:Item, disabled:boolean, answer:(a:Answer)=>void}
+type Props = {item:Item, disabled:boolean, ended:boolean, submitting:boolean, answer:(a:Answer)=>void, saved?:AnswerDraft, edit:(draft:AnswerDraft)=>void}
 
 function Choices({q,selected,select}:{q:Question,selected:string[],select?:(label:string)=>void}){
   const options=new Map(q.options?.map(o=>[o.label.trim(),o]))
@@ -35,15 +35,25 @@ function Choices({q,selected,select}:{q:Question,selected:string[],select?:(labe
   })}</>
 }
 
-export function Prompt({item,disabled,answer}:Props) {
-  const [step,setStep]=useState(0)
+export function Prompt({item,disabled,ended,submitting,answer,saved,edit}:Props) {
+  const draft:AnswerDraft=saved?.requestId===item.requestId&&saved?saved:
+    {step:0,choices:{},notes:{},requestId:item.requestId||''}
+  const {choices,notes}=draft
+  const step=Math.min(draft.step,Math.max(0,(item.questions?.length??1)-1))
   const box=usePromptStep(step)
-  const [notes,setNotes]=useState<Record<string,string>>({})
-  const [choices,setChoices]=useState<Record<string,string[]>>({})
   if(!item.requestId||item.answered!==undefined){
     const response=item.answered?.trim()
     const replies=item.questions?.map((_,index)=>answerFor(item,index))||[]
     const mapped=replies.some(Boolean)
+    if(ended&&item.kind==='question'&&!response&&!mapped&&item.questions?.length){
+      return <details className="question previous archived">
+        <summary><span className="row eyebrow"><MessageCircleQuestion/>提问已结束 · {item.questions.length} 题</span></summary>
+        {item.questions.map(question=><div key={question.id}>
+          <h3>{question.question}</h3>
+          {question.options?.map((option,i)=><p key={i}>{option.label}{option.description&&' · '+option.description}</p>)}
+        </div>)}
+      </details>
+    }
     return <section className="question previous">
       <div className="row eyebrow"><MessageCircleQuestion/>{response?'已回答':'提问记录'}</div>
       {item.questions?.map((question,index)=><div key={question.id}>
@@ -62,7 +72,7 @@ export function Prompt({item,disabled,answer}:Props) {
       {item.text&&<p className="blurb">{item.text}</p>}
       {item.detail&&<pre className="code">{item.detail}</pre>}
       <div className="cta wrap">{item.decisions?.map(d=>
-        <button key={d} disabled={disabled} className={d==='accept'?'primary':'secondary'} onClick={()=>answer({decision:d})}>{Object.hasOwn(labels,d)?labels[d]:d}</button>
+        <button key={d} disabled={disabled||submitting} className={d==='accept'?'primary':'secondary'} onClick={()=>answer({decision:d})}>{Object.hasOwn(labels,d)?labels[d]:d}</button>
       )}</div>
       {!item.decisions?.length&&<div className="details">请在 Mac 上确认</div>}
     </section>
@@ -74,23 +84,20 @@ export function Prompt({item,disabled,answer}:Props) {
   const placeholder=!q.options?.length?'输入你的回答':q.options.every(o=>/\d+\s*(天|周|月|小时)/.test(o.label))?
     '或输入其他时间范围':selected.length?'补充说明（选填）':'或输入其他回答'
   const submit=()=>{
-    if(step<qs.length-1)setStep(step+1)
-    else answer({answers:Object.fromEntries(qs.map(question=>{
-      const extra=notes[question.id]?.trim()
-      return [question.id,[...(choices[question.id]||[]),...(extra?[extra]:[])]]
-    }))})
+    if(step<qs.length-1)edit({...draft,step:step+1})
+    else answer({answers:Object.fromEntries(qs.map(q=>[q.id,answerParts(q.id,draft)]))})
   }
-  return <section className="question" ref={box}>
+  return <section className="question" ref={box} inert={submitting} aria-busy={submitting}>
     <div className="spread"><div className="row eyebrow"><MessageCircleQuestion/>{q.header||'等你回答'}{q.multi?' · 多选':''}</div><span className="tiny faint">{step+1} / {qs.length}</span></div>
     <h3>{q.question}</h3>
     <Choices q={q} selected={selected} select={label=>{
       const updated=selected.includes(label)?selected.filter(x=>x!==label):q.multi?[...selected,label]:[label]
-      setChoices({...choices,[q.id]:updated})
+      edit({...draft,choices:{...choices,[q.id]:updated}})
     }}/>
-    <StructuredText rows={1} aria-label="输入回答" className="field" placeholder={placeholder} value={note} edit={v=>setNotes({...notes,[q.id]:v})}/>
-    <div className="cta">{step>0&&<button className="secondary" onClick={()=>setStep(step-1)}>上一步</button>}
-      <button className="primary" disabled={disabled||(!selected.length&&!note.trim())} onClick={submit}>
-        {step<qs.length-1?<>下一步 <ArrowRight/></>:'提交回答'}
+    <StructuredText rows={1} aria-label="输入回答" className="field" placeholder={placeholder} value={note} edit={v=>edit({...draft,notes:{...notes,[q.id]:v}})}/>
+    <div className="cta">{step>0&&<button className="secondary" onClick={()=>edit({...draft,step:step-1})}>上一步</button>}
+      <button className="primary" disabled={disabled||submitting||(!selected.length&&!note.trim())} onClick={submit}>
+        {step<qs.length-1?<>下一步 <ArrowRight/></>:submitting?'提交中…':'提交回答'}
       </button>
     </div>
   </section>

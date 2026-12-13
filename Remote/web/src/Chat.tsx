@@ -8,7 +8,7 @@ import {Activity,activityTitle,normalizeDepth} from './Activity'
 import {Code} from './Code'
 import {animate,reducedMotion} from './motion'
 import {Gallery, ThreadMedia} from './Media'
-import {resolveQuestions} from './questions'
+import {resolveQuestions,formatAnswerDraft,type AnswerDraft} from './questions'
 import {Message, Prompt} from './Items'
 import {Elapsed} from './Elapsed'
 import {routeSend,type SendMode} from './sendMode'
@@ -72,6 +72,8 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const [progress,setProgress]=useState<number>()
   const sending=useRef<AbortController|undefined>(undefined)
   const [submitted,setSubmitted]=useState('')
+  const [answering,setAnswering]=useState('')
+  const [answerIssue,setAnswerIssue]=useState<{key:string,message:string}>()
   const [shown,setShown]=useState(140)
   const [error,setError]=useState('')
   const feed=useRef<HTMLDivElement>(null)
@@ -132,6 +134,35 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const tool=catalog.value?.tools?.find(t=>t.id===draft.tool)?.name||draft.toolName||draft.tool?.replace(/^\w+:\/\//,'')
   const quick=()=>setSheet('commands')
   const patch=(d:Partial<Draft>)=>change({...draft,...d})
+  const saved=Object.entries(draft.replies||{})
+  const acknowledged=([id,entry]:typeof saved[number])=>entry.requestId===submitted||
+    items.some(i=>i.id===id&&i.answered!==undefined)
+  useEffect(()=>{
+    if(!draft.replies||!saved.some(acknowledged))return
+    const rest=saved.filter(entry=>!acknowledged(entry))
+    change({...draft,replies:rest.length?Object.fromEntries(rest):undefined},draft)
+  },[draft,history.data,submitted])
+  const saveAnswer=(i:Item,value:AnswerDraft)=>{
+    const text=formatAnswerDraft(i.questions||[],value)
+    patch({replies:{...draft.replies,[i.id]:{...value,text}}})
+  }
+  const ended=phase==='idle'||phase==='failed'||phase==='paused'
+  const settled=history.synced&&!history.data?.cachedAt&&ended
+  const [unconfirmed,setUnconfirmed]=useState('')
+  useEffect(()=>{
+    if(!settled||!answering){setUnconfirmed('');return}
+    const timer=setTimeout(()=>setUnconfirmed(answering),1200)
+    return ()=>clearTimeout(timer)
+  },[settled,answering])
+  const recover=settled?saved.find(entry=>entry[1].text&&!acknowledged(entry)&&
+    (entry[1].requestId!==answering||unconfirmed===answering)):undefined
+  const finishRecovery=(keep:boolean)=>{
+    if(!recover)return
+    const rest=saved.filter(([id])=>id!==recover[0])
+    patch({text:keep?[draft.text,recover[1].text].filter(Boolean).join('\n'):draft.text,
+      replies:rest.length?Object.fromEntries(rest):undefined})
+    if(keep)text.current?.focus()
+  }
   const edit=(text:string)=>{
     if(text==='/'&&!draft.text){quick();return}
     if(error)setError('')
@@ -199,7 +230,12 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
 
   const run=async(method:string,params:Record<string,unknown>)=>{
     if(working)return
-    setWorking(true);setError('')
+    const answerKey=method==='answer'?String(params.requestId):''
+    if(answerKey){
+      if(answerKey===answering||!items.some(i=>i.requestId===answerKey))return
+      setAnswering(answerKey);setAnswerIssue(undefined)
+    }else setWorking(true)
+    setError('')
     if(method==='send'){
       pending.current={top:text.current!.getBoundingClientRect().top,lastUser:items.findLast(i=>i.kind==='user')?.id}
       follow.current=true
@@ -224,14 +260,17 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       }
       follow.current=true
       refresh()
-      if(method==='answer')await history.refresh()
-      else void history.refresh()
+      void history.refresh()
     }catch(e){
       if(method==='send')pending.current=undefined
-      setError(errorText(e))
+      if(answerKey)setAnswerIssue({key:answerKey,message:errorText(e)})
+      else setError(errorText(e))
       if(method!=='stop')void history.refresh()
     }
-    finally {setWorking(false)}
+    finally {
+      if(answerKey)setAnswering(key=>key===answerKey?'':key)
+      else setWorking(false)
+    }
   }
   const send=async(queue=enqueue)=>{
     if(!ready||working||!online||blocked||!queue&&route==='unavailable')return
@@ -315,7 +354,8 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
             <Gallery files={group.filter(row=>row.category==='image'&&row.resource)
               .map((row,n)=>({name:'图片 '+(n+1),resource:row.resource,picture:'view/'+row.id}))}/>
           </div>
-          if(i.kind==='question'||i.kind==='approval')return <Prompt item={i} key={i.requestId||i.id} disabled={!online||working||!history.synced||i.requestId===submitted}
+          if(i.kind==='question'||i.kind==='approval')return <Prompt item={i} key={i.id} saved={draft.replies?.[i.id]} edit={entry=>saveAnswer(i,entry)}
+            ended={ended} submitting={i.requestId===answering} disabled={!online||working||!history.synced||i.requestId===submitted}
             answer={a=>void run('answer',{requestId:i.requestId,...a})}/>
           return <Message item={i} key={i.id}/>
         })}
@@ -339,6 +379,12 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
         {working&&progress!==undefined&&
           <div role="status" className="notice live"><span>上传附件 {progress}%</span><progress max="100" value={progress}/>
             <button className="link" onClick={()=>sending.current?.abort()}>取消</button></div>}
+        {answerIssue&&items.some(i=>i.requestId===answerIssue.key)&&<Problem message={answerIssue.message}/>}
+        {recover&&<div role="status" className="notice">
+          <span>本轮已结束，回答未确认</span>
+          <button className="link" disabled={working} onClick={()=>finishRecovery(true)}>放入草稿</button>
+          <IconButton icon={X} label="丢弃未提交的回答" disabled={working} onClick={()=>finishRecovery(false)}/>
+        </div>}
         {(error||draftError)&&<Problem message={error||draftError!}/>}
         <div className="composer">
           <input type="file" ref={fileInput} hidden multiple onChange={e=>addFiles(e.target.files)}/>

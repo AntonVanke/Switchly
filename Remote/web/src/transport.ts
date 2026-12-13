@@ -1,4 +1,4 @@
-import {joinIndex,archivedItem} from './history.ts'
+import {joinIndex,archivedItem,settledState} from './history.ts'
 import {DeviceStorage} from './storage.ts'
 import type {History,Thread} from './data.ts'
 
@@ -66,7 +66,7 @@ const snapshotLifetime=30*60*1000
 export function cachedHistory(page:History,cachedAt:number):History{
   const {state,project,model,depth,fast,startedAt,durationMs,cursor,gaps}=page
   const items=page.items.map(archivedItem)
-  return {items,state,project,model,depth,fast,startedAt,durationMs,cachedAt,cursor,gaps}
+  return {items,state:settledState(state,durationMs),project,model,depth,fast,startedAt,durationMs,cachedAt,cursor,gaps}
 }
 
 export async function openRecent(secret:CryptoKey,channel:string,data:string):Promise<Recent|undefined>{

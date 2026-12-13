@@ -12,7 +12,7 @@ trap 'rm -rf "$scratch"' EXIT
 compiler=(/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macosx14.0")
 "${compiler[@]}" Sources/RemoteWire.swift Sources/RemoteSnapshots.swift Tests/RemoteWireChecks.swift -o "$scratch/remote-wire-check"
 "$scratch/remote-wire-check"
-"${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteCodexChecks.swift -o "$scratch/remote-codex-check"
+"${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteCodexChecks.swift -o "$scratch/remote-codex-check"
 "$scratch/remote-codex-check"
 
 cp scripts/InstallUpdate.swift "$scratch/main.swift"
@@ -26,7 +26,7 @@ cp scripts/InstallUpdate.swift "$scratch/main.swift"
 "${compiler[@]}" Shared/WebSignInStatus.swift Shared/WebAvatarBadge.swift Sources/CodexAccounts.swift Sources/Workspace.swift Sources/LocalAccountSwitch.swift Tests/LocalSwitchChecks.swift -o "$scratch/local-switch-check"
 "${compiler[@]}" Shared/WebSignInStatus.swift Shared/WebAvatarBadge.swift Sources/CodexAccounts.swift Sources/Workspace.swift Sources/AccountRecommendation.swift Tests/RecommendationChecks.swift -o "$scratch/recommendation-check"
 "${compiler[@]}" Shared/WebSignInStatus.swift Shared/WebAvatarBadge.swift Sources/CodexAccounts.swift Sources/Workspace.swift Sources/AccountUsage.swift Tests/AccountUsageChecks.swift -o "$scratch/account-usage-check"
-"${compiler[@]}" Shared/GenerationSpeed.swift Sources/GenerationSpeedMeter.swift Tests/GenerationSpeedChecks.swift -o "$scratch/generation-speed-check"
+"${compiler[@]}" Shared/GenerationSpeed.swift Sources/GenerationSpeed*.swift Tests/GenerationSpeedChecks.swift -o "$scratch/generation-speed-check"
 "$scratch/generation-speed-check"
 "${compiler[@]}" Sources/LocalUsageMeter.swift Tests/LocalUsageChecks.swift -o "$scratch/local-usage-check"
 "${compiler[@]}" Sources/StatusPopoverAnchor.swift Tests/StatusAnchorChecks.swift -o "$scratch/status-anchor-check"

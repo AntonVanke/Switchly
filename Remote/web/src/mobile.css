@@ -245,6 +245,11 @@ dialog::backdrop {background:#09101a54}
 .notice .link {flex:none}
 .latest {margin-bottom:0;max-height:9.6em;overflow:auto}
 .question.previous .eyebrow {color:var(--mid)}
+.question.archived {padding:0 14px;color:var(--mid);overflow-wrap:anywhere}
+.question.archived summary {cursor:pointer}
+.question.archived[open] {padding-bottom:12px}
+.question.archived h3 {font-size:14px;margin:8px 0 4px;color:var(--ink)}
+.question.archived p {font-size:13px;margin:2px 0}
 .question.previous .plus {white-space:pre-wrap;font-size:14px;margin-top:10px}
 .question .opt {text-align:left}
 .question .opt :nth-child(2) {min-width:0}

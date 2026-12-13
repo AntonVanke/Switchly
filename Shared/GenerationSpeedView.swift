@@ -33,7 +33,8 @@ private func modelTitle(_ id: String) -> String {
 
 private func recency(_ milliseconds: Int64, _ now: Date) -> String {
     let seconds = Int(now.timeIntervalSince1970) - Int(milliseconds / 1000)
-    if seconds < 60 { return "刚刚" }
+    if seconds < 2 { return "刚刚" }
+    if seconds < 60 { return "\(seconds) 秒前" }
     if seconds < 3600 { return "\(seconds / 60) 分钟前" }
     if seconds < 86400 { return "\(seconds / 3600) 小时前" }
     return "\(seconds / 86400) 天前"
@@ -90,9 +91,19 @@ struct GenerationSpeedView: View {
     @SpeedState private var modelID: String?
     @SpeedState private var hour: Int64?
     @SpeedState private var info = false
+    @SpeedState private var output: Bool?
+
+    private var showOutput: Bool {
+        guard let report, report.generated?.isEmpty == false else { return false }
+        return report.models.isEmpty || (output ?? report.prefersOutput)
+    }
+
+    private var rows: [GenerationSpeed.Model] {
+        (showOutput ? report?.generated : report?.models) ?? []
+    }
 
     var body: some View {
-        if let report, let model = report.models.first(where: { $0.id == modelID }) ?? report.models.first {
+        if let report, let model = rows.first(where: { $0.id == modelID }) ?? rows.first {
             GeometryReader { bounds in
                 ScrollView {
                     if bounds.size.width >= 638 {
@@ -121,16 +132,24 @@ struct GenerationSpeedView: View {
     }
 
     private func overview(_ report: GenerationSpeed, _ model: GenerationSpeed.Model) -> some View {
-        TimelineView(.periodic(from: .now, by: 15)) { time in
+        TimelineView(.periodic(from: .now, by: 1)) { time in
             VStack(alignment: .leading, spacing: 15) {
+                if report.generated?.isEmpty == false && !report.models.isEmpty {
+                    Picker("统计范围", selection: Binding(get: { showOutput }, set: { output = $0 })) {
+                        Text("模型输出").tag(true)
+                        Text("回复正文").tag(false)
+                    }
+                    .pickerStyle(.segmented).labelsHidden()
+                }
                 HStack(spacing: 8) {
                     SpeedSignal(sample: model.pulseStamp(), active: time.date.timeIntervalSince1970 - Double(model.lastAt)/1000 < 900)
-                    Text("最近一段 · " + recency(model.lastAt, time.date))
+                    Text(model.estimating == true ? "正文流速 · 估算" :
+                        ((model.sampleCount ?? 1) > 1 ? "近 \(model.sampleCount ?? 1) 段" : "最近一段") + " · " + recency(model.lastAt, time.date))
                     Spacer()
                     Button { info.toggle() } label: { Image(systemName: "info.circle") }
                         .buttonStyle(.plain).accessibilityLabel("统计口径")
                         .popover(isPresented: $info) {
-                            Text("仅统计有输出 Token 数、计时至少 0.5 秒的可见回复。按总输出量除以总生成时长计算均速。\n\n基线取图表前 7 天，至少 5 段、200 Token。近 15 分钟至少 3 段、100 Token，且均速比基线低 20% 以上时标记偏慢。")
+                            Text("「模型输出」含推理、工具调用参数和正文。「回复正文」只计可见文本。流式估算不计入历史。\n\n用实际 Token 数除以生成用时，排除工具执行和等待。仅统计至少 0.5 秒的有效片段，连续短片段按用时加权。\n\n基线取图表前 7 天，至少 5 段、200 Token。近 15 分钟至少 3 段、100 Token，且均速比基线低 20% 以上时标记偏慢。")
                                 .frame(width: 270).fixedSize(horizontal: false, vertical: true).padding()
                         }
                 }
@@ -155,7 +174,7 @@ struct GenerationSpeedView: View {
                     Divider()
                     metric("7 天基线", rateText(model.baseline))
                     Divider()
-                    metric("较基线", speedDifference(model.latest, model.baseline))
+                    metric("较基线", speedDifference(model.estimating == true ? nil : model.latest, model.baseline))
                 }
                 .padding(12).frame(height: 73).background(.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 13))
                 HStack {
@@ -164,7 +183,7 @@ struct GenerationSpeedView: View {
                     Text("Token/s · 较基线").font(.callout).foregroundStyle(.secondary)
                 }.padding(.top, 7)
                 VStack(spacing: 2) {
-                    ForEach(report.models) { row in
+                    ForEach(rows) { row in
                         let selected = row.id == model.id
                         Button {
                             modelID = row.id
@@ -177,7 +196,7 @@ struct GenerationSpeedView: View {
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                                 SpeedPlot(values: row.hours.map(\.rate)).frame(width: 51, height: 24)
                                 SpeedReading(value: row.latest).frame(width: 40, alignment: .trailing)
-                                Text(speedDifference(row.latest, row.baseline))
+                                Text(speedDifference(row.estimating == true ? nil : row.latest, row.baseline))
                                     .foregroundStyle(row.slower ? speedWarning : Color.primary)
                                     .frame(width: 58, alignment: .trailing)
                             }
