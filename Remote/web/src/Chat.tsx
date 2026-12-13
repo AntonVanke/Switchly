@@ -1,5 +1,5 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
-import {ArrowUp,Box,Brain,Check,ChevronDown,ChevronLeft,ChevronRight,Command,CornerDownRight,Ellipsis,Folder,Image,Layers,ListChecks,Paperclip,Plus,RefreshCw,Square,SquarePen,X,Zap} from 'lucide-react'
+import {ArrowUp,Box,Brain,Check,ChevronDown,ChevronLeft,ChevronRight,Command,CornerDownRight,Ellipsis,Folder,Image,Layers,ListChecks,ListOrdered,Paperclip,Plus,RefreshCw,Square,SquarePen,X,Zap} from 'lucide-react'
 import {client} from './transport'
 import {type Draft,type Options,type HistoryCache,type Item,running,useHistory,useQuery} from './data'
 import {Status,type Selection, newSelection} from './Conversations'
@@ -8,6 +8,7 @@ import {Code} from './Code'
 import {animate,reducedMotion} from './motion'
 import {Gallery, ThreadMedia} from './Media'
 import {Message, Prompt} from './Items'
+import {StructuredText,toggleNumbers} from './StructuredText'
 import {IconButton, Problem, Row, Sheet, errorText} from './ui'
 
 const modelLabel=(name:string)=>name.replace(/^(GPT-\d+(?:\.\d+)?)-/i,'$1 ')
@@ -61,15 +62,16 @@ function displayItems(items:Item[]){
   return groups
 }
 
-type Props={online:boolean, target:Selection, back:()=>void, draft:Draft, change:(d:Draft)=>void, open:(s:Selection)=>void, refresh:()=>void,
+type Props={online:boolean, target:Selection, back:()=>void, draft:Draft, draftError?:string, change:(d:Draft,expected?:Draft)=>void, open:(s:Selection)=>void, refresh:()=>void,
   host:string, connection:string, device:()=>void, cache:HistoryCache, options:ReturnType<typeof useQuery<Options>>}
-export function Chat({online,target,back,draft,change,open,refresh,cache,options,host,connection,device}:Props){
+export function Chat({online,target,back,draft,draftError,change,open,refresh,cache,options,host,connection,device}:Props){
   const {id:threadId,cwd}=target
   const history=useHistory(threadId,online,cache)
   const project=history.data?.project??target.project
   const [sheet,setSheet]=useState<'more'|'activity'|'model'|'add'|''>('')
   const [activityId,setActivityId]=useState<string>()
   const [working,setWorking]=useState(false)
+  const [occupied,setOccupied]=useState(false)
   const [submitted,setSubmitted]=useState('')
   const [receipt,setReceipt]=useState('')
   const [error,setError]=useState('')
@@ -102,7 +104,9 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
   const status=waiting?.kind==='approval'?'approval':phase
   const active=running(phase)
   const remoteTurn=active&&!history.data?.turnId
-  const blocked=remoteTurn||phase==='waiting'||!!threadId&&!history.synced
+  const queued=history.data?.queued??[]
+  const enqueue=!!history.data?.canQueue&&(remoteTurn||queued.length>0&&!active)
+  const blocked=(remoteTurn&&!enqueue)||phase==='waiting'||!!threadId&&!history.synced
   const ready=!!(draft.text.trim()||draft.files.length)
   const models=options.value?.models||[]
   const current=active||!draft.model?history.data:draft
@@ -111,6 +115,7 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
   const tools=options.value?.tools||[]
   const tool=tools.find(t=>t.id===draft.tool)
   const patch=(d:Partial<Draft>)=>change({...draft,...d})
+  const edit=(text:string)=>patch({text})
   const scrollEnd=()=>{const el=feed.current;if(el){el.scrollTop=el.scrollHeight;follow.current=true;setJump(false)}}
   useLayoutEffect(()=>{
     const ta=text.current!
@@ -173,7 +178,7 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
 
   const run=async(method:string,params:Record<string,unknown>)=>{
     if(working)return
-    setWorking(true);setError('');setReceipt('')
+    setWorking(true);setError('');setReceipt('');setOccupied(false)
     if(method==='send'){
       pending.current={top:text.current!.getBoundingClientRect().top,lastUser:items.findLast(i=>i.kind==='user')?.id}
       follow.current=true
@@ -181,10 +186,17 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
     }
     try {
       const result=await client.request(method,{threadId:threadId||undefined,...params})
+      if(method==='send'&&result.occupied){
+        pending.current=undefined
+        setOccupied(true)
+        void history.refresh()
+        return
+      }
       if(method==='answer')setSubmitted(String(params.requestId))
-      setReceipt(method==='send'?'Mac 已收到消息':method==='answer'?'已提交回答':'已请求停止')
-      if(method==='send'){
-        patch({text:'',files:[],tool:undefined})
+      setReceipt(method==='enqueue'?'已加入原对话队列':method==='queued'?(result.cancelled?'已撤回':'已请求启动'):
+        method==='send'?'Mac 已收到消息':method==='answer'?'已提交回答':'已请求停止')
+      if(method==='send'||method==='enqueue'){
+        change({...draft,text:'',files:[],tool:undefined},draft)
         if(!threadId&&mounted.current&&window.history.state?.chat){
           open({...target,id:result.threadId,sentFrom:pending.current?.top,
             title:draft.text.trim().slice(0,48)||draft.files[0]?.name||'新对话'})
@@ -197,19 +209,20 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
     }catch(e){
       if(method==='send')pending.current=undefined
       setError(errorText(e))
-      if(method==='answer')void history.refresh()
+      if(method!=='stop')void history.refresh()
     }
     finally {setWorking(false)}
   }
-  const send=async()=>{
+  const send=async(queue=enqueue)=>{
     if(!ready||working||!online||blocked)return
     setWorking(true)
     try {
       const files=await Promise.all(draft.files.map(encode))
       if(!mounted.current)return
-      await run('send',{
+      await run(queue?'enqueue':'send',{
         text:draft.text.trim(), files:files.length?files:undefined, cwd:threadId?undefined:cwd,
-        ...(active?{}:{model:draft.model,depth:draft.depth,fast:draft.fast,tool:draft.tool})
+        ...(queue?{tool:draft.tool}:{queueSupported:true,expectedTurnId:active?history.data?.turnId:undefined}),
+        ...(active||queue?{}:{model:draft.model,depth:draft.depth,fast:draft.fast,tool:draft.tool})
       })
     }catch(e){setError(errorText(e));setWorking(false)}
   }
@@ -273,7 +286,7 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
               <ListChecks/><span className="txt">{activityTitle(group)}</span><ChevronRight/>
             </button>
             <Gallery files={group.filter(row=>row.category==='image'&&row.resource)
-              .map((row,n)=>({name:'图片 '+(n+1),resource:row.resource}))}/>
+              .map((row,n)=>({name:'图片 '+(n+1),resource:row.resource,picture:'view/'+row.id}))}/>
           </div>
           if(i.kind==='question'||i.kind==='approval')return <Prompt item={i} key={i.requestId||i.id} disabled={!online||working||!history.synced||i.requestId===submitted}
             answer={a=>void run('answer',{requestId:i.requestId,...a})}/>
@@ -293,24 +306,38 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
         {jump&&<IconButton kind="round jump" label="回到最新消息" icon={ChevronDown} onClick={()=>moveTo(feed.current!.scrollHeight)}/>}
         {working&&<div role="status" className="notice live">等待 Mac 确认…</div>}
         {receipt&&!error&&<div role="status" className="notice live"><Check/>{receipt}</div>}
-        {error&&<Problem message={error}/>}
+        {(error||draftError)&&<Problem message={error||draftError!}/>}
+        {!working&&occupied&&ready&&!enqueue&&<div role="status" className="notice">
+          <span className="grow">Mac 正占用原对话，排队将沿用原模型</span>
+          <button className="link" disabled={blocked||!online} onClick={()=>void send(true)}>排队发送</button>
+        </div>}
+        {!working&&!!queued.length&&<div className="notice live">
+          <span className="grow">待执行 · {queued.length} 条</span>
+          {!active&&<button className="link" disabled={blocked||!online}
+            onClick={()=>void run('queued',{action:'start',token:queued[0]})}>尝试启动</button>}
+          <button className="link" disabled={!online||!history.synced}
+            onClick={()=>void run('queued',{action:'cancel',token:queued.at(-1)})}>{queued.length>1?'撤回末条':'撤回'}</button>
+        </div>}
         <div className="composer">
           <input type="file" ref={fileInput} hidden multiple onChange={e=>addFiles(e.target.files)}/>
           {(draft.files.length>0||tool)&&<div className="picks">
             {draft.files.map((f,k)=><Attachment file={f} key={k} remove={()=>patch({files:draft.files.filter((_,i)=>i!==k)})}/>)}
             {tool&&<button className="toolChip" onClick={()=>patch({tool:undefined})}><Command/><span className="txt">{tool.name}</span><X/></button>}
           </div>}
-          <textarea ref={text} rows={1} value={draft.text} disabled={working} aria-label="消息" onChange={e=>patch({text:e.target.value})}
-            placeholder={!online||remoteTurn?'写下草稿…':phase==='waiting'?'补充消息…':active?'引导当前任务…':'和 ChatGPT 对话…'}
+          <StructuredText inputRef={text} rows={1} value={draft.text} disabled={working} aria-label="消息" edit={edit}
+            placeholder={!online?'写下草稿…':enqueue?'排到原对话的下一轮…':remoteTurn?'写下草稿…':phase==='waiting'?'补充消息…':active?'引导当前任务…':'和 ChatGPT 对话…'}
             onKeyDown={e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.nativeEvent.isComposing){e.preventDefault();void send()}}}/>
           <div className="tools">
             <IconButton icon={Plus} label="附件与插件" disabled={working} onClick={()=>setSheet('add')}/>
+            <button type="button" className="ic numbers" aria-label="有序列表" disabled={working}
+              onMouseDown={e=>e.preventDefault()} onClick={()=>toggleNumbers(text.current!,edit)}><ListOrdered/></button>
             <div className="grow"/>
             <button className="model" onClick={()=>setSheet('model')} disabled={working} aria-label="模型、速度和思考深度">
               <span className="txt">{modelLabel(modelName||'模型')}</span>{current?.fast&&<Zap/>}{current?.depth&&<i>{normalizeDepth(current.depth)}</i>}<ChevronDown/>
             </button>
-            {active&&!ready&&!remoteTurn?<IconButton kind="circle stop" icon={Square} label="停止执行" disabled={working||!online||blocked} onClick={stop}/>
-              :<IconButton kind="circle send" icon={working?RefreshCw:active?CornerDownRight:ArrowUp} label={active?'发送引导':'发送'} onClick={send} disabled={!online||!ready||working||blocked}/>}
+            {enqueue&&ready?<button className="queueSend" onClick={()=>void send(true)} disabled={!online||working||blocked}>排队发送</button>
+              :active&&!ready&&!remoteTurn?<IconButton kind="circle stop" icon={Square} label="停止执行" disabled={working||!online||blocked} onClick={stop}/>
+              :<IconButton kind="circle send" icon={working?RefreshCw:active?CornerDownRight:ArrowUp} label={active?'发送引导':'发送'} onClick={()=>void send()} disabled={!online||!ready||working||blocked}/>}
           </div>
         </div>
       </div>

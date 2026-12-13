@@ -17,6 +17,8 @@ struct RemoteCodexChecks {
         if local, CommandLine.arguments.contains("proxy") { return }
         var subscribed = false
         var sent = false
+        var queued: [Object] = []
+        var queueStarted = false
         let fixture = FileManager.default.fileExists(atPath: "state_5.sqlite")
         func open() -> Bool { FileManager.default.fileExists(atPath: "active-fixture") }
         while let line = readLine() {
@@ -44,6 +46,10 @@ struct RemoteCodexChecks {
             case "project/list": result = ["data": [["id": "example", "name": "测试项目"]]]
             case "thread/list": result = ["data": [t], "nextCursor": "more"]
             case "thread/start", "thread/read", "thread/resume":
+                if method == "thread/resume", FileManager.default.fileExists(atPath: "writer") {
+                    try write(["id":id,"error":["code":-32600,"message":"thread \(thread) already has an active writer"]])
+                    continue
+                }
                 if method != "thread/read", local {
                     precondition((p["config"] as? [String: Int])?["thread_unload_delay_secs"] == 0)
                     precondition(!subscribed)
@@ -52,6 +58,28 @@ struct RemoteCodexChecks {
                 var copy = t
                 if open() { copy["status"] = ["type": "active"] }
                 result = ["thread": copy]
+            case "thread/queue/add":
+                let key = p["clientUserMessageId"] as! String
+                precondition(UUID(uuidString:key) != nil && p["threadId"] as? String == thread)
+                let row: Object = ["clientUserMessageId":key, "id":"queued-" + key, "input":p["input"]!]
+                queued.append(row)
+                result = ["queuedSubmission":row]
+            case "thread/queue/delete":
+                let before = queued.count
+                queued.removeAll { $0["id"] as? String == p["queuedSubmissionId"] as? String }
+                result = ["deleted":queued.count < before]
+            case "thread/queue/list":
+                if subscribed, !queued.isEmpty {
+                    precondition(!queueStarted)
+                    queueStarted = true
+                    queued.removeFirst()
+                    try write(["id":id,"result":["data":queued]])
+                    Thread.sleep(forTimeInterval: 0.08)
+                    try write(["method":"turn/started","params":["threadId":thread,"turn":["id":turn]]])
+                    sent = true
+                    continue
+                }
+                result = ["data":queued]
             case "thread/unsubscribe":
                 precondition(local && subscribed && p["threadId"] as? String == thread)
                 subscribed = false
@@ -185,9 +213,37 @@ struct RemoteCodexChecks {
         try activityMetadata()
         try await media(scratch)
         try await releaseFixture(scratch)
+        try await queueFixture(scratch)
+        try groupedReplies()
         try await desktopFixture(scratch, active: false)
         try await desktopFixture(scratch, active: true)
         print("RemoteCodex synthetic checks passed")
+    }
+
+    private static func groupedReplies() throws {
+        typealias Content = RemoteCodexContent
+        let questions: [Object] = [
+            ["id": "0", "question": "设备？", "options": [["label": "手机"], ["label": "Mac"]]],
+            ["id": "1", "question": "操作？", "options": [["label": "发送"], ["label": "查看"]]]
+        ]
+        let replies = try Content.replies(questions: questions, answers: ["1": ["发送", "带图片"], "0": ["手机"]])
+        precondition(replies.map(\.text) == ["手机", "发送\n带图片"])
+        precondition(replies.map(\.isOption) == [true, false])
+        func message(_ call: String, _ values: [Content.Reply]) throws -> Object {
+            let text = try Content.replyText(call: call, replies: values)
+            return ["type": "userMessage", "content": [["type": "text", "text": text]]]
+        }
+        let valid = try message("call_cards", replies)
+        let other = try message("call_other", replies)
+        let partial = try message("call_cards", [replies[0]])
+        let swapped = try message("call_cards", replies.reversed())
+        precondition(Content.received(replies, call: "call_cards", in: [other, valid]))
+        precondition(!Content.received(replies, call: "call_cards", in: [partial, partial, other]))
+        precondition(!Content.received(replies, call: "call_cards", in: [swapped]))
+        for invalid in [["0": ["手机"]], ["0": [""], "1": ["发送"]], ["0": ["其他", "备注"], "1": ["发送"]]] {
+            do { _ = try Content.replies(questions: questions, answers: invalid); preconditionFailure() }
+            catch RemoteCodexError.detail {}
+        }
     }
 
     @MainActor private static func waitForRelease(in folder: URL) async throws {
@@ -220,6 +276,42 @@ struct RemoteCodexChecks {
             preconditionFailure()
         } catch RemoteCodexError.rpc(-32600) {}
         try await waitForRelease(in: folder)
+    }
+
+    @MainActor private static func queueFixture(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("queue")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let writer = folder.appendingPathComponent("writer")
+        try Data().write(to: writer)
+        try Data().write(to: folder.appendingPathComponent("standalone"))
+        let bridge = RemoteCodex(program: URL(fileURLWithPath: CommandLine.arguments[0]), home: folder) { _ in }
+        defer { bridge.stop() }
+        func call(_ method: String, _ params: Object = [:]) async throws -> Object {
+            var body = params
+            body["threadId"] = thread
+            return try await bridge.handle(["method":method,"params":body])
+        }
+        let blocked = try await call("send", ["text":"补充", "queueSupported":true])
+        precondition(blocked["occupied"] as? Bool == true)
+        let initial = try await call("thread")
+        precondition(initial["canQueue"] as? Bool == true && initial["queued"] == nil)
+        let token = try await call("enqueue", ["text":"补充"])["queued"] as! String
+        let page = try await call("thread")
+        precondition(page["queued"] as? [String] == [token])
+        do {
+            _ = try await call("queued", ["token":"other", "action":"cancel"])
+            preconditionFailure()
+        } catch RemoteCodexError.detail {}
+        let cancelled = try await call("queued", ["token":token, "action":"cancel"])
+        precondition(cancelled["cancelled"] as? Bool == true)
+        let pending = try await call("enqueue", ["text":"执行"])["queued"] as! String
+        try FileManager.default.removeItem(at: writer)
+        _ = try await call("queued", ["token":pending,"action":"start"])
+        precondition(bridge.hasStandaloneWork)
+        _ = try await call("stop", ["turnId":turn])
+        try await waitForRelease(in: folder)
+        let finished = try await call("thread")
+        precondition(!bridge.hasStandaloneWork && finished["queued"] == nil)
     }
 
     @MainActor static func desktopFixture(_ root: URL, active: Bool) async throws {
@@ -297,7 +389,8 @@ struct RemoteCodexChecks {
             precondition(!bridge.hasStandaloneWork)
         }
         do { _ = try await call("answer",args); preconditionFailure() } catch RemoteCodexError.detail {}
-        let reply = try RemoteCodexContent.replyText(call:"call_fixture",questions:[q],answers:["0":["手机"]])
+        let replies = try RemoteCodexContent.replies(questions: [q], answers: ["0": ["手机"]])
+        let reply = try RemoteCodexContent.replyText(call: "call_fixture", replies: replies)
         let history = RemoteCodexContent.transcript([
             ["id":"call_fixture","type":"agentMessage","text":"","questions":message["questions"]!],
             ["id":"u","type":"userMessage","content":[["type":"text","text":reply]]]
@@ -317,6 +410,17 @@ struct RemoteCodexChecks {
         let picture = URL(fileURLWithPath: "Remote/web/public/icon-192.png")
         let data = try Data(contentsOf: picture)
         let encoded = "data:image/png;base64," + data.base64EncodedString()
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        let local = RemoteCodexResources(home: root, userHome: root.path)
+        let file = documents.appendingPathComponent("receipt.png")
+        let docKey = local.image(["path":file.path], thread:thread)!
+        let deferred = try await local.fetch(["threadId":thread,"key":docKey,"automatic":true])
+        precondition(deferred["tap"] as? Bool == true && deferred["src"] == nil)
+        try data.write(to: file)
+        let pressed = try await local.fetch(["threadId":thread,"key":docKey,"full":true])
+        precondition(pressed["src"] as? String == encoded && pressed["thumbnail"] as? String != nil)
+        precondition(DesktopProjects.normalized("/a//b/.././c/") == "/a/c")
         precondition(RemoteCodexContent.clip("截图", 4) == "截…")
         precondition(RemoteCodexContent.clip("截图", 1) == "…")
         let wrapped = """

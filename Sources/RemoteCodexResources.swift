@@ -23,9 +23,12 @@ final class RemoteCodexResources {
     private var order = [String]()
     private var bytes = 0
     private let root: URL
+    private let documents: [String]
+    private var openedDocuments = false
 
-    init(home: URL) {
+    init(home: URL, userHome: String = NSHomeDirectory()) {
         root = home.appendingPathComponent("visualizations").standardizedFileURL.resolvingSymlinksInPath()
+        documents = [userHome + "/Documents/", userHome + "/Library/Mobile Documents/com~apple~CloudDocs/Documents/"]
     }
 
     func clear() {
@@ -82,7 +85,8 @@ final class RemoteCodexResources {
 
     func preview(_ path: String, thread: String) -> String? {
         guard UUID(uuidString: thread) != nil, path.hasPrefix("/"), path.utf8.count < 4096 else { return nil }
-        let file = URL(fileURLWithPath: path).standardizedFileURL
+        guard path.hasSuffix(".html") else { return nil }
+        let file = URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL
         let directory = file.deletingLastPathComponent()
         guard file.pathExtension == "html", directory.lastPathComponent == thread,
               file.path.hasPrefix(root.path + "/"), file.resolvingSymlinksInPath().path == file.path,
@@ -98,16 +102,29 @@ final class RemoteCodexResources {
         }
         let full = params["full"] as? Bool == true
         let source = entry.source
+        if case .file(let path) = source, isDocument(path) {
+            if !openedDocuments && !full && params["automatic"] as? Bool == true { return ["tap": true] }
+            let pair = try await Task.detached(priority: .userInitiated) {
+                let url = URL(fileURLWithPath: path, isDirectory: false)
+                let data = try Self.read(url, limit: 40 << 20, document: true)
+                return (try Self.render(data, full: full), full ? try? Self.render(data, full: false) : nil)
+            }.value
+            guard entries[token] != nil else { throw RemoteCodexError.disconnected }
+            openedDocuments = true
+            var response: Object = ["src": pair.0]
+            response["thumbnail"] = pair.1
+            return response
+        }
         let result = try await Task.detached(priority: full ? .userInitiated : .utility) {
             switch source {
             case .text(let value): return ("text", value)
             case .preview(let url):
                 guard url.resolvingSymlinksInPath().path == url.path,
-                      let data = Self.read(url, limit: 1_048_576), let html = String(data: data, encoding: .utf8) else {
+                      let data = try Self.read(url, limit: 1_048_576), let html = String(data: data, encoding: .utf8) else {
                     throw RemoteCodexError.detail("预览文件已不可用")
                 }
                 return ("html", html)
-            case .file(let path): return ("src", try Self.render(Self.read(URL(fileURLWithPath: path), limit: 40 << 20), full: full))
+            case .file(let path): return ("src", try Self.render(Self.read(URL(fileURLWithPath: path, isDirectory: false), limit: 40 << 20), full: full))
             case .encoded(let value): return ("src", try Self.render(Data(base64Encoded: value), full: full))
             }
         }.value
@@ -115,8 +132,16 @@ final class RemoteCodexResources {
         return [result.0: result.1]
     }
 
-    private static func read(_ url: URL, limit: Int) -> Data? {
+    private func isDocument(_ path: String) -> Bool {
+        let normalized = DesktopProjects.normalized(path).lowercased()
+        return documents.contains { normalized.hasPrefix($0.lowercased()) }
+    }
+
+    private static func read(_ url: URL, limit: Int, document: Bool = false) throws -> Data? {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if fd < 0, document, errno == EPERM || errno == EACCES {
+            throw RemoteCodexError.detail("在 Mac「隐私与安全性 → 文件与文件夹」允许 Switchly 访问文稿")
+        }
         guard fd >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }

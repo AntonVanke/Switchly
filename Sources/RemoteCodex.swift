@@ -45,6 +45,7 @@ final class RemoteCodex {
     private var tools: [String: String] = [:]
     private var models: [String: Object] = [:]
     private var sending: Set<String> = []
+    private var queued = [String: [String]]()
     private var attached: Set<String> = []
     private var releasing = [String: Task<Void, Never>]()
     var completedTurns = [String: String]()
@@ -178,7 +179,13 @@ final class RemoteCodex {
         case "threads": return try await list(session, params)
         case "thread": return try await history(session, params)
         case "options": return try await options(session)
-        case "send": return try await send(session, params)
+        case "send":
+            do { return try await send(session, params) }
+            catch RemoteCodexError.occupied where params["queueSupported"] as? Bool == true {
+                return ["occupied": true]
+            }
+        case "enqueue": return try await enqueue(session, params)
+        case "queued": return try await queuedAction(session, params)
         case "answer":
             if let key = params["requestId"] as? String, cards[key] != nil {
                 return try await answerDesktop(session, params, key: key)
@@ -325,7 +332,14 @@ final class RemoteCodex {
         if let task = releasing[id] { await task.value }
         guard session === connection else { throw RemoteCodexError.disconnected }
         guard !attached.contains(id) else { return }
-        let response = try await session.call("thread/resume", subscription(["threadId": id, "excludeTurns": true]))
+        let args = subscription(["threadId": id, "excludeTurns": true])
+        let response: Object
+        do { response = try await session.call("thread/resume", args) }
+        catch RemoteCodexError.occupied where sending.contains(id) {
+            try await Task.sleep(for: .milliseconds(350))
+            guard connection === session else { throw RemoteCodexError.disconnected }
+            response = try await session.call("thread/resume", args)
+        }
         guard (response["thread"] as? Object)?["id"] as? String == id else {
             throw RemoteCodexError.detail("无法连接原会话")
         }
@@ -362,8 +376,8 @@ final class RemoteCodex {
         }
     }
 
-    private func startTurn(_ session: RemoteCodexSession, id: String, args: Object) async throws -> String {
-        let response = try await session.call("turn/start", args)
+    private func startTurn(_ session: RemoteCodexSession, id: String, args: Object, queued: Bool = false) async throws -> String {
+        let response = try await session.call(queued ? "thread/queue/start" : "turn/start", args)
         guard session === connection, let turn = (response["turn"] as? Object)?["id"] as? String else {
             throw RemoteCodexError.detail("请刷新对话，核对任务是否已开始")
         }
@@ -384,6 +398,7 @@ final class RemoteCodex {
     private func history(_ session: RemoteCodexSession, _ params: Object) async throws -> Object {
         let id = try validatedID(params)
         let first = params["cursor"] == nil
+        if first, queued[id] != nil { _ = try? await pendingQueue(session, id) }
         if first { await follow([id]) }
         let timeline = first ? await monitor.timeline(id) : nil
         var serviceCalls: [String: String] = [:]
@@ -502,6 +517,8 @@ final class RemoteCodex {
         page["turnId"] = turns[id]
         if first {
             let options = configurations[id]
+            page["canQueue"] = true
+            page["queued"] = queued[id]
             page["model"] = timeline?.model ?? options?["model"] as? String
             page["fast"] = timeline?.fast ?? options?["fast"] as? Bool
             page["depth"] = timeline?.depth ?? options?["depth"] as? String
@@ -563,6 +580,19 @@ final class RemoteCodex {
         return ["models": available, "tools": catalog.sorted { $0.value < $1.value }.map { ["id": $0.key, "name": $0.value] }]
     }
 
+    private func messageInputs(_ params: Object) throws -> [Object] {
+        let text = (params["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var inputs: [Object] = []
+        if !text.isEmpty { inputs.append(["type": "text", "text": text, "text_elements": [String]()]) }
+        if let tool = params["tool"] as? String, !tool.isEmpty {
+            guard let name = tools[tool] else { throw RemoteCodexError.detail("请重新选择工具") }
+            inputs.append(["type": "mention", "name": name, "path": tool])
+        }
+        inputs += try Content.attachmentInputs(params["files"] as? [Object] ?? [], root: uploads)
+        guard !inputs.isEmpty else { throw RemoteCodexError.detail("请输入消息或添加文件") }
+        return inputs
+    }
+
     private func send(_ session: RemoteCodexSession, _ params: Object) async throws -> Object {
         let existingID = params["threadId"] as? String
         let key = existingID ?? "new"
@@ -575,16 +605,7 @@ final class RemoteCodex {
                 releaseIfIdle(id)
             }
         }
-        let text = (params["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var inputs: [Object] = []
-        if !text.isEmpty { inputs.append(["type": "text", "text": text, "text_elements": [String]()]) }
-        if let tool = params["tool"] as? String, !tool.isEmpty {
-            guard let name = tools[tool] else { throw RemoteCodexError.detail("请重新选择工具") }
-            inputs.append(["type": "mention", "name": name, "path": tool])
-        }
-        inputs += try Content.attachmentInputs(params["files"] as? [Object] ?? [], root: uploads)
-        guard !inputs.isEmpty else { throw RemoteCodexError.detail("请输入消息或添加文件") }
-
         var options: Object = [:]
         if let model = params["model"] as? String, !model.isEmpty {
             guard let supported = models[model] else { throw RemoteCodexError.detail("请刷新模型列表") }
@@ -603,6 +624,7 @@ final class RemoteCodex {
         if existingID != nil {
             id = try validatedID(params)
             if turns[id] == nil, let timeline = await monitor.timeline(id), timeline.open {
+                if !sharedDaemon, params["queueSupported"] as? Bool == true { throw RemoteCodexError.occupied }
                 guard sharedDaemon else { throw RemoteCodexError.detail("任务正在桌面执行，可在提问卡片中回答") }
                 try await attachRunning(session, id, expected: timeline.turn)
             }
@@ -610,12 +632,18 @@ final class RemoteCodex {
             if !attached.contains(id) {
                 let latest = try await latestTurn(session, id)
                 if latest?["status"] as? String == "inProgress", !sharedDaemon {
+                    if params["queueSupported"] as? Bool == true { throw RemoteCodexError.occupied }
                     throw RemoteCodexError.detail("该任务正在另一个客户端执行，请在 Mac 上引导")
                 }
                 try await attach(session, id)
                 if latest?["status"] as? String == "inProgress" { turns[id] = latest?["id"] as? String }
             }
+            if let expected = params["expectedTurnId"] as? String, turns[id] != expected {
+                throw RemoteCodexError.detail("原任务已更新，请核对后再发送")
+            }
+            inputs = try messageInputs(params)
         } else {
+            inputs = try messageInputs(params)
             let cwd = params["cwd"] as? String ?? ""
             var args: Object = [:]
             if !cwd.isEmpty {
@@ -654,6 +682,92 @@ final class RemoteCodex {
 }
 
 extension RemoteCodex {
+    private func updateQueue(_ id: String, _ ids: [String]) {
+        guard (queued[id] ?? []) != ids else { return }
+        queued[id] = ids.isEmpty ? nil : ids
+        changed(id)
+        emit(["event": "thread", "threadId": id, "refresh": true])
+    }
+
+    private func pendingQueue(_ session: RemoteCodexSession, _ id: String) async throws -> [String] {
+        let previous = queued[id] ?? []
+        let result = try await session.call("thread/queue/list", ["threadId": id, "limit": 5], timeout: .seconds(5))
+        guard let rows = result["data"] as? [Object], session === connection else { throw RemoteCodexError.disconnected }
+        let pending = rows.compactMap { $0["id"] as? String }
+        if result["nextCursor"] as? String == nil, queued[id] == previous {
+            updateQueue(id, previous.filter(pending.contains))
+        }
+        return pending
+    }
+
+    private func enqueue(_ session: RemoteCodexSession, _ params: Object) async throws -> Object {
+        let id = try validatedID(params)
+        guard sending.insert(id).inserted else { throw RemoteCodexError.detail("正在发送") }
+        defer { sending.remove(id); releaseIfIdle(id) }
+        guard !prompts.values.contains(where: { $0.thread == id }), !cards.values.contains(where: { $0.thread == id }) else {
+            throw RemoteCodexError.detail("请先回答当前提问")
+        }
+        let messageID = UUID().uuidString.lowercased()
+        let reply = try await session.call("thread/queue/add", [
+            "threadId": id, "clientUserMessageId": messageID, "input": try messageInputs(params)
+        ])
+        guard let item = reply["queuedSubmission"] as? Object, item["clientUserMessageId"] as? String == messageID,
+              let token = item["id"] as? String else {
+            throw RemoteCodexError.detail("请在 Mac 核对队列后再发送")
+        }
+        updateQueue(id, (queued[id] ?? []) + [token])
+        return ["threadId": id, "queued": token]
+    }
+
+    private func queuedAction(_ session: RemoteCodexSession, _ params: Object) async throws -> Object {
+        let id = try validatedID(params)
+        guard let token = params["token"] as? String, queued[id]?.contains(token) == true else {
+            throw RemoteCodexError.detail("队列已更新，请查看原对话")
+        }
+        guard sending.insert(id).inserted else { throw RemoteCodexError.detail("正在发送") }
+        defer { sending.remove(id); releaseIfIdle(id) }
+        let args: Object = ["threadId": id, "queuedSubmissionId": token]
+        if params["action"] as? String == "cancel" {
+            let result = try await session.call("thread/queue/delete", args)
+            guard result["deleted"] as? Bool == true else { throw RemoteCodexError.detail("消息已离开队列") }
+            updateQueue(id, (queued[id] ?? []).filter { $0 != token })
+            return ["cancelled": true]
+        }
+        guard params["action"] as? String == "start", turns[id] == nil,
+              try await pendingQueue(session, id).first == token else {
+            throw RemoteCodexError.detail("前面还有任务，请等待原对话执行")
+        }
+        let previous = try await latestTurn(session, id)
+        guard previous?["status"] as? String != "inProgress" else {
+            throw RemoteCodexError.detail("原任务仍在执行")
+        }
+        let completed = completedTurns[id]
+        try await attach(session, id)
+        // Resume can dequeue the message before the first turn/started event arrives.
+        if turns[id] == nil, completedTurns[id] == completed {
+            let remaining = try await pendingQueue(session, id)
+            if remaining.first == token, turns[id] == nil, completedTurns[id] == completed {
+                do { _ = try await startTurn(session, id: id, args: args, queued: true) }
+                catch RemoteCodexError.rpc(let code) {
+                    if try await pendingQueue(session, id).contains(token) { throw RemoteCodexError.rpc(code) }
+                }
+            }
+            for _ in 0..<40 {
+                if turns[id] != nil || completedTurns[id] != completed { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            if turns[id] == nil, completedTurns[id] == completed {
+                guard let latest = try await latestTurn(session, id), let next = latest["id"] as? String,
+                      next != previous?["id"] as? String else {
+                    throw RemoteCodexError.detail("未确认任务启动，请刷新原对话")
+                }
+                if latest["status"] as? String == "inProgress", completedTurns[id] != next { turns[id] = next }
+            }
+        }
+        updateQueue(id, (queued[id] ?? []).filter { $0 != token })
+        return ["threadId": id]
+    }
+
     private func attachRunning(_ session: RemoteCodexSession, _ id: String, expected: String?) async throws {
         guard sharedDaemon, let expected,
               let thread = try await session.call("thread/read", ["threadId": id, "includeTurns": false])["thread"] as? Object,
@@ -675,8 +789,9 @@ extension RemoteCodex {
             sending.remove(id)
             releaseIfIdle(id)
         }
-        let text = try Content.replyText(call: card.call, questions: card.questions, answers: answers)
-        let answer = card.questions.indices.map { answers[String($0)]?.joined(separator: "\n") ?? "" }.joined(separator: "\n")
+        let replies = try Content.replies(questions: card.questions, answers: answers)
+        let text = try Content.replyText(call: card.call, replies: replies)
+        let answer = replies.map(\.text).joined(separator: "\n")
         func current() async throws -> DesktopTimeline {
             guard let snapshot = await monitor.timeline(id), snapshot.turn == card.turn, snapshot.questions.contains(card.call),
                   cards[key] != nil, connection === session else { throw stale }
@@ -707,6 +822,7 @@ extension RemoteCodex {
         if snapshot.open && turns[id] == nil && sharedDaemon {
             do { try await attachRunning(session, id, expected: card.turn) }
             catch RemoteCodexError.detail { }
+            catch RemoteCodexError.occupied { }
         }
         if let turn = turns[id] {
             guard turn == card.turn else { throw stale }
@@ -715,18 +831,16 @@ extension RemoteCodex {
             guard desktopAnswersEnabled else {
                 throw RemoteCodexError.detail("请在 Mac 的「手机控制」开启「允许手机操作桌面提问卡片」")
             }
-            guard card.questions.count == 1, let question = card.questions.first,
-                  let title = question["question"] as? String, answers["0"]?.count == 1 else {
-                throw RemoteCodexError.detail("请在 Mac 上提交多题或带补充说明的回答")
+            try await DesktopQuestionControl.submit(home: home, thread: id, replies: replies) {
+                guard self.desktopAnswersEnabled, try await current().open else { throw stale }
             }
-            let option = (question["options"] as? [Object] ?? []).contains { $0["label"] as? String == answer }
-            try await DesktopQuestionControl.submit(home: home, thread: id, question: title, text: answer, option: option)
             var received = false
             for _ in 0..<30 {
                 try await Task.sleep(for: .milliseconds(160))
-                if let fresh = await monitor.timeline(id), fresh.items.contains(where: { item in
-                    Content.questionReplies(item)?.contains(where: { $0.call == card.call && $0.text == answer }) == true
-                }) { received = true; break }
+                if let fresh = await monitor.timeline(id), Content.received(replies, call: card.call, in: fresh.items) {
+                    received = true
+                    break
+                }
             }
             guard received else { throw RemoteCodexError.detail("尚未收到桌面回执，请查看原对话") }
         } else {

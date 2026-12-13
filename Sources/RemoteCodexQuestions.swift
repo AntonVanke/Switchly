@@ -7,6 +7,12 @@ extension RemoteCodexContent {
         let text: String
     }
 
+    struct Reply {
+        let question: String
+        let text: String
+        let isOption: Bool
+    }
+
     static let opening = "<send_user_message_question_reply>"
     static let closing = "</send_user_message_question_reply>"
 
@@ -77,17 +83,40 @@ extension RemoteCodexContent {
         return results
     }
 
-    static func replyText(call: String, questions: [Object], answers: [String: [String]]) throws -> String {
-        var records: [[String: String]] = []
-        for (index, question) in questions.enumerated() {
+    static func replies(questions: [Object], answers: [String: [String]]) throws -> [Reply] {
+        guard !questions.isEmpty, questions.count == answers.count else {
+            throw RemoteCodexError.detail("请回答所有问题")
+        }
+        return try questions.map { question in
             guard let key = question["id"] as? String, let title = question["question"] as? String,
                   let choices = answers[key], !choices.isEmpty, choices.count <= 2,
                   choices.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.utf8.count <= 32_000 }) else {
                 throw RemoteCodexError.detail("请回答所有问题")
             }
+            let option = (question["options"] as? [Object] ?? []).contains { $0["label"] as? String == choices[0] }
+            guard choices.count == 1 || option else { throw RemoteCodexError.detail("请核对回答选项") }
+            return Reply(question: title, text: choices.joined(separator: "\n"), isOption: option && choices.count == 1)
+        }
+    }
+
+    static func received(_ replies: [Reply], call: String, in items: [Object]) -> Bool {
+        var matched = Set<Int>()
+        for item in items {
+            guard let answers = questionReplies(item) else { continue }
+            for answer in answers where answer.call == call {
+                guard replies.indices.contains(answer.index), replies[answer.index].text == answer.text else { return false }
+                matched.insert(answer.index)
+            }
+        }
+        return !replies.isEmpty && matched.count == replies.count
+    }
+
+    static func replyText(call: String, replies: [Reply]) throws -> String {
+        var records: [[String: String]] = []
+        for (index, reply) in replies.enumerated() {
             let data = try JSONSerialization.data(withJSONObject: ["request_user_input_async", call, index] as [Any])
-            records.append(["questionItemId": String(decoding: data, as: UTF8.self), "question": title,
-                            "answer": choices.joined(separator: "\n")])
+            records.append(["questionItemId": String(decoding: data, as: UTF8.self), "question": reply.question,
+                            "answer": reply.text])
         }
         let data = try JSONSerialization.data(withJSONObject: records, options: [.withoutEscapingSlashes, .sortedKeys])
         let json = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "<", with: "\\u003c")

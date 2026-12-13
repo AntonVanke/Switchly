@@ -1,3 +1,5 @@
+import {DeviceStorage} from './storage.ts'
+
 type Message = Record<string, any>
 type Status = 'unpaired'|'connecting'|'offline'|'waiting'|'online'|'duplicate'|'error'
 type Pending = {resolve:(value:any)=>void;reject:(reason:Error)=>void;timer:number}
@@ -59,6 +61,7 @@ class Session {
 
 class RemoteClient {
   status:Status='unpaired'
+  local?:DeviceStorage
   private ws?:WebSocket
   private active?:Session
   private generation=0
@@ -87,7 +90,10 @@ class RemoteClient {
   }
   async unpair(){
     this.disconnect()
+    const local=this.local
+    this.local=undefined
     await keyStore(null)
+    await local?.remove().catch(()=>{})
     if(navigator.userAgent.includes('SwitchlyAndroid/'))location.assign('switchly://unpaired')
     this.set('unpaired')
   }
@@ -115,6 +121,11 @@ class RemoteClient {
     const secret=await crypto.subtle.importKey('raw',bytes,{name:'HMAC',hash:'SHA-256'},false,['verify','sign'])
     bytes.fill(0)
     this.disconnect()
+    const previous=await keyStore()
+    const local=await DeviceStorage.create(secret)
+    const old=this.local??(previous?await DeviceStorage.create(previous):undefined)
+    if(old&&local.id!==old.id)await old.remove().catch(()=>{})
+    this.local=local
     await keyStore(secret)
     await this.connect()
   }
@@ -131,7 +142,10 @@ class RemoteClient {
     try{
       const secret=await keyStore()
       if(epoch!==this.generation)return
-      if(!secret){this.set('unpaired');return}
+      if(!secret){this.local=undefined;this.set('unpaired');return}
+      const local=await DeviceStorage.create(secret)
+      if(epoch!==this.generation)return
+      if(this.local?.id!==local.id)this.local=local
       const channel=Array.from(new Uint8Array(await sign(secret,0)),x=>x.toString(16).padStart(2,'0')).join('')
       if(epoch!==this.generation)return
       const socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws')

@@ -84,7 +84,7 @@ struct RemoteSettingsView: View {
             Toggle("允许手机操作桌面提问卡片",
                    isOn: Binding(get: { model.remote.desktopAnswersEnabled }, set: { model.setDesktopAnswers($0) }))
             HStack {
-                Text("需要辅助功能权限，仅操作当前对话的选项和提交按钮。")
+                Text("需辅助功能权限。请在 Mac 前台显示原对话的第一题。")
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 if remote.desktopAnswersEnabled { Button("辅助功能设置…", action: model.showAccessibility) }

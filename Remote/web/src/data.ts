@@ -14,7 +14,7 @@ export type Item = {
 }
 export type History = {
   items:Item[], state:Phase, turnId?:string, cursor?:string, project?:string, revision?:string,
-  model?:string, fast?:boolean, depth?:string
+  model?:string, fast?:boolean, depth?:string, canQueue?:boolean, queued?:string[]
 }
 export type Options = {models:{id:string, name:string, depths:string[], fast:boolean, isDefault?:boolean}[], tools:{id:string, name:string}[]}
 export type Unit = '5h'|'7d'|'month'

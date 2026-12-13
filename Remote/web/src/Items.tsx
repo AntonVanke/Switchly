@@ -8,6 +8,7 @@ import {Problem} from './ui'
 import {animate,reducedMotion,usePromptStep} from './motion'
 import {Code} from './Code'
 import {Gallery,ImageItem,Preview} from './Media'
+import {StructuredText} from './StructuredText'
 
 const labels:Record<string,string>={
   accept:'允许本次', acceptForSession:'本次会话允许', decline:'拒绝', cancel:'取消本次执行',
@@ -85,7 +86,7 @@ export function Prompt({item,disabled,answer}:Props) {
       const updated=selected.includes(label)?selected.filter(x=>x!==label):q.multi?[...selected,label]:[label]
       setChoices({...choices,[q.id]:updated})
     }}/>
-    <textarea rows={1} aria-label="输入回答" className="field" placeholder={placeholder} value={note} onChange={e=>setNotes({...notes,[q.id]:e.target.value})}/>
+    <StructuredText rows={1} aria-label="输入回答" className="field" placeholder={placeholder} value={note} edit={v=>setNotes({...notes,[q.id]:v})}/>
     <div className="cta">{step>0&&<button className="secondary" onClick={()=>setStep(step-1)}>上一步</button>}
       <button className="primary" disabled={disabled||(!selected.length&&!note.trim())} onClick={submit}>
         {step<qs.length-1?<>下一步 <ArrowRight/></>:'提交回答'}
@@ -126,15 +127,16 @@ export const Message=memo(function Message({item}:{item:Item}){
     previous.current=item.text
   },[item.streaming,item.text])
   if(item.kind==='user')return <div className="sent">
-    {item.attachments&&<Gallery files={item.attachments}/>}
+    {item.attachments&&<Gallery files={item.attachments.map((file,i)=>({...file,picture:'user/'+item.id+'/'+i}))}/>}
     {item.text&&<div className="bubble">{item.text}</div>}
   </div>
   if(item.kind==='error')return <Problem message={item.text||item.title||'执行失败'}/>
-  if(item.kind==='image')return <ImageItem resource={item.resource} src={item.src} alt={item.title||item.text} />
+  if(item.kind==='image')return <ImageItem resource={item.resource} picture={'image/'+item.id} src={item.src} alt={item.title||item.text} />
   return <div className={item.streaming?'response stream':'response'} ref={ref}>
     <Markdown rehypePlugins={start===undefined?[]:[revealTail(start)]} remarkPlugins={[remarkGfm]} skipHtml urlTransform={s=>/^switchly-(image|preview):[a-f0-9-]{36}$/i.test(s)||/^https?:\/\//i.test(s)||/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(s)?s:''} components={{
       a:({href,children})=>href?.startsWith('switchly-preview:')?<Preview resource={href.slice(17)}/>:href&&/^https?:\/\//i.test(href)?<a href={href} target="_blank" rel="noreferrer noopener">{children}</a>:<span>{children}</span>,
-      img:({src,alt})=><ImageItem src={src} resource={src?.startsWith('switchly-image:')?src.slice(15):undefined} alt={alt||''}/>,
+      img:({src,alt,node})=><ImageItem src={src} picture={'reply/'+item.id+'/'+(node?.position?.start.offset??src)}
+        resource={src?.startsWith('switchly-image:')?src.slice(15):undefined} alt={alt||''}/>,
       pre:({node,children})=>{
         const code=node?.children[0]
         if(code?.type!=='element'||code.children[0]?.type!=='text') return <pre>{children}</pre>

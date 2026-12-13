@@ -1,6 +1,6 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {ArrowLeftRight,Camera,Download,ChartNoAxesColumn,ChevronDown,CloudOff,Folder,MessagesSquare,Monitor,Moon,RefreshCw,ScanLine,Settings2,Sun,Unlink,Wifi} from 'lucide-react'
+import {ArrowLeftRight,Camera,Download,ChartNoAxesColumn,ChevronDown,CloudOff,Folder,ImageMinus,MessagesSquare,Monitor,Moon,RefreshCw,ScanLine,Settings2,Sun,Unlink,Wifi} from 'lucide-react'
 import {client} from './transport'
 import {type Accounts, type Draft, type Options, HistoryCache,useQuery,useThreads} from './data'
 import {Problem,Row,Sheet,errorText} from './ui'
@@ -108,11 +108,52 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
   const [target,setTarget]=useState<Selection>()
   const [leaving,setLeaving]=useState(false)
   const [scope,setScope]=useState<number>()
-  const [drafts,setDrafts]=useState<Record<string,Draft>>({})
+  const local=client.local
+  const [drafts]=useState(()=>new Map<string,Draft>())
+  const [,redraw]=useState(0)
+  const [draftIssues]=useState(()=>new Map<string,string>())
+  const [imageStatus,setImageStatus]=useState('')
   const [cache]=useState(()=>new HistoryCache())
   const [issue,setIssue]=useState('')
   const [unlinking,setUnlinking]=useState(false)
   const draftsKey=target?.id||'new:'+(target?.cwd||'')
+  const editing=!!target
+  useEffect(()=>{
+    if(!editing||drafts.has(draftsKey))return
+    let current=true
+    async function load(){
+      let value:Draft|undefined
+      try{value=await local?.draft(draftsKey)}
+      catch{if(current)draftIssues.set(draftsKey,'未能读取本机草稿')}
+      if(current&&!drafts.has(draftsKey)){
+        drafts.set(draftsKey,value??{text:'',files:[]})
+        redraw(n=>n+1)
+      }
+    }
+    void load()
+    return ()=>{current=false}
+  },[editing,draftsKey,drafts,local,draftIssues])
+  const changeDraft=(draft:Draft,expected?:Draft)=>{
+    if(expected&&drafts.get(draftsKey)!==expected)return
+    drafts.set(draftsKey,draft)
+    redraw(n=>n+1)
+    const notify=(issue:string)=>{
+      if(drafts.get(draftsKey)!==draft||issue===(draftIssues.get(draftsKey)||''))return
+      if(issue)draftIssues.set(draftsKey,issue)
+      else draftIssues.delete(draftsKey)
+      redraw(n=>n+1)
+    }
+    void local?.save(draftsKey,draft).then(()=>notify(''),()=>notify('草稿保存失败'))
+  }
+  const clearImages=async()=>{
+    try{await local?.clearImages();setImageStatus('已清理')}
+    catch{setImageStatus('清理失败')}
+  }
+  useEffect(()=>{
+    if(!imageStatus)return
+    const timer=setTimeout(()=>setImageStatus(''),2200)
+    return ()=>clearTimeout(timer)
+  },[imageStatus])
   const users=useQuery<Accounts>('accounts',online,tab===1?10000:60000)
   const threads=useThreads(online)
   const selected=target?.id?threads.rows.find(t=>t.id===target.id):undefined
@@ -179,6 +220,7 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
             {users.error&&<Problem message={users.error} retry={()=>void users.run()}/>}
             <h2 className="sub">显示</h2>
             <Row icon={dark?Moon:Sun} title="深色模式" checked={dark} onClick={toggleTheme}/>
+            <Row icon={ImageMinus} title="清理图片缓存" desc={imageStatus} onClick={clearImages}/>
             {androidApp&&<>
               <h2 className="sub">应用</h2>
               <Row icon={Download} title="检查更新" desc={latest?'新版本 '+latest:'当前版本 '+installed} onClick={checkForUpdates}/>
@@ -192,10 +234,10 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
           <Icon/>{name}{i===3&&latest&&<span className="updateDot" aria-label="有新版本"/>}
         </button>)}</nav>
       </div>
-      {target&&<div className="base chatScreen" inert={leaving}>
+      {target&&drafts.has(draftsKey)&&<div className="base chatScreen" inert={leaving}>
         <Chat key={draftsKey} target={selected?{...selected,sentFrom:target.sentFrom}:target} cache={cache} options={options} online={online} back={back} open={open} refresh={()=>void threads.refresh()}
           host={host} connection={connection[status]} device={device}
-          draft={drafts[draftsKey]||{text:'',files:[]}} change={d=>setDrafts(prev=>({...prev,[draftsKey]:d}))}/>
+          draft={drafts.get(draftsKey)!} change={changeDraft} draftError={draftIssues.get(draftsKey)}/>
       </div>}
     </div>
     {show==='device'&&<Sheet title="设备与连接" close={close}>
@@ -205,7 +247,7 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
       <Row icon={Unlink} title="解除配对" onClick={()=>setShow('confirm')}/>
     </Sheet>}
     {show==='confirm'&&<Sheet title="解除配对？" close={close}>
-      <p className="blurb">此设备将清除配对信息和未发送的草稿。再次连接需重新扫码。</p>
+      <p className="blurb">此设备将清除配对信息、草稿和图片缓存。再次连接需重新扫码。</p>
       {issue&&<Problem message={issue}/>}
       <div className="cta"><button className="secondary" onClick={close}>取消</button>
         <button className="danger" disabled={unlinking} onClick={unlink}>解除配对</button></div>
@@ -267,6 +309,6 @@ function App(){
     }
   },[])
   if(!status)return <div className="empty">正在连接…</div>
-  return status==='unpaired'||status==='error'?<Pair/>:<Workspace status={status} {...theme}/>
+  return status==='unpaired'||status==='error'?<Pair/>:<Workspace key={client.local?.id} status={status} {...theme}/>
 }
 createRoot(document.getElementById('root')!).render(<App/>)

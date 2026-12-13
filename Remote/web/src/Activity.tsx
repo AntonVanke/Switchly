@@ -84,7 +84,7 @@ export function Activity({state,host,connection,device,close,target,history,mode
     {sections.map(({key,Icon,title,rows},index)=>
       <details className="operation" key={key} open={index===sections.length-1}>
         <summary onClick={toggleOperation}><span className="row"><Icon/><span className="txt">{title}</span></span></summary>
-        {key==='image'?<Gallery files={rows.map((r,n)=>({name:r.resource?'图片 '+(n+1):'图片已不可用',resource:r.resource}))}/>:
+        {key==='image'?<Gallery files={rows.map((r,n)=>({name:r.resource?'图片 '+(n+1):'图片已不可用',resource:r.resource,picture:'view/'+r.id}))}/>:
           <div className="code">{rows.slice().reverse().map(row=>
             <Code key={row.id} activity text={output(row)} resource={row.detailKey}
               language={key==='change'?'diff':key==='command'?'bash':''}/>

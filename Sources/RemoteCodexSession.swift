@@ -1,13 +1,17 @@
 import Foundation
 
 enum RemoteCodexError: LocalizedError {
-    case disconnected, timeout, rpc(Int), detail(String)
+    case disconnected, timeout, occupied, rpc(Int), detail(String)
 
     var errorDescription: String? {
         switch self {
         case .disconnected: "Mac 上的 Codex 服务已断开"
         case .timeout: "Codex 响应超时，请刷新对话后确认结果"
-        case .rpc(let code): "Codex 未接受此操作（\(code)）"
+        case .occupied: "Mac 正在使用原对话，请在 ChatGPT 中切到其他对话后重试"
+        case .rpc(-32601): "当前 Codex 版本不支持此操作，请更新 Mac 上的 ChatGPT"
+        case .rpc(-32602): "请求参数已失效，请刷新对话后重试"
+        case .rpc(-32603): "Codex 服务暂时出错，请刷新对话核对进度"
+        case .rpc(let code): "操作未完成，请刷新对话后重试（\(code)）"
         case .detail(let message): message
         }
     }
@@ -107,6 +111,14 @@ final class RemoteCodexSession {
             } catch { continuation.resume(throwing: error) }
         }
         if let error = packet.body["error"] as? Object {
+            let message = (error["message"] as? String ?? "").lowercased()
+            if method == "thread/resume", message.contains("already has an active writer") { throw RemoteCodexError.occupied }
+            if method == "turn/steer", message.contains("no active turn") || message.contains("turn mismatch") {
+                throw RemoteCodexError.detail("原任务已结束，请刷新后重新发送")
+            }
+            if message.contains("operation not permitted") || message.contains("permission denied") {
+                throw RemoteCodexError.detail("Mac 拒绝访问，请检查「隐私与安全性 → 文件与文件夹」")
+            }
             throw RemoteCodexError.rpc(error["code"] as? Int ?? -1)
         }
         return packet.body["result"] as? Object ?? [:]

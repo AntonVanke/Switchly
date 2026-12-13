@@ -424,8 +424,8 @@ final class RemoteControl {
             var result = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             result["revision"] = dashboard.speedRevision
             return result
-        case "threads", "thread", "options", "send", "stop", "answer", "resource":
-            guard !model.isSwitching || (model.waitingForTask && hasStandaloneWork && method != "send") else {
+        case "threads", "thread", "options", "send", "enqueue", "queued", "stop", "answer", "resource":
+            guard !model.isSwitching || (model.waitingForTask && hasStandaloneWork && !["send","enqueue","queued"].contains(method)) else {
                 throw RemoteFailure.message("正在切换账号")
             }
             if method == "answer", let prompt = args["requestId"] as? String {

@@ -41,6 +41,16 @@ private struct DesktopIndex {
 }
 
 struct DesktopProjects: Sendable {
+    // Project membership comes from metadata. Resolving symlinks here can open a protected folder.
+    static func normalized(_ path: String) -> String {
+        var parts: [Substring] = []
+        for part in path.split(separator: "/") where part != "." {
+            if part == ".." { _ = parts.popLast() }
+            else { parts.append(part) }
+        }
+        return "/" + parts.joined(separator: "/")
+    }
+
     struct Project: Sendable {
         let id: String
         let name: String
@@ -53,7 +63,7 @@ struct DesktopProjects: Sendable {
     mutating func add(_ project: Project) {
         byID[project.id] = project
         for path in project.paths where path.hasPrefix("/") && path != "/" {
-            roots[(path as NSString).standardizingPath] = project.id
+            roots[Self.normalized(path)] = project.id
         }
     }
 
@@ -94,7 +104,7 @@ struct DesktopProjects: Sendable {
         }
         if let id, let exact = byID[id] { return exact }
         guard directory.hasPrefix("/") else { return nil }
-        var path = (directory as NSString).standardizingPath
+        var path = Self.normalized(directory)
         while path.count > 1 {
             if let root = roots[path] { return byID[root] }
             path = (path as NSString).deletingLastPathComponent

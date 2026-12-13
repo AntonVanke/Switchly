@@ -117,6 +117,8 @@ input::placeholder,textarea::placeholder{color:var(--dim)}
 .composer textarea,.composer textarea:focus-visible{font-size:16px;width:100%;padding:1px 7px 8px;min-height:37px;line-height:1.5;max-height:clamp(37px,23dvh,136px);appearance:none;outline:none;caret-color:var(--jade)}
 .tools{gap:7px}
 .tools .ic{width:36px;height:36px}
+.tools .numbers{color:var(--mid);--is:18px}
+.tools .queueSend{flex:none;font-size:13px;font-weight:550;color:var(--paper);background:var(--ink);border-radius:18px;height:34px;padding:0 12px}
 .model{font-weight:550;font-size:13px;gap:5px;min-height:34px;padding:0 6px;border-radius:16px;--is:14px;flex-shrink:1}
 .model i{font-style:normal;color:var(--mid);white-space:nowrap}
 .model .lucide-chevron-down{color:var(--mid)}
