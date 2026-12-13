@@ -178,8 +178,7 @@ final class AppModel: ObservableObject {
         refresh()
         await refreshTask?.value
         guard !Task.isCancelled, !busy, preferences.bool(forKey: "switchOnQuotaStop"), currentSlot == account,
-              let choice = recommendation, case .remaining(let remaining) = choice.reason,
-              (remaining ?? 0) > 0, choice.accountID != account else { return }
+              let choice = automaticDestination(from: account, at: .now) else { return }
         lastAutomaticTurn = task.turnID
         switchAccount(choice.accountID, waitForTask: false,
                       quotaStop: QuotaStop(account: account, process: process, task: task, armedAt: armedAt))
@@ -262,21 +261,29 @@ final class AppModel: ObservableObject {
         failures[id] = failed ? QuotaRefresh.Failure(after: failures[id], now: now) : nil
     }
 
+    private var authorizedIDs: Set<Int> { Set(slots.filter(\.hasAuthorization).map(\.id)) }
+
+    private func automaticDestination(from id: Int, at now: Date) -> AccountRecommendation? {
+        AccountRecommendation.automatic(currentID: id, accounts: state.accounts, authorized: authorizedIDs, at: now)
+    }
+
     private func synchronize() {
         let profiles = accounts.profileIDs()
-        slots = state.accounts.keys.sorted().compactMap { id in
+        slots = state.orderedAccounts.compactMap { id in
             guard var record = state.accounts[id] else { return nil }
             let authorized = state.profileID(for: id).map { profiles.contains($0) } ?? false
             let historical = id != currentSlot && !authorized
             if historical { record.signedIn = true }
             var row = Self.present(id: id, record: record)
+            row.pinned = state.pinnedAccounts.contains(id)
             row.hasAuthorization = authorized
             if historical && row.state == .ready { row.subtitle = "上次可用" }
             return row
         }
         selectedSlot = state.selection.flatMap { state.accounts[$0] != nil ? $0 : nil }
-        recommendation = AccountRecommendation.choose(currentID: currentSlot, accounts: state.accounts,
-            authorized: Set(slots.filter(\.hasAuthorization).map(\.id)), at: Date())
+        let now = Date()
+        recommendation = currentSlot.flatMap { automaticDestination(from: $0, at: now) }
+            ?? AccountRecommendation.choose(currentID: currentSlot, accounts: state.accounts, authorized: authorizedIDs, at: now)
         checkForQuotaInterruption()
     }
 
@@ -636,6 +643,20 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func setPinned(_ pinned: Bool, for id: Int) {
+        guard !busy, state.accounts[id] != nil else { return }
+        var updated = state
+        updated.setPinned(pinned, id: id)
+        persist(updated)
+    }
+
+    func moveAccount(_ id: Int, to target: Int) {
+        guard !busy else { return }
+        var updated = state
+        updated.moveAccount(id, to: target)
+        if updated.orderedAccounts != state.orderedAccounts { persist(updated) }
+    }
+
     func setManualExpiry(_ date: Date?, for id: Int, renewal: Bool = false) {
         guard state.accounts[id] != nil else { return }
         var updated = state
@@ -757,8 +778,7 @@ final class AppModel: ObservableObject {
                 if let quotaStop {
                     guard state.accounts[quotaStop.account]?.matches(origin) == true,
                           AccountRecommendation.currentIsExhausted(AccountRecord(snapshot: origin), at: .now),
-                          case .usable(let remaining) = AccountRecommendation.availability(of: AccountRecord(snapshot: live), at: .now),
-                          (remaining ?? 0) > 0 else { return }
+                          AccountRecommendation.automaticRemaining(AccountRecord(snapshot: live), at: .now) != nil else { return }
                 }
                 updateProfile(profile, owner: id, result: .success(live))
                 let initial = waitForTask ? try desktopSwitch.desktopState() : nil

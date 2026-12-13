@@ -57,9 +57,15 @@ func routes(public fs.FS, origin, macToken string, hub *relay) http.Handler {
 		"connect-src 'self' " + ws + "; img-src 'self' blob: data:; media-src 'self' blob:; " +
 		"frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", csp)
+		if r.URL.Path == "/preview.html" {
+			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; frame-ancestors "+origin+"; "+
+				"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; "+
+				"font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; connect-src 'none'")
+		} else {
+			w.Header().Set("Content-Security-Policy", csp)
+			w.Header().Set("X-Frame-Options", "DENY")
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-cache")
 		name := strings.TrimPrefix(r.URL.Path, "/")

@@ -17,6 +17,31 @@ import Foundation
         let blocked = account(window(0, reset: 800))
         let low = account(window(95), window(3))
         let usable = account(window(44), window(52))
+        var free = account(window(100))
+        free.plan = " Free "
+        var pro = usable
+        pro.plan = "Pro"
+        func automatic(_ record: AccountRecord, authorized: Set<Int> = [2, 3]) -> Int? {
+            AccountRecommendation.automatic(currentID: 1, accounts: [1:blocked, 2:free, 3:record],
+                                             authorized: authorized, at: now)?.accountID
+        }
+        precondition(automatic(pro) == 3 && automatic(free) == nil && automatic(usable) == nil)
+        precondition(automatic(pro, authorized: [2]) == nil)
+        pro.quotaUpdated = instant(-301)
+        precondition(automatic(pro) == nil)
+        precondition(choose([blocked, free])?.accountID == 2)
+        var state = WorkspaceState(accounts: [1:blocked, 2:free, 3:usable, 4:low], selection: 3)
+        state.moveAccount(4, to: 2)
+        precondition(state.orderedAccounts == [1, 4, 2, 3])
+        state.setPinned(true, id: 3)
+        state.setPinned(true, id: 2)
+        state.moveAccount(3, to: 2)
+        state.moveAccount(1, to: 3)
+        let reloaded = try JSONDecoder().decode(WorkspaceState.self, from: JSONEncoder().encode(state))
+        precondition(reloaded.orderedAccounts == [3, 2, 1, 4] && reloaded.selection == 3)
+        state.removeAccount(3)
+        state.accounts[5] = usable
+        precondition(state.orderedAccounts == [2, 1, 4, 5] && state.pinnedAccounts == [2])
         precondition(choose([blocked, low, usable]) == AccountRecommendation(accountID: 3, reason: .remaining(44)))
         precondition(choose([usable, blocked]) == nil)
         precondition(choose([blocked, low, usable], authorized: [2])?.accountID == 2)

@@ -1,5 +1,14 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+private struct AccountDrag: Codable, Transferable {
+    let id: Int
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: UTType(exportedAs: "local.switchly.account-row", conformingTo: .data))
+            .visibility(.ownProcess)
+    }
+}
 
 // Use the standard State property wrapper on Command Line Tools installations that
 // ship the SwiftUI SDK without the optional SwiftUIMacros compiler plug-in.
@@ -18,6 +27,7 @@ struct PanelQuota: Equatable {
 
 struct PanelSlot: Identifiable, Equatable {
     let id: Int
+    var pinned = false
     var email: String? = nil
     var subtitle: String = ""
     var primary: PanelQuota? = nil
@@ -118,6 +128,7 @@ struct SwitchPanel: View {
     }
 
     @PanelState private var collapsedSlot: Int?
+    @PanelState private var dropTarget: Int?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -346,8 +357,11 @@ struct SwitchPanel: View {
 
     private func rows(quotaTitle: String) -> some View {
         ForEach(orderedSlots) { slot in
+            let followsLogin = currentFirst && slot.id == model.currentSlot
+            let pinned = slot.pinned || followsLogin
             AccountRow(
                 slot: slot,
+                pinned: pinned,
                 current: model.currentSlot == slot.id,
                 selected: model.selectedSlot == slot.id,
                 expanded: model.selectedSlot == slot.id && collapsedSlot != slot.id,
@@ -364,6 +378,30 @@ struct SwitchPanel: View {
                 openWebsite: { model.openAccountWebsite(slot.id) },
                 switchAccount: { model.switchAccount(slot.id, waitForTask: $0) }
             )
+            .contextMenu {
+                Button {
+                    if followsLogin { currentFirst = false }
+                    if !followsLogin || slot.pinned { model.setPinned(!pinned, for: slot.id) }
+                } label: {
+                    Label(pinned ? "取消置顶" : "置顶", systemImage: pinned ? "pin.slash" : "pin")
+                }
+            }
+            .dropDestination(for: AccountDrag.self) { payload, _ in
+                guard let id = payload.first?.id, id != slot.id, !followsLogin,
+                      !(currentFirst && model.currentSlot == id),
+                      model.slots.first(where: { $0.id == id })?.pinned == slot.pinned else { return false }
+                model.moveAccount(id, to: slot.id)
+                return true
+            } isTargeted: { over in
+                if over && !followsLogin { dropTarget = slot.id }
+                else if dropTarget == slot.id { dropTarget = nil }
+            }
+            .overlay {
+                if dropTarget == slot.id {
+                    RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor, lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                }
+            }
             .disabled(model.busy)
         }
     }
@@ -446,8 +484,8 @@ struct SwitchPanel: View {
             return true
         default:
             guard let key = event.charactersIgnoringModifiers, key.count == 1,
-                  let digit = Int(key), options.contains(where: { $0.id == digit }) else { return false }
-            model.selectSlot(digit)
+                  let digit = Int(key), options.indices.contains(digit - 1) else { return false }
+            model.selectSlot(options[digit - 1].id)
             return true
         }
     }
@@ -490,6 +528,7 @@ private struct LoginMenu: View {
 
 private struct AccountRow: View {
     let slot: PanelSlot
+    let pinned: Bool
     let current: Bool
     let selected: Bool
     let expanded: Bool
@@ -527,8 +566,13 @@ private struct AccountRow: View {
                 AccountAvatar(url: hideAddress ? nil : slot.avatarURL, badge: hideAddress ? nil : slot.webAvatarBadge)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(slot.displayName(hideAddress: hideAddress))
-                    .font(.body.weight(current ? .bold : .medium)).lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 4) {
+                    Text(slot.displayName(hideAddress: hideAddress))
+                        .font(.body.weight(current ? .bold : .medium)).lineLimit(1).truncationMode(.middle)
+                    if pinned {
+                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).help("已置顶")
+                    }
+                }
                 HStack(spacing: 5) {
                     if current { CurrentAccountBadge() }
                     if !metadata.isEmpty {
@@ -567,8 +611,9 @@ private struct AccountRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .draggable(AccountDrag(id: slot.id)) { identity.padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9)) }
             .onHover { hovered = $0 }
-            .accessibilityLabel((current ? "当前登录，" : "") + slot.displayName(hideAddress: hideAddress) + "，" + metadata)
+            .accessibilityLabel((pinned ? "已置顶，" : "") + (current ? "当前登录，" : "") + slot.displayName(hideAddress: hideAddress) + "，" + metadata)
             .accessibilityValue(spokenDetails)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityHint(expanded ? "收起账号详情" : "展开账号详情")

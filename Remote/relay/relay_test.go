@@ -221,6 +221,7 @@ func TestFragmentedUploadOutlastsIdleTimeout(t *testing.T) {
 func TestStaticAssetsAndOrigin(t *testing.T) {
 	assets := fstest.MapFS{
 		"index.html":                &fstest.MapFile{Data: []byte("home")},
+		"preview.html":              &fstest.MapFile{Data: []byte("preview")},
 		"assets/script.js":          &fstest.MapFile{Data: []byte("script")},
 		"assets/index-K0pQ_Y-v.css": &fstest.MapFile{Data: []byte("hashed")},
 		"assets/index-6a2fSer1.js":  &fstest.MapFile{Data: []byte("hashed")},
@@ -228,7 +229,7 @@ func TestStaticAssetsAndOrigin(t *testing.T) {
 	}
 	handler := routes(assets, origin, "", newRelay(8))
 	for target, expected := range map[string]string{
-		"/": "home", "/projects/1": "home", "/assets/script.js": "script", "/healthz": "ok\n",
+		"/": "home", "/preview.html": "preview", "/projects/1": "home", "/assets/script.js": "script", "/healthz": "ok\n",
 		"/assets/index-K0pQ_Y-v.css": "hashed", "/assets/index-6a2fSer1.js": "hashed",
 		"/missing.js": "", "/assets/missing-ABCDEFGH.js": "", "/.env": "",
 	} {
@@ -253,6 +254,14 @@ func TestStaticAssetsAndOrigin(t *testing.T) {
 		}
 		if w.Code != 200 || w.Body.String() != expected {
 			t.Fatalf("%s %d %q", target, w.Code, w.Body.String())
+		}
+		policy := w.Header().Get("Content-Security-Policy")
+		if expected == "preview" && (!strings.Contains(policy, "sandbox allow-scripts; frame-ancestors "+origin) ||
+			strings.Contains(policy, "allow-same-origin") || !strings.Contains(policy, "connect-src 'none'")) {
+			t.Fatal("preview must be isolated")
+		}
+		if expected == "home" && (w.Header().Get("X-Frame-Options") != "DENY" || strings.Contains(policy, "script-src 'unsafe-inline'")) {
+			t.Fatal("main page CSP changed")
 		}
 		if expected == "home" && !strings.Contains(w.Header().Get("Content-Security-Policy"), "wss://relay.example.test") {
 			t.Fatal("missing connect-src")

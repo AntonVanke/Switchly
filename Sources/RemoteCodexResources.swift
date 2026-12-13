@@ -1,0 +1,152 @@
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+/// Only references issued for this thread can be resolved. Requests never supply a Mac path.
+final class RemoteCodexResources {
+    typealias Object = [String: Any]
+    private enum Source: Hashable, Sendable {
+        case file(String), encoded(String), text(String), preview(URL)
+        var cost: Int {
+            switch self {
+            case .encoded(let value), .text(let value): value.utf8.count
+            case .file, .preview: 128
+            }
+        }
+    }
+    private struct Entry: Hashable {
+        let thread: String
+        let source: Source
+    }
+    private var tokens: [Entry: String] = [:]
+    private var entries: [String: Entry] = [:]
+    private var order = [String]()
+    private var bytes = 0
+    private let root: URL
+
+    init(home: URL) {
+        root = home.appendingPathComponent("visualizations").standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    func clear() {
+        tokens.removeAll()
+        entries.removeAll()
+        order.removeAll()
+        bytes = 0
+    }
+
+    private func register(_ source: Source, thread: String) -> String {
+        let entry = Entry(thread: thread, source: source)
+        if let token = tokens[entry] {
+            if let index = order.firstIndex(of: token) { order.remove(at: index) }
+            order.append(token)
+            return token
+        }
+        let token = UUID().uuidString
+        tokens[entry] = token
+        entries[token] = entry
+        order.append(token)
+        bytes += source.cost
+        while order.count > 768 || bytes > 48 * 1024 * 1024 {
+            guard let removed = entries.removeValue(forKey: order.removeFirst()) else { continue }
+            tokens[removed] = nil
+            bytes -= removed.source.cost
+        }
+        return token
+    }
+
+    func image(_ item: Object, thread: String) -> String? {
+        if let path = item["path"] as? String, path.hasPrefix("/"), path.utf8.count < 4096 {
+            return register(.file(path), thread: thread)
+        }
+        if let uri = item["url"] as? String ?? item["image_url"] as? String ?? item["result"] as? String,
+           uri.utf8.count <= 16_000_000, !uri.isEmpty {
+            if uri.hasPrefix("data:image/"), let comma = uri.firstIndex(of: ","),
+               uri[..<comma].hasSuffix(";base64") {
+                return register(.encoded(String(uri[uri.index(after: comma)...])), thread: thread)
+            }
+            if item["type"] as? String == "imageGeneration", !uri.contains(":") {
+                return register(.encoded(uri), thread: thread)
+            }
+        }
+        return nil
+    }
+
+    func viewedImage(_ path: String, thread: String) -> String? {
+        tokens[Entry(thread: thread, source: .file(path))]
+    }
+
+    func detail(_ text: String, thread: String) -> String {
+        register(.text(text), thread: thread)
+    }
+
+    func preview(_ path: String, thread: String) -> String? {
+        guard UUID(uuidString: thread) != nil, path.hasPrefix("/"), path.utf8.count < 4096 else { return nil }
+        let file = URL(fileURLWithPath: path).standardizedFileURL
+        let directory = file.deletingLastPathComponent()
+        guard file.pathExtension == "html", directory.lastPathComponent == thread,
+              file.path.hasPrefix(root.path + "/"), file.resolvingSymlinksInPath().path == file.path,
+              directory.pathComponents.count == root.pathComponents.count + 4 else { return nil }
+        return register(.preview(file), thread: thread)
+    }
+
+    @MainActor
+    func fetch(_ params: Object) async throws -> Object {
+        guard let thread = params["threadId"] as? String, let token = params["key"] as? String,
+              let entry = entries[token], entry.thread == thread else {
+            throw RemoteCodexError.detail("请刷新对话后重试")
+        }
+        let full = params["full"] as? Bool == true
+        let source = entry.source
+        let result = try await Task.detached(priority: full ? .userInitiated : .utility) {
+            switch source {
+            case .text(let value): return ("text", value)
+            case .preview(let url):
+                guard url.resolvingSymlinksInPath().path == url.path,
+                      let data = Self.read(url, limit: 1_048_576), let html = String(data: data, encoding: .utf8) else {
+                    throw RemoteCodexError.detail("预览文件已不可用")
+                }
+                return ("html", html)
+            case .file(let path): return ("src", try Self.render(Self.read(URL(fileURLWithPath: path), limit: 40 << 20), full: full))
+            case .encoded(let value): return ("src", try Self.render(Data(base64Encoded: value), full: full))
+            }
+        }.value
+        guard entries[token] != nil else { throw RemoteCodexError.disconnected }
+        return [result.0: result.1]
+    }
+
+    private static func read(_ url: URL, limit: Int) -> Data? {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size > 0, info.st_size <= limit else { return nil }
+        return try? handle.read(upToCount: Int(info.st_size))
+    }
+
+    private static func render(_ data: Data?, full: Bool) throws -> String {
+        let unavailable = RemoteCodexError.detail("图片已不可用")
+        guard let data, let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let raw = CGImageSourceGetType(source), let type = UTType(raw as String),
+              [UTType.png, .jpeg, .gif, .webP, .heic, .heif, .tiff, .bmp].contains(type),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = properties[kCGImagePropertyPixelWidth] as? Int, let h = properties[kCGImagePropertyPixelHeight] as? Int,
+              w > 0, h > 0, w <= 80_000_000 / h else { throw unavailable }
+        if full, data.count <= 6 << 20, [.png, .jpeg, .gif, .webP].contains(type), let mime = type.preferredMIMEType {
+            return "data:\(mime);base64," + data.base64EncodedString()
+        }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: full ? 2560 : 256]
+        let output = NSMutableData()
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let writer = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw unavailable
+        }
+        CGImageDestinationAddImage(writer, image, [kCGImageDestinationLossyCompressionQuality: full ? 0.9 : 0.76] as CFDictionary)
+        guard CGImageDestinationFinalize(writer) else { throw unavailable }
+        return "data:image/jpeg;base64," + (output as Data).base64EncodedString()
+    }
+}

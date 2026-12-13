@@ -149,9 +149,10 @@ private func check(_ condition: @autoclosure () throws -> Bool, _ message: Strin
 private struct FixtureAccount: Codable {
     var user: String
     var remaining: Int = 65
+    var plan: String = "plus"
 
     func snapshot(at date: Date = Date()) -> CodexAccountSnapshot {
-        CodexAccountSnapshot(email: user + "@example.invalid", plan: "plus",
+        CodexAccountSnapshot(email: user + "@example.invalid", plan: plan,
             primary: CodexQuotaWindow(remainingPercent: remaining, minutes: 300, resetsAt: nil),
             secondary: nil, fetchedAt: date, signedIn: true, ordinaryUsageAllowed: remaining > 0,
             quotaError: nil, accountID: "personal-" + user, userID: user)
@@ -204,7 +205,7 @@ private struct FixtureAccount: Codable {
                 }
                 if let data = try? Data(contentsOf: credential) {
                     let a = try JSONDecoder().decode(Self.self, from: data).snapshot()
-                    response = ["account":["type":"chatgpt", "email":a.email!, "planType":"plus"],
+                    response = ["account":["type":"chatgpt", "email":a.email!, "planType":a.plan!],
                                 "userId":a.userID!, "workspaceRouting":["chatgptAccountId":a.accountID!]]
                 } else { response = ["account":NSNull(), "requiresOpenaiAuth":true] }
             case "account/rateLimits/read":
@@ -729,6 +730,9 @@ private func checkDownloadRetries(in directory: URL) async throws {
         try stoppedTurn()
         try FixtureAccount(user: target.user, remaining: 0).save(to: targetHome.appendingPathComponent("auth.json"))
         try await expectNoSwitch("A stale positive target quota cannot trigger a switch")
+        try stoppedTurn()
+        try FixtureAccount(user: target.user, remaining: 100, plan: "free").save(to: targetHome.appendingPathComponent("auth.json"))
+        try await expectNoSwitch("A free account with 100% quota must not be an automatic destination")
         try stoppedTurn()
         try target.save(to: targetHome.appendingPathComponent("auth.json"))
         try FixtureAccount(user: source.user, remaining: 75).save(to: home.appendingPathComponent("auth.json"))

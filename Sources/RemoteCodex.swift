@@ -15,6 +15,7 @@ final class RemoteCodex {
     let emit: @MainActor (Object) -> Void
     private let program: URL?
     private let home: URL
+    lazy var resources = RemoteCodexResources(home: home)
     private var connection: RemoteCodexSession?
     private var startup: Task<RemoteCodexSession, Error>?
     private var generation = 0
@@ -100,6 +101,7 @@ final class RemoteCodex {
         turns.removeAll()
         liveState.removeAll()
         partials.removeAll()
+        resources.clear()
         lastDelta.removeAll()
         watching?.cancel()
         watching = nil
@@ -170,6 +172,7 @@ final class RemoteCodex {
 
     func handle(_ request: Object) async throws -> Object {
         let params = request["params"] as? Object ?? [:]
+        if request["method"] as? String == "resource" { return try await resources.fetch(params) }
         let session = try await connect()
         switch request["method"] as? String {
         case "threads": return try await list(session, params)
@@ -274,8 +277,8 @@ final class RemoteCodex {
             seen.insert(id)
             let dir = thread["cwd"] as? String ?? ""
             let project = projects.project(id, id: thread["projectId"] as? String, directory: dir)
-            let preview = Content.clip(thread["preview"], 150)
-            let title = Content.clip(thread["name"], 160)
+            let preview = Content.clip(Content.messageText(thread["preview"] as? String ?? "").body, 150)
+            let title = Content.clip(Content.messageText(thread["name"] as? String ?? "").body, 160)
             var row: Object = [
                 "id": id, "title": title.isEmpty ? (preview.isEmpty ? "新对话" : preview) : title,
                 "project": project?.name ?? "", "state": state(for: thread),
@@ -448,7 +451,7 @@ final class RemoteCodex {
         var current = state(for: thread, latest: latest)
         if attached.contains(id), releasing[id] == nil, latest?["status"] as? String == "inProgress",
            let turn = latest?["id"] as? String, completedTurns[id] != turn, turns[id] == nil { turns[id] = turn }
-        var items = Content.transcript(raw)
+        var items = Content.transcript(raw, thread: id, resources: resources)
         if first {
             for index in items.indices where items[index]["kind"] as? String == "question" {
                 guard let call = items[index]["id"] as? String, let questions = items[index]["questions"] as? [Object],
@@ -479,7 +482,7 @@ final class RemoteCodex {
             }
             for (key, text) in partials[id] ?? [:] {
                 items.removeAll { $0["id"] as? String == key }
-                items.append(["id": key, "kind": "assistant", "text": text])
+                items.append(Content.assistant(["id": key, "kind": "assistant", "text": text], thread: id, resources: resources, streaming: true))
             }
             let pending = prompts.values.filter { $0.thread == id }
             items += pending.map(\.item)

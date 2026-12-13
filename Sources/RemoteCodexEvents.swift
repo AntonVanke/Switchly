@@ -75,7 +75,7 @@ extension RemoteCodex {
                 }
                 return
             }
-            for var row in Content.item(item) {
+            for var row in Content.item(item, thread: thread, resources: resources) {
                 if row["kind"] as? String == "question", let call = row["id"] as? String,
                    item["delivery"] as? String == "async", let questions = row["questions"] as? [Object],
                    let turn = p["turnId"] as? String, turn == turns[thread] {
@@ -92,7 +92,8 @@ extension RemoteCodex {
             let now = ProcessInfo.processInfo.systemUptime
             if now - (lastDelta[thread] ?? 0) >= 0.12 {
                 lastDelta[thread] = now
-                publish(thread, state: "running", item: ["id": key, "kind": "assistant", "text": partials[thread]?[key] ?? ""])
+                let row: Object = ["id": key, "kind": "assistant", "text": partials[thread]?[key] ?? ""]
+                publish(thread, state: "running", item: Content.assistant(row, thread: thread, resources: resources, streaming: true))
             }
         case "item/mcpToolCall/progress":
             if let text = p["message"] as? String, let key = p["itemId"] as? String {

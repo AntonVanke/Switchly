@@ -1,12 +1,15 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
-import {ArrowUp,Box,Check,ChevronDown,ChevronLeft,ChevronRight,Command,CornerDownRight,Ellipsis,Folder,Image,Layers,ListChecks,Paperclip,Plus,RefreshCw,Square,SquarePen,X,Zap} from 'lucide-react'
+import {ArrowUp,Box,Brain,Check,ChevronDown,ChevronLeft,ChevronRight,Command,CornerDownRight,Ellipsis,Folder,Image,Layers,ListChecks,Paperclip,Plus,RefreshCw,Square,SquarePen,X,Zap} from 'lucide-react'
 import {client} from './transport'
 import {type Draft,type Options,type HistoryCache,type Item,running,useHistory,useQuery} from './data'
 import {Status,type Selection, newSelection} from './Conversations'
 import {Activity,activityTitle,normalizeDepth} from './Activity'
+import {Code} from './Code'
+import {Gallery, ThreadMedia} from './Media'
 import {Message, Prompt} from './Items'
-import {IconButton, Problem, Row, Segments, Sheet, errorText} from './ui'
+import {IconButton, Problem, Row, Sheet, errorText} from './ui'
 
+const modelLabel=(name:string)=>name.replace(/^(GPT-\d+(?:\.\d+)?)-/i,'$1 ')
 const photoTypes = 'image/png,image/jpeg,image/gif,image/webp'
 const supported = photoTypes + ',.pdf,.txt,.csv,.json,.md,.markdown'
 function encode(file:File){
@@ -184,7 +187,7 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
     if(prompt)el.scrollTop+=prompt.getBoundingClientRect().top-el.getBoundingClientRect().top-12
     else scrollEnd()
   }
-  return <>
+  return <ThreadMedia thread={threadId}>
     <div className="spread chatHead">
       <IconButton icon={ChevronLeft} label="返回对话" onClick={back} kind=""/>
       <button className="grow" onClick={()=>showActivity()}>
@@ -211,16 +214,22 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
         {!threadId&&<div className="empty"><Folder/> {project||'未归入项目'}</div>}
         {groups.map(group=>{
           const i=group[0]
-          if(i.kind==='activity')return <button key={i.id} className="activity" onClick={()=>showActivity(i.id)}>
-            <ListChecks/><span className="txt">{activityTitle(group)}</span><ChevronRight/>
-          </button>
+          if(i.kind==='activity')return <div key={i.id} className="activityGroup">
+            <button className="activity" onClick={()=>showActivity(i.id)}>
+              <ListChecks/><span className="txt">{activityTitle(group)}</span><ChevronRight/>
+            </button>
+            <Gallery files={group.filter(row=>row.category==='image'&&row.resource)
+              .map((row,n)=>({name:'图片 '+(n+1),resource:row.resource}))}/>
+          </div>
           if(i.kind==='question'||i.kind==='approval')return <Prompt item={i} key={i.requestId||i.id} disabled={!online||working||!history.synced||i.requestId===submitted}
             answer={a=>void run('answer',{requestId:i.requestId,...a})}/>
           return <Message item={i} key={i.id}/>
         })}
         {active&&<div className="block">
           <button className="activity status" onClick={()=>showActivity()}><Status state={phase}/>{last?.title&&<span className="txt">· {last.title}</span>}<ChevronRight/></button>
-          {phase==='running'&&last?.kind==='activity'&&(last.detail||last.text)&&<pre className="code latest">{last.detail||last.text}</pre>}
+          {phase==='running'&&last?.kind==='activity'&&last.detail&&<div className="code latest">
+            <Code activity text={last.detail} language={last.category==='change'?'diff':last.category==='command'?'bash':''} resource={last.detailKey}/>
+          </div>}
         </div>}
         {phase==='idle'&&!!items.length&&<button className="activity" onClick={()=>showActivity()}><Status state={phase}/><ChevronRight/></button>}
       </div>
@@ -242,7 +251,7 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
             <IconButton icon={Plus} label="附件与插件" disabled={working} onClick={()=>setSheet('add')}/>
             <div className="grow"/>
             <button className="model" onClick={()=>setSheet('model')} disabled={working} aria-label="模型、速度和思考深度">
-              <span className="txt">{modelName||'模型'}</span>{current?.fast&&<Zap/>}{current?.depth&&<i>{normalizeDepth(current.depth)}</i>}<ChevronDown/>
+              <span className="txt">{modelLabel(modelName||'模型')}</span>{current?.fast&&<Zap/>}{current?.depth&&<i>{normalizeDepth(current.depth)}</i>}<ChevronDown/>
             </button>
             {active&&!ready&&!remoteTurn?<IconButton kind="circle stop" icon={Square} label="停止执行" disabled={working||!online||blocked} onClick={stop}/>
               :<IconButton kind="circle send" icon={working?RefreshCw:active?CornerDownRight:ArrowUp} label={active?'发送引导':'发送'} onClick={send} disabled={!online||!ready||working||blocked}/>}
@@ -258,20 +267,38 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
       {!tools.length&&!options.error&&<div className="details">{options.busy?'正在读取…':'Mac 未提供可用工具'}</div>}
       {tools.map(t=><Row key={t.id} disabled={active} icon={Command} title={t.name} checked={draft.tool===t.id} onClick={()=>{patch({tool:draft.tool===t.id?undefined:t.id});close()}}/>)}
     </Sheet>}
-    {sheet==='model'&&<Sheet title="模型与推理" close={close}>
+    {sheet==='model'&&<Sheet title="模型与思考" close={close}>
       {active&&<div className="details">当前任务结束后可更改模型</div>}
       {options.error&&<Problem message={options.error} retry={()=>void options.run()}/>}
       {!models.length&&!options.error&&<div className="details">{options.busy?'正在读取…':'使用 Mac 当前设置'}</div>}
-      {models.map(m=><Row key={m.id} disabled={active} icon={Box} title={m.name} checked={m===chosen}
-        onClick={()=>patch({model:m.id,depth:undefined,fast:undefined})}/>)}
-      {!active&&chosen?.fast&&<><h4>速度</h4><Segments options={['标准','快速']} current={current?.fast?1:0} select={n=>patch({model:chosen.id,fast:n===1,depth:current?.depth})}/></>}
-      {!active&&!!chosen?.depths.length&&<><h4>思考深度</h4>
-        <Segments options={chosen.depths.map(normalizeDepth)} current={chosen.depths.indexOf(current?.depth||'')} select={n=>patch({model:chosen.id,depth:chosen.depths[n],fast:current?.fast})}/></>}
-      <div className="cta"><button className="primary" onClick={close}><Check/>完成</button></div>
+      {!!models.length&&<div className="modelSettings">
+        <label className="settingLine"><Box/><span>模型</span>
+          <span className="settingValue"><span className="txt">{modelLabel(modelName||'选择模型')}</span><ChevronDown/></span>
+          <select aria-label="选择模型" disabled={active} value={chosen?.id||''} onChange={event=>{
+            const next=models.find(m=>m.id===event.target.value)
+            if(next)patch({model:next.id,depth:next.depths.includes(current?.depth||'')?current?.depth:undefined,fast:next.fast?current?.fast:undefined})
+          }}>
+            {!chosen&&<option disabled value="">{modelName||'选择模型'}</option>}
+            {models.map(m=><option key={m.id} value={m.id}>{modelLabel(m.name)}</option>)}
+          </select>
+        </label>
+        {!!chosen?.depths.length&&<label className="settingLine"><Brain/><span>思考深度</span>
+          <span className="settingValue">{normalizeDepth(current?.depth||'auto')}<ChevronDown/></span>
+          <select aria-label="思考深度" disabled={active} value={current?.depth||(chosen.depths.includes('auto')?'auto':'')}
+            onChange={event=>patch({model:chosen.id,depth:event.target.value||undefined,fast:current?.fast})}>
+            {!chosen.depths.includes('auto')&&<option value="">自动</option>}
+            {chosen.depths.map(d=><option value={d} key={d}>{normalizeDepth(d)}</option>)}
+          </select>
+        </label>}
+        {chosen?.fast&&<button className="settingLine" role="switch" aria-checked={!!current?.fast} disabled={active}
+           onClick={()=>patch({model:chosen.id,fast:!current?.fast,depth:current?.depth})}>
+          <Zap/><span>快速模式</span><span className="speedToggle"/>
+        </button>}
+      </div>}
     </Sheet>}
     {sheet==='more'&&<Sheet title={target.title} close={close}>
       <Row icon={ListChecks} title="活动详情" onClick={()=>showActivity()}/>
-      <Row icon={Layers} title="模型与推理" desc={modelName} onClick={()=>setSheet('model')}/>
+      <Row icon={Layers} title="模型与思考" desc={modelName} onClick={()=>setSheet('model')}/>
       <Row icon={SquarePen} title="新建对话" desc={project||'未归入项目'} onClick={()=>{close();open(newSelection(project,cwd))}}/>
       {threadId&&<Row icon={RefreshCw} title="同步最新消息" onClick={()=>{close();void history.refresh()}}/>}
     </Sheet>}
@@ -279,5 +306,5 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
       logs={activityId?groups.find(group=>group.some(item=>item.id===activityId))??logs:logs}
       host={host} connection={connection} device={device} close={close}
       stop={active&&!working&&online&&!blocked?stop:undefined} reply={phase==='waiting'?reply:undefined}/>}
-  </>
+  </ThreadMedia>
 }

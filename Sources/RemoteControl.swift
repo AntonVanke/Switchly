@@ -414,7 +414,7 @@ final class RemoteControl {
             guard model.isSwitching else { throw RemoteFailure.message(model.notice ?? "未开始切换，请检查 Mac") }
             return accounts()
         case "usage": return usage()
-        case "threads", "thread", "options", "send", "stop", "answer":
+        case "threads", "thread", "options", "send", "stop", "answer", "resource":
             guard !model.isSwitching || (model.waitingForTask && hasStandaloneWork && method != "send") else {
                 throw RemoteFailure.message("正在切换账号")
             }

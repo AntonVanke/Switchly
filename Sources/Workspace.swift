@@ -94,6 +94,27 @@ struct AccountRecord: Codable {
 /// separate namespaces. A historical original-window login may have no profile at all.
 struct WorkspaceState: Codable {
     var accounts: [Int: AccountRecord] = [:]
+    private var accountOrder: [Int] = []
+    private(set) var pinnedAccounts: Set<Int> = []
+    var orderedAccounts: [Int] {
+        var remaining = Set(accounts.keys)
+        let ordered = accountOrder.filter { remaining.remove($0) != nil } + remaining.sorted()
+        return ordered.filter(pinnedAccounts.contains) + ordered.filter { !pinnedAccounts.contains($0) }
+    }
+
+    mutating func setPinned(_ pinned: Bool, id: Int) {
+        guard accounts[id] != nil else { return }
+        if pinned { pinnedAccounts.insert(id) } else { pinnedAccounts.remove(id) }
+    }
+
+    mutating func moveAccount(_ id: Int, to target: Int) {
+        var order = orderedAccounts
+        guard id != target, pinnedAccounts.contains(id) == pinnedAccounts.contains(target),
+              let source = order.firstIndex(of: id), let destination = order.firstIndex(of: target) else { return }
+        order.remove(at: source)
+        order.insert(id, at: destination)
+        accountOrder = order
+    }
     var lastOpened: Int?
     var selection: Int?
     private(set) var originalSlot: Int?
@@ -118,6 +139,7 @@ struct WorkspaceState: Codable {
 
     private enum CodingKeys: String, CodingKey {
         case accounts, lastOpened, selection, originalSlot, profileBindings, retiredProfiles
+        case accountOrder, pinnedAccounts
         case removedIdentities, retiredAccountIDs, previousProfiles, pendingProfileRemovals, pendingWebsiteRemovals
         case mainIsFirst, originalLoginHistory, pendingAuthenticatorRemovals, webStatusHost
     }
@@ -125,6 +147,9 @@ struct WorkspaceState: Codable {
     init(from decoder: Decoder) throws {
         let data = try decoder.container(keyedBy: CodingKeys.self)
         accounts = try data.decode([Int: AccountRecord].self, forKey: .accounts)
+        accountOrder = try data.decodeIfPresent([Int].self, forKey: .accountOrder) ?? []
+        pinnedAccounts = try data.decodeIfPresent(Set<Int>.self, forKey: .pinnedAccounts) ?? []
+        pinnedAccounts.formIntersection(accounts.keys)
         lastOpened = try data.decodeIfPresent(Int.self, forKey: .lastOpened)
         selection = try data.decodeIfPresent(Int.self, forKey: .selection)
         webStatusHost = try data.decodeIfPresent(UUID.self, forKey: .webStatusHost)
@@ -154,6 +179,8 @@ struct WorkspaceState: Codable {
     func encode(to encoder: Encoder) throws {
         var data = encoder.container(keyedBy: CodingKeys.self)
         try data.encode(accounts, forKey: .accounts)
+        if !accountOrder.isEmpty { try data.encode(accountOrder, forKey: .accountOrder) }
+        if !pinnedAccounts.isEmpty { try data.encode(pinnedAccounts, forKey: .pinnedAccounts) }
         try data.encodeIfPresent(lastOpened, forKey: .lastOpened)
         try data.encodeIfPresent(selection, forKey: .selection)
         try data.encodeIfPresent(webStatusHost, forKey: .webStatusHost)
@@ -343,6 +370,8 @@ extension WorkspaceState {
 
     mutating func removeAccount(_ id: Int) {
         guard let record = accounts.removeValue(forKey: id) else { return }
+        accountOrder.removeAll { $0 == id }
+        pinnedAccounts.remove(id)
         if let key = record.authenticatorID { pendingAuthenticatorRemovals.insert(key) }
         retiredAccountIDs.insert(id)
         let identity = AccountIdentity(email: record.email, userID: record.userID, workspaceID: record.accountID)

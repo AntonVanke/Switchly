@@ -179,7 +179,7 @@ struct DesktopTimeline: Sendable {
                 row["type"] = "commandExecution"
                 let command = (item["command"] as? [String])?.joined(separator: " ") ?? item["command"] as? String
                 row["command"] = RemoteCodexContent.clip(command, 4096)
-                row["aggregatedOutput"] = RemoteCodexContent.clip(item["aggregated_output"], 12_000)
+                row["aggregatedOutput"] = RemoteCodexContent.clip(item["aggregated_output"], 128_000)
                 let actions = item["parsed_cmd"] as? [Object] ?? item["command_actions"] as? [Object]
                 row["commandActions"] = actions?.map { action -> Object in
                     var entry: Object = [:]
@@ -192,12 +192,18 @@ struct DesktopTimeline: Sendable {
                 if let changes = item["changes"] as? [String: Object] {
                     row["changes"] = changes.keys.sorted().map { path -> Object in
                         let change = changes[path]
-                        return ["path": path, "diff": RemoteCodexContent.clip(change?["unified_diff"] ?? change?["content"], 4096)]
+                        return ["path": path, "diff": RemoteCodexContent.clip(change?["unified_diff"] ?? change?["content"], 128_000)]
                     }
                 } else {
                     row["changes"] = item["changes"]
                 }
-            case "McpToolCall", "CollabAgentToolCall", "SubAgentActivity", "ContextCompaction", "ImageView":
+            case "ImageView":
+                row["type"] = "imageView"
+                row["path"] = item["path"] as? String
+            case "ImageGeneration":
+                row["type"] = "imageGeneration"
+                row["result"] = item["result"] as? String
+            case "McpToolCall", "CollabAgentToolCall", "SubAgentActivity", "ContextCompaction":
                 row["type"] = kind.prefix(1).lowercased() + kind.dropFirst()
                 for key in ["tool","server","kind"] { row[key] = item[key] as? String }
             case "Reasoning": revision = end; return

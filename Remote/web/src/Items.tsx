@@ -1,9 +1,11 @@
 import {memo, useState} from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import {ArrowRight, Check, Copy, MessageCircleQuestion, ShieldCheck} from 'lucide-react'
+import {ArrowRight, Check, MessageCircleQuestion, ShieldCheck} from 'lucide-react'
 import type {Item,Question} from './data'
-import {Problem,Sheet} from './ui'
+import {Problem} from './ui'
+import {Code} from './Code'
+import {Gallery,ImageItem,Preview} from './Media'
 
 const labels:Record<string,string>={
   accept:'允许本次', acceptForSession:'本次会话允许', decline:'拒绝', cancel:'取消本次执行',
@@ -89,42 +91,26 @@ export function Prompt({item,disabled,answer}:Props) {
   </section>
 }
 
-function CodeBlock({text,language}:{text:string,language:string}) {
-  const [label,setLabel]=useState('复制')
-  return <div className="code">
-    <div className="spread"><span className="muted">{language}</span>
-      <button className="link" onClick={async()=>{
-        try {await navigator.clipboard.writeText(text); setLabel('已复制')}
-        catch { setLabel('请长按复制') }
-        setTimeout(()=>setLabel('复制'),2000)
-      }}><Copy/>{label}</button></div>
-    <pre>{text}</pre>
-  </div>
-}
-
-function ImageItem({src,alt}:{src?:string,alt:string}) {
-  const [open,setOpen]=useState(false)
-  if(!src||!/^data:image\/(jpeg|jpg|png|gif|webp);base64,/i.test(src))return <span>{alt||'请在 Mac 上查看图片'}</span>
-  return <>
-    <button className="imageBtn" onClick={()=>setOpen(true)}><img src={src} alt={alt||'查看图片'} loading="lazy" /></button>
-    {open&&<Sheet title={alt||'查看图片'} close={()=>setOpen(false)}><img className="fullImage" src={src} alt={alt}/></Sheet>}
-  </>
-}
-
 export const Message=memo(function Message({item}:{item:Item}){
-  if(item.kind==='user')return <div className="bubble">{item.text}</div>
+  if(item.kind==='user')return <div className="sent">
+    {item.attachments&&<Gallery files={item.attachments}/>}
+    {item.text&&<div className="bubble">{item.text}</div>}
+  </div>
   if(item.kind==='error')return <Problem message={item.text||item.title||'执行失败'}/>
-  if(item.kind==='image')return <ImageItem src={item.src} alt={item.title||item.text} />
+  if(item.kind==='image')return <ImageItem resource={item.resource} src={item.src} alt={item.title||item.text} />
   return <div className="response">
-    <Markdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={s=>/^https?:\/\//i.test(s)||/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(s)?s:''} components={{
-      a:({href,children})=>href&&/^https?:\/\//i.test(href)?<a href={href} target="_blank" rel="noreferrer noopener">{children}</a>:<span>{children}</span>,
-      img:({src,alt})=><ImageItem src={typeof src==='string'?src:undefined} alt={alt||''}/>,
+    <Markdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={s=>/^switchly-(image|preview):[a-f0-9-]{36}$/i.test(s)||/^https?:\/\//i.test(s)||/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(s)?s:''} components={{
+      a:({href,children})=>href?.startsWith('switchly-preview:')?<Preview resource={href.slice(17)}/>:href&&/^https?:\/\//i.test(href)?<a href={href} target="_blank" rel="noreferrer noopener">{children}</a>:<span>{children}</span>,
+      img:({src,alt})=><ImageItem src={src} resource={src?.startsWith('switchly-image:')?src.slice(15):undefined} alt={alt||''}/>,
       pre:({node,children})=>{
         const code=node?.children[0]
         if(code?.type!=='element'||code.children[0]?.type!=='text') return <pre>{children}</pre>
-        return <CodeBlock text={code.children[0].value} language={String(code.properties.className||'').replace(/^language-/,'')} />
+        const language=String(code.properties.className||'').replace(/^language-/,'')
+        const key=language.startsWith('switchly-')?language.slice(9):''
+        const block=item.blocks?.[key]
+        return <Code text={code.children[0].value} language={block?.language??language} resource={block?key:undefined} lines={block?.lines}/>
       },
       table:({children})=><div className="tableScroll"><table>{children}</table></div>
     }}>{item.text}</Markdown>
   </div>
-},(a,b)=>a.item.kind===b.item.kind && a.item.text===b.item.text && a.item.title===b.item.title && a.item.detail===b.item.detail && a.item.src===b.item.src)
+})

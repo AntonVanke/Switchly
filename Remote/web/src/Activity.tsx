@@ -1,9 +1,11 @@
-import {CircleAlert,Command,FilePenLine,FileText,ListChecks,Monitor,Search,Terminal} from 'lucide-react'
+import {CircleAlert,Command,FilePenLine,FileText,Images,ListChecks,Monitor,Search,Terminal} from 'lucide-react'
+import {Gallery} from './Media'
+import {Code} from './Code'
 import {Status,type Selection} from './Conversations'
 import type {History,Item,Options,Phase} from './data'
 import {Row,Sheet,shortTime} from './ui'
 
-const levels:Record<string,string>={low:'低',medium:'中',high:'高',xhigh:'极高',ultra:'超高',minimal:'最低',none:'关闭'}
+const levels:Record<string,string>={low:'低',medium:'中',high:'高',xhigh:'极高',ultra:'超高',minimal:'最低',none:'关闭',max:'最大',persistent:'持续',auto:'自动'}
 export const normalizeDepth=(d:string)=>levels[d]||d
 
 function category(item:Item){
@@ -41,6 +43,7 @@ function groups(items:Item[]){
       const verb=key==='read'?'读取':'修改'
       return {key,rows,Icon:key==='read'?FileText:FilePenLine,title:(done?'已':'')+verb+(count?' '+count+' 个':'')+'文件'}
     }
+    if(key==='image')return {key,rows,Icon:Images,title:'已查看 '+rows.length+' 张图片'}
     if(key==='command')return {key,rows,Icon:Terminal,title:(done?'已运行 ':'运行 ')+rows.length+' 条命令'}
     const Icon=key==='error'?CircleAlert:key==='搜索网页'?Search:key==='调用工具'?Command:ListChecks
     return {key,rows,Icon,title:(key==='error'?'执行异常':key)+(rows.length>1?' · '+rows.length:'')}
@@ -80,7 +83,11 @@ export function Activity({state,host,connection,device,close,target,history,mode
     {sections.map(({key,Icon,title,rows},index)=>
       <details className="operation" key={key} open={index===sections.length-1}>
         <summary><span className="row"><Icon/><span className="txt">{title}</span></span></summary>
-        <div className="code">{rows.slice().reverse().map(row=><div key={row.id}>{output(row)}</div>)}</div>
+        {key==='image'?<Gallery files={rows.map((r,n)=>({name:r.resource?'图片 '+(n+1):'图片已不可用',resource:r.resource}))}/>:
+          <div className="code">{rows.slice().reverse().map(row=>
+            <Code key={row.id} activity text={output(row)} resource={row.detailKey}
+              language={key==='change'?'diff':key==='command'?'bash':''}/>
+          )}</div>}
       </details>
     )}
     {!sections.length&&<div className="details">暂无活动记录</div>}

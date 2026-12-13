@@ -5,9 +5,11 @@ import {errorText} from './ui'
 export type Phase = 'idle'|'running'|'thinking'|'waiting'|'reconnecting'|'failed'|'paused'
 export type Thread = {id:string, title:string, project:string, cwd?:string, state:Phase, snippet?:string, updatedAt:number}
 export type Question = {id:string, question:string, header?:string, multi?:boolean, options?:{label:string, description?:string}[]}
+export type Attachment = {name:string,resource?:string}
 export type Item = {
   id:string, kind:'user'|'assistant'|'activity'|'question'|'approval'|'error'|'image', text:string,
-  category?:'read'|'command'|'change', files?:string[],
+  category?:'read'|'command'|'change'|'image', files?:string[],
+  attachments?:Attachment[],resource?:string,detailKey?:string,blocks?:Record<string,{language:string,lines:number}>,
   title?:string, detail?:string, src?:string, requestId?:string, answered?:string, questions?:Question[], decisions?:string[]
 }
 export type History = {

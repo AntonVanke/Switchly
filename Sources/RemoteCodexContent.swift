@@ -6,7 +6,10 @@ enum RemoteCodexContent {
 
     static func clip(_ value: Any?, _ limit: Int = 24_000) -> String {
         guard let s = value as? String else { return "" }
-        return s.utf8.count <= limit ? s : String(decoding: s.utf8.prefix(limit), as: UTF8.self) + "…"
+        if s.utf8.count <= limit { return s }
+        var end = s.utf8.index(s.startIndex, offsetBy: limit)
+        while end > s.startIndex && s.utf8[end] & 0xc0 == 0x80 { end = s.utf8.index(before: end) }
+        return String(s[..<end]) + "…"
     }
 
     private static func filenames(_ entries: [Object]) -> [String] {
@@ -18,7 +21,7 @@ enum RemoteCodexContent {
         }
     }
 
-    static func item(_ source: Object) -> [Object] {
+    static func item(_ source: Object, thread: String = "", resources: RemoteCodexResources? = nil) -> [Object] {
         guard let type = source["type"] as? String, let id = source["id"] as? String else { return [] }
         let status = source["status"] as? String
         let label = ["inProgress": "执行中", "completed": "已完成", "failed": "失败", "declined": "已拒绝"]
@@ -26,35 +29,25 @@ enum RemoteCodexContent {
             var row: Object = ["id": id, "kind": "activity", "title": title, "text": label[status ?? ""] ?? title,
                                "detail": detail]
             row["category"] = category
+            if let resources, detail.utf8.count > 480 || detail.prefix(480).filter({ $0 == "\n" }).count >= 6 {
+                row["detailKey"] = resources.detail(detail, thread: thread)
+                row["detail"] = category == "change" ? files.joined(separator: " · ")
+                    : clip(String(detail.prefix(while: { !$0.isNewline })), 160)
+            }
             if !files.isEmpty { row["files"] = files }
             return [row]
         }
         switch type {
         case "userMessage":
-            var lines: [String] = []
-            var images: [Object] = []
-            for (index, entry) in (source["content"] as? [Object] ?? []).enumerated() {
-                switch entry["type"] as? String {
-                case "text": lines.append(clip(entry["text"], 128_000))
-                case "image":
-                    if let url = entry["url"] as? String, url.utf8.count < 11_500_000,
-                       ["png", "jpeg", "gif", "webp"].contains(where: { url.hasPrefix("data:image/\($0);base64,") }) {
-                        images.append(["id": "\(id).\(index)", "kind": "image", "text": "图片", "src": url])
-                    } else { lines.append("[图片]") }
-                case "localImage": lines.append("[图片]")
-                case "audio", "localAudio": lines.append("[音频]")
-                case "mention", "skill": lines.append("@" + clip(entry["name"], 100))
-                default: break
-                }
-            }
-            let body = clip(lines.joined(separator: "\n"), 128_000)
-            if !body.isEmpty { images.insert(["id": id, "kind": "user", "text": body], at: 0) }
-            return images
+            return userMessage(source, id: id, thread: thread, resources: resources)
         case "agentMessage":
-            return questionItems(source, id: id)
+            return questionItems(source, id: id).map { row in
+                guard let resources, row["kind"] as? String == "assistant" else { return row }
+                return assistant(row, thread: thread, resources: resources)
+            }
         case "plan": return activity("计划", clip(source["text"]))
         case "commandExecution":
-            let detail = [clip(source["command"], 4096), clip(source["aggregatedOutput"], 12_000)]
+            let detail = [clip(source["command"], 4096), clip(source["aggregatedOutput"], 128_000)]
                 .filter { !$0.isEmpty }.joined(separator: "\n\n")
             if let actions = source["commandActions"] as? [Object], !actions.isEmpty,
                actions.allSatisfy({ $0["type"] as? String == "read" }) {
@@ -65,8 +58,13 @@ enum RemoteCodexContent {
             return activity("运行命令", detail, category: "command")
         case "fileChange":
             let files = source["changes"] as? [Object] ?? []
-            let diff = files.prefix(15).map { clip($0["path"], 512) + "\n" + clip($0["diff"], 4096) }
-            return activity("修改 \(files.count) 个文件", clip(diff.joined(separator: "\n\n")),
+            var diff = ""
+            for file in files.prefix(100) where diff.utf8.count < 256_000 {
+                let name = (file["path"] as? String ?? "") as NSString
+                if !diff.isEmpty { diff += "\n\n" }
+                diff += clip(name.lastPathComponent, 512) + "\n" + clip(file["diff"], 256_000 - diff.utf8.count)
+            }
+            return activity("修改 \(files.count) 个文件", clip(diff, 256_000),
                             category: "change", files: filenames(files))
         case "mcpToolCall", "dynamicToolCall":
             return activity("调用工具", [source["server"], source["tool"]].compactMap { $0 as? String }.joined(separator: " · "))
@@ -74,11 +72,15 @@ enum RemoteCodexContent {
         case "webSearch": return activity("搜索网页", clip(source["query"]))
         case "contextCompaction": return activity("压缩上下文")
         case "imageGeneration":
-            if let data = source["result"] as? String, !data.isEmpty, data.utf8.count < 11_500_000 {
-                return [["id": id, "kind": "image", "text": "生成的图片", "src": "data:image/png;base64," + data]]
+            if let key = resources?.image(source, thread: thread) {
+                return [["id": id, "kind": "image", "text": "生成的图片", "resource": key]]
             }
             return activity("生成图片")
-        case "imageView": return activity("查看图片")
+        case "imageView":
+            var rows = activity("查看图片", category: "image")
+            rows[0]["resource"] = resources?.image(source, thread: thread)
+            if status == nil { rows[0]["text"] = "已完成" }
+            return rows
         default: return []
         }
     }

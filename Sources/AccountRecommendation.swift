@@ -19,6 +19,28 @@ struct AccountRecommendation: Equatable {
         return true
     }
 
+    static func automaticRemaining(_ record: AccountRecord, at now: Date) -> Int? {
+        guard let plan = record.plan?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              let observed = record.quotaTimestamp, (0...300).contains(now.timeIntervalSince(observed)),
+              case .usable(let available) = availability(of: record, at: now),
+              let available, available > 0 else { return nil }
+        switch plan {
+        case "go", "plus", "prolite", "pro", "promax", "team", "business", "self_serve_business_prolite",
+             "self_serve_business_usage_based", "edu", "education", "edu_plus", "edu_pro", "enterprise", "ent26",
+             "hc", "enterprise_cbp_automation", "enterprise_cbp_usage_based", "sci", "sci_plus":
+            return available
+        default: return nil
+        }
+    }
+
+    static func automatic(currentID: Int, accounts: [Int: AccountRecord], authorized: Set<Int>, at now: Date) -> Self? {
+        guard currentIsExhausted(accounts[currentID], at: now) else { return nil }
+        return authorized.compactMap { id -> Self? in
+            guard id != currentID, let record = accounts[id], let remaining = automaticRemaining(record, at: now) else { return nil }
+            return Self(accountID: id, reason: .remaining(remaining))
+        }.min { $0.precedes($1, currentID: currentID) }
+    }
+
     static func choose(currentID: Int?, accounts: [Int: AccountRecord], authorized: Set<Int>,
                        at now: Date) -> Self? {
         guard let currentID, currentIsExhausted(accounts[currentID], at: now) else { return nil }

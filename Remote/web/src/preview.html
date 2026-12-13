@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<style>
+  html{font:14px/1.45 -apple-system,BlinkMacSystemFont,sans-serif;overscroll-behavior:contain}
+  body{margin:0}
+</style>
+<body>
+<script>
+(() => {
+  const icons=/* icons */{}
+  window.lucide={createIcons(){
+    for(const node of document.querySelectorAll('i[data-lucide]')){
+      const name=node.dataset.lucide
+      if(Object.hasOwn(icons,name))node.outerHTML=icons[name]
+    }
+  }}
+  function receive(event){
+    if(parent===window||event.source!==parent||typeof event.data?.html!=='string')return
+    removeEventListener('message',receive)
+    document.documentElement.style.colorScheme=event.data.dark?'dark':'light'
+    const fragment=document.createElement('template')
+    fragment.innerHTML=event.data.html
+    const scripts=[...fragment.content.querySelectorAll('script:not([src])')]
+    fragment.content.querySelectorAll('base,link,meta[http-equiv="refresh" i],iframe,object,embed,script').forEach(node=>node.remove())
+    document.body.append(fragment.content)
+    for(const source of scripts){
+      const script=document.createElement('script')
+      script.type=source.type||'text/javascript'
+      script.textContent=source.textContent
+      document.body.append(script)
+    }
+    window.lucide?.createIcons?.()
+  }
+  addEventListener('message',receive)
+})()
+</script>
+</body>
+</html>

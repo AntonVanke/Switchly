@@ -23,8 +23,8 @@ final class LocalPage extends WebViewClient {
     }
 
     @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-        if (!request.isForMainFrame()) return true;
         Uri uri = request.getUrl();
+        if (!request.isForMainFrame()) return !("https://" + host + "/preview.html").equals(uri.toString());
         if ("switchly://theme/dark".equals(uri.toString()) || "switchly://theme/light".equals(uri.toString())) {
             app.updateBars("/dark".equals(uri.getPath()));
             return true;
@@ -54,6 +54,8 @@ final class LocalPage extends WebViewClient {
         if (path.equals("/")) {
             path = "/index.html";
             type = "text/html";
+        } else if (path.equals("/preview.html") && !request.isForMainFrame()) {
+            type = "text/html";
         } else if (path.matches("/assets/[a-zA-Z0-9_-]+\\.(js|css)")) {
             type = path.endsWith(".js") ? "text/javascript" : "text/css";
         } else if (path.equals("/icon-192.png") || path.equals("/icon-512.png")) {
@@ -65,9 +67,15 @@ final class LocalPage extends WebViewClient {
         try {
             InputStream content = assets.open("web" + path);
             HashMap<String, String> headers = new HashMap<>();
-            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
+            String policy = "default-src 'none'; frame-src 'self'; script-src 'self'; "
                     + "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; manifest-src 'self'; "
-                    + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; connect-src wss://" + host + "/ws");
+                    + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; connect-src wss://" + host + "/ws";
+            if (path.equals("/preview.html")) {
+                policy = "sandbox allow-scripts; frame-ancestors https://" + host + "; default-src 'none'; "
+                        + "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; "
+                        + "font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; connect-src 'none'";
+            }
+            headers.put("Content-Security-Policy", policy);
             headers.put("Referrer-Policy", "no-referrer");
             headers.put("Cache-Control", "no-store");
             headers.put("X-Content-Type-Options", "nosniff");
