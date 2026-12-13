@@ -75,6 +75,23 @@ struct RemoteCodexChecks {
                 let before = queued.count
                 queued.removeAll { $0["id"] as? String == p["queuedSubmissionId"] as? String }
                 result = ["deleted":queued.count < before]
+            case "thread/queue/update":
+                let index = queued.firstIndex { $0["id"] as? String == p["queuedSubmissionId"] as? String }!
+                let old = queued[index]["input"] as! [Object]
+                let new = p["input"] as! [Object]
+                precondition((Array(new.dropFirst()) as NSArray).isEqual(to: Array(old.dropFirst())))
+                queued[index]["input"] = new
+                result = ["queuedSubmission":queued[index]]
+            case "thread/queue/reorder":
+                let order = p["queuedSubmissionIds"] as! [String]
+                precondition(order.count == queued.count)
+                queued = order.map { id in queued.first { $0["id"] as? String == id }! }
+            case "thread/settings/update":
+                precondition(p["effort"] as? String == "max")
+                if FileManager.default.fileExists(atPath:"writer") {
+                    try write(["id":id,"error":["code":-32600,"message":"external writer"]])
+                    continue
+                }
             case "thread/queue/list":
                 if let flag = try? String(contentsOfFile: "queue-state", encoding: .utf8), flag.hasPrefix("paged") {
                     if p["cursor"] == nil {
@@ -198,7 +215,8 @@ struct RemoteCodexChecks {
                 sent = true
                 result = ["turn": ["id": turn]]
             case "turn/steer":
-                precondition(p["expectedTurnId"] as? String == turn)
+                precondition(p["expectedTurnId"] as? String == turn && p["clientUserMessageId"] is String)
+                precondition(!queued.contains { $0["clientUserMessageId"] as? String == p["clientUserMessageId"] as? String })
                 result = ["turnId": turn]
             default: preconditionFailure()
             }
@@ -404,6 +422,11 @@ struct RemoteCodexChecks {
         precondition(blocked["occupied"] as? Bool == true)
         let initial = try await call("thread")
         precondition(initial["canQueue"] as? Bool == true && initial["queued"] == nil)
+        precondition(initial["sendReceipts"] as? Bool == true)
+        do {
+            _ = try await call("enqueue", ["mode":"follow", "text":"不得自动以错误档位运行", "model":"gpt-6.3-astra", "depth":"persistent"])
+            preconditionFailure("An external writer must not inherit disabled")
+        } catch RemoteCodexError.detail(let message) { precondition(message.contains("Astra")) }
         let follow = try await call("send", ["text":"补充","queueSupported":true,"mode":"follow"])
         guard let token = follow["queued"] as? String, follow["occupied"] == nil else {
             print("FAIL: a completed conversation kept open on desktop still needs two sends")
@@ -417,6 +440,44 @@ struct RemoteCodexChecks {
         } catch RemoteCodexError.detail {}
         let cancelled = try await call("queued", ["token":token, "action":"cancel"])
         precondition(cancelled["cancelled"] as? Bool == true)
+        let client = UUID().uuidString.lowercased()
+        let firstToken = try await call("enqueue", ["text":"第一条", "clientMessageId":client,
+            "files":[["name":"pic.png","data":"dGVzdA=="]]])["queued"] as! String
+        precondition(firstToken == "queued-" + client)
+        let secondToken = try await call("enqueue", ["text":"第二条"])["queued"] as! String
+        let edit: Object = ["token":firstToken, "action":"edit", "expectedText":"第一条", "text":"更新后"]
+        _ = try await call("queued", edit)
+        do { _ = try await call("queued", edit); preconditionFailure() } catch RemoteCodexError.detail {}
+        let reorder: Object = ["token":secondToken,"action":"reorder","direction":"up","order":[firstToken,secondToken]]
+        _ = try await call("queued", reorder)
+        do { _ = try await call("queued", reorder); preconditionFailure() } catch RemoteCodexError.detail {}
+        let rows = try await call("thread")["queueItems"] as! [Object]
+        precondition(rows.compactMap { $0["text"] as? String } == ["第二条","更新后"])
+        precondition(rows.allSatisfy { $0["canReorder"] as? Bool == true && $0["canEdit"] as? Bool == true })
+        bridge.turns[thread] = turn
+        do {
+            _ = try await call("queued", ["token":firstToken, "action":"steer", "expectedTurnId":"stale"])
+            preconditionFailure()
+        } catch RemoteCodexError.detail {}
+        let promoted = try await call("queued", ["token":firstToken, "action":"steer", "expectedTurnId":turn])
+        precondition(promoted["steered"] as? Bool == true)
+        bridge.turns[thread] = nil
+        _ = try await call("queued", ["token":secondToken,"action":"cancel"])
+        let entry = RemoteQueueEntry(["id":"entry","clientUserMessageId":client,
+                                      "input":[["type":"text","text":"同一段文字"]]])!
+        let position = try entry.position(in:[entry])
+        precondition(position == 1)
+        let other = RemoteQueueEntry(["id":"different", "clientUserMessageId":"other", "input":entry.inputs])!
+        precondition((try? entry.position(in:[other,entry])) == nil)
+        var row: Object = ["id":"new","type":"userMessage","content":entry.inputs,"clientId":"other"]
+        precondition(!entry.confirmed(in:[row],after:[],allowText:true))
+        row["clientId"] = nil
+        precondition(!entry.confirmed(in:[row],after:[]))
+        precondition(entry.confirmed(in:[row],after:[],allowText:true))
+        row["clientId"] = client
+        precondition(entry.confirmed(in:[row],after:[]))
+        precondition(!entry.confirmed(in:[row],after:["new"],allowText:true))
+        print("Queue ownership, edit, reorder, promotion and client receipts passed")
         let state = folder.appendingPathComponent("queue-state")
         let next = try await call("enqueue", ["text":"示例提问"])["queued"] as! String
         try Data("paged".utf8).write(to: state)

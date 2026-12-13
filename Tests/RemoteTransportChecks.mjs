@@ -40,6 +40,24 @@ try{
   const tests=Array.from({length:8},(_,i)=>({index:i}))
   assert.deepEqual(await Promise.all(tests.map(x=>client.request('echo',x))),tests)
   assert.equal(notifications,9)
+  const message={clientMessageId:crypto.randomUUID(),text:'断线前只发送一次'}
+  const status=()=>client.request('sendStatus',{clientMessageId:message.clientMessageId})
+  assert.deepEqual(await status(),{unknown:true})
+  const waiting=assert.rejects(client.request('send',message),/连接已断开/)
+  await new Promise(resolve=>setTimeout(resolve,120))
+  assert.deepEqual(await status(),{pending:true})
+  client.disconnect()
+  await waiting
+  await new Promise(resolve=>setTimeout(resolve,800))
+  await client.connect()
+  await wait()
+  const accepted={threadId:'test',submissions:1}
+  assert.deepEqual(await status(),accepted)
+  assert.deepEqual(await client.request('send',message),accepted)
+  const denied={clientMessageId:crypto.randomUUID(),reject:true}
+  await assert.rejects(client.request('send',denied),/rejected/)
+  assert.deepEqual(await client.request('sendStatus',denied),{failed:'rejected'})
+  console.log('A disconnected send finished once, its receipt survived reconnect, and rejection was explicit')
   const threadId='3371755e-31b5-4725-a1d2-e647ebaca89f'
   const data={threads:[{id:threadId,title:'模型',state:'idle',project:'示例',cwd:'private'}]}
   await client.request('threads',data)

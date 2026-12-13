@@ -7,13 +7,15 @@ import java.util.regex.Pattern;
 
 final class Pairing {
     private static final Pattern LINK = Pattern.compile(
-            "https://([a-zA-Z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?/?#pair=([a-fA-F0-9]{64})");
+            "https://([a-zA-Z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?/?#(pair|relink)=([a-fA-F0-9]{64})");
     final String host;
     final String key;
+    final boolean relink;
 
-    private Pairing(String host, String key) {
+    private Pairing(String host, String key, boolean relink) {
         this.host = host;
         this.key = key;
+        this.relink = relink;
     }
 
     static Pairing parse(String value) {
@@ -23,6 +25,6 @@ final class Pairing {
         String name = uri.getHost();
         if (name == null || name.endsWith(".") || uri.getPort() > 65535) return null;
         String port = uri.getPort() == -1 || uri.getPort() == 443 ? "" : ":" + uri.getPort();
-        return new Pairing(name.toLowerCase(Locale.ROOT) + port, match.group(3));
+        return new Pairing(name.toLowerCase(Locale.ROOT) + port, match.group(4), "relink".equals(match.group(3)));
     }
 }

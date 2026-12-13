@@ -2,8 +2,6 @@ import AppKit
 import ApplicationServices
 import Combine
 import Foundation
-import LocalAuthentication
-import Security
 
 private struct RelayProvision: Decodable {
     let host: String
@@ -28,19 +26,24 @@ struct RemotePairing: Codable {
     let token: String
     let key: Data
 
-    init(host: String, token: String) throws {
+    static func address(_ host: String, token: String) throws -> String {
         let raw = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let address = raw.contains("://") ? raw : "https://" + raw
         guard let url = URLComponents(string: address), url.scheme?.lowercased() == "https",
-              let name = url.host, !name.isEmpty, name.utf8.allSatisfy({
+              let name = url.host, (1...253).contains(name.utf8.count), name.utf8.allSatisfy({
                   (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 46
               }), url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
               url.path == "" || url.path == "/", url.port.map({ (1...65535).contains($0) }) ?? true,
               token.utf8.count <= 256, !token.contains(where: \.isWhitespace) else {
             throw RemoteFailure.message("请填写中继域名并核对访问令牌")
         }
-        self.host = name.lowercased() + (url.port.map { ":\($0)" } ?? "")
+        return name.lowercased() + (url.port.map { ":\($0)" } ?? "")
+    }
+
+    init(host: String, token: String) throws {
+        self.host = try Self.address(host, token: token)
         if token.isEmpty, let configured = RelayProvision.load(), configured.host == self.host {
+            _ = try Self.address(configured.host, token: configured.token)
             self.token = configured.token
         } else {
             self.token = token
@@ -49,63 +52,11 @@ struct RemotePairing: Codable {
     }
 }
 
-struct RemoteCredentialStore {
-    var read: (String, Bool) throws -> RemotePairing
-    var save: (String, RemotePairing) throws -> Void
-    var erase: (String) -> Bool
-
-    // File-based login keychains have a separate UI policy from LAContext. Keep it scoped to one synchronous call.
-    @MainActor
-    func access<T>(interactive: Bool = false, _ operation: () throws -> T) throws -> T {
-        if interactive { return try operation() }
-        var previous: DarwinBoolean = false
-        guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
-              !previous.boolValue || SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else {
-            throw RemoteFailure.message("请在手机控制中授权连接")
-        }
-        defer {
-            if previous.boolValue { SecKeychainSetUserInteractionAllowed(true) }
-        }
-        return try operation()
-    }
-
-    private static func query(_ id: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "local.gpt20x.switchly.mobile.v1",
-         kSecAttrAccount as String: id]
-    }
-
-    static var keychain: Self {
-        Self(read: { id, interactive in
-            var request = query(id)
-            request[kSecMatchLimit as String] = kSecMatchLimitOne
-            request[kSecReturnData as String] = true
-            let context = LAContext()
-            context.interactionNotAllowed = !interactive
-            request[kSecUseAuthenticationContext as String] = context
-            var item: CFTypeRef?
-            guard SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess,
-                  let data = item as? Data else { throw RemoteFailure.message("需要解锁钥匙串") }
-            return try JSONDecoder().decode(RemotePairing.self, from: data)
-        }, save: { id, device in
-            var request = query(id)
-            request[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            request[kSecValueData as String] = try JSONEncoder().encode(device)
-            guard SecItemAdd(request as CFDictionary, nil) == errSecSuccess else {
-                throw RemoteFailure.message("无法保存配对，请解锁钥匙串")
-            }
-        }, erase: { id in
-            let result = SecItemDelete(query(id) as CFDictionary)
-            return result == errSecSuccess || result == errSecItemNotFound
-        })
-    }
-}
-
 @MainActor
 final class RemoteControl {
     private unowned let model: AppModel
     private let defaults: UserDefaults
-    private let store: RemoteCredentialStore
+    private let store: RemotePairingStore
     private let open: (RemoteConnection, URL, RemotePairing) -> Void
     private let devicesKey = "remotePairedDevices"
     private let legacyID = "paired-device"
@@ -118,7 +69,7 @@ final class RemoteControl {
         bridge.onGeneration = { [weak self] signal in self?.model.makeUsageDashboard().trackGeneration(signal) }
         return bridge
     }()
-    private var pending: String?
+    private var pending: (id: String, originalHost: String)?
     private var expiry: Task<Void, Never>?
     private var idleUsage: Task<Void, Never>?
     private var idleCodex: Task<Void, Never>?
@@ -133,7 +84,7 @@ final class RemoteControl {
 
     private(set) var state = RemoteSettingsState() { didSet { onChange() } }
 
-    init(model: AppModel, defaults: UserDefaults, store: RemoteCredentialStore = .keychain,
+    init(model: AppModel, defaults: UserDefaults, store: RemotePairingStore = .local(),
          open: @escaping @MainActor (RemoteConnection, URL, RemotePairing) -> Void = { link, url, device in
              link.connect(url, secret: device.key, token: device.token)
          }) {
@@ -202,21 +153,25 @@ final class RemoteControl {
             state.devices = [RemoteDeviceState(id: legacyID, name: "手机")]
             persist()
         }
-        for device in state.devices { unlock(device.id, interactive: false) }
-    }
-
-    func unlock(_ id: String, interactive: Bool = true) {
-        guard links[id] == nil, let index = index(id) else { return }
-        do {
-            let paired = try store.access(interactive: interactive) { try store.read(id, interactive) }
-            state.host = paired.host
-            relayToken = paired.token
-            state.devices[index].locked = false
-            state.devices[index].status = "正在连接中继…"
-            try start(id, paired)
-        } catch {
-            state.devices[index].locked = true
-            state.devices[index].status = "等待钥匙串授权"
+        for index in state.devices.indices {
+            let id = state.devices[index].id
+            state.devices[index].online = false
+            do {
+                guard let paired = try store.read(id) else {
+                    state.devices[index].needsPairing = true
+                    state.devices[index].status = "需要重新配对"
+                    continue
+                }
+                guard state.host.isEmpty || paired.host == state.host else { throw RemoteFailure.invalid }
+                state.host = paired.host
+                relayToken = paired.token
+                state.devices[index].needsPairing = nil
+                state.devices[index].status = "正在连接中继…"
+                try start(id, paired)
+            } catch {
+                state.devices[index].needsPairing = true
+                state.devices[index].status = "本机配对记录不可用"
+            }
         }
     }
 
@@ -230,7 +185,7 @@ final class RemoteControl {
         links[id] = link
         link.status = { [weak self, weak link] status in
             guard let self, let link, self.links[id] === link else { return }
-            if self.pending == id { self.state.status = status == "离线" ? "等待扫码" : status }
+            if self.pending?.id == id { self.state.status = status == "离线" ? "等待扫码" : status }
             else if let i = self.index(id) { self.state.devices[i].status = status }
         }
         link.onAuthenticated = { [weak self, weak link] in
@@ -264,21 +219,25 @@ final class RemoteControl {
         open(link, url, device)
     }
 
-    func pair(host: String, token: String) {
+    func pair(host: String, token: String, replacing previous: String? = nil) {
         guard pending == nil else { return }
+        if let previous {
+            guard let i = index(previous), !state.devices[i].online else { return }
+        }
         do {
-            let address = state.paired ? state.host : host
+            let address = state.paired && !state.host.isEmpty ? state.host : host
             let new = try RemotePairing(host: address, token: token.isEmpty ? relayToken ?? "" : token)
             let id = UUID().uuidString
-            pending = id
+            pending = (id, state.host)
+            state.pairingDevice = previous
             state.host = new.host
-            defaults.set(new.host, forKey: "remoteRelayHost")
             let fragment = new.key.map { String(format: "%02x", $0) }.joined()
-            state.pairingURL = "https://\(new.host)/#pair=" + fragment
+            let action = previous == nil ? "pair" : "relink"
+            state.pairingURL = "https://\(new.host)/#\(action)=" + fragment
             try start(id, new)
             expiry = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(300))
-                if !Task.isCancelled, let self, self.pending == id {
+                if !Task.isCancelled, let self, self.pending?.id == id {
                     self.revoke(nil)
                     self.state.status = "配对码已过期"
                 }
@@ -290,19 +249,31 @@ final class RemoteControl {
     }
 
     private func authenticated(_ id: String, _ device: RemotePairing) throws {
-        if pending == id {
-            do { try store.access { try store.save(id, device) } }
+        if state.pairingDevice == id { revoke(nil) }
+        if pending?.id == id {
+            let previous = state.pairingDevice
+            do { try store.save(id, device) }
             catch {
                 revoke(nil)
                 state.status = error.localizedDescription
                 throw error
             }
             relayToken = device.token
+            defaults.set(device.host, forKey: "remoteRelayHost")
             expiry?.cancel()
             pending = nil
             state.pairingURL = nil
             state.status = ""
-            state.devices.append(RemoteDeviceState(id: id, name: "设备 \(id.prefix(4))"))
+            state.pairingDevice = nil
+            if let previous, let i = index(previous) {
+                let old = state.devices[i]
+                links.removeValue(forKey: previous)?.stop()
+                Task { [uploads] in await uploads.release(previous) }
+                state.devices[i] = RemoteDeviceState(id: id, name: old.name, renamed: old.renamed, lastSeen: old.lastSeen)
+                if !store.erase(previous) { state.status = "已换码，旧文件未清除" }
+            } else {
+                state.devices.append(RemoteDeviceState(id: id, name: "设备 \(id.prefix(4))"))
+            }
         }
         guard let i = index(id) else { throw RemoteFailure.invalid }
         idleCodex?.cancel()
@@ -334,20 +305,22 @@ final class RemoteControl {
             guard let pending else { return }
             expiry?.cancel()
             self.pending = nil
-            links.removeValue(forKey: pending)?.stop()
+            state.pairingDevice = nil
+            links.removeValue(forKey: pending.id)?.stop()
             state.pairingURL = nil
+            state.host = pending.originalHost
             state.status = ""
             return
         }
         guard let i = index(id) else { return }
+        if state.pairingDevice == id { revoke(nil) }
         links.removeValue(forKey: id)?.revoke(replyTo: replyTo)
         Task { [uploads] in await uploads.release(id) }
         state.devices.remove(at: i)
         if !state.paired { relayToken = nil }
         persist()
         releaseIfIdle(reconnecting: false)
-        let removed = try? store.access(interactive: replyTo == nil) { store.erase(id) }
-        if removed != true { state.status = "已断开，钥匙串条目未删除" }
+        if !store.erase(id) { state.status = "已断开，本机配对文件未清除" }
     }
 
     private func releaseIfIdle(reconnecting: Bool) {

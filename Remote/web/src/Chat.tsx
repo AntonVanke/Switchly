@@ -12,13 +12,14 @@ import {resolveQuestions,formatAnswerDraft,type AnswerDraft} from './questions'
 import {Message, Prompt} from './Items'
 import {Elapsed} from './Elapsed'
 import {routeSend,type SendMode} from './sendMode'
+import {useDelivery,type ChangeDraft} from './useDelivery'
+import {DeliveryStatus,MessageQueue} from './SendControls'
 import {StructuredText} from './StructuredText'
 import {IconButton, Problem, Row, Sheet, errorText} from './ui'
 
-import {ModelChooser,modelLabel} from './ModelChooser'
+import {ModelChooser,modelLabel,composerModel} from './ModelChooser'
 import {PhotoEditor,photoTypes,useFileURL} from './PhotoEditor'
 import {PhotoPicker,Screenshot,useScreenshot} from './PhotoPicker'
-import {uploadFiles} from './upload'
 
 function Attachment({file,remove,edit}:{file:File,remove:()=>void,edit:()=>void}) {
   const image=photoTypes.split(',').includes(file.type)
@@ -58,7 +59,7 @@ function displayItems(items:Item[]){
   return groups
 }
 
-type Props={mode:SendMode,online:boolean,offline:boolean, target:Selection, back:()=>void, draft:Draft, draftError?:string, change:(d:Draft,expected?:Draft)=>void, open:(s:Selection)=>void, refresh:()=>void,
+type Props={mode:SendMode,online:boolean,offline:boolean, target:Selection, back:()=>void, draft:Draft, draftError?:string, change:ChangeDraft, open:(s:Selection)=>void, refresh:()=>void,
   usage:()=>void,sidebar?:boolean,toggleSidebar:()=>void,host:string, connection:string, device:()=>void, cache:HistoryCache, options:ReturnType<typeof useQuery<Options>>}
 export function Chat({mode,online,offline,target,back,draft,draftError,change,open,refresh,cache,options,usage,sidebar,toggleSidebar,host,connection,device}:Props){
   const {id:threadId,cwd}=target
@@ -69,8 +70,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const [editor,setEditor]=useState<{file:File,replace?:number}>()
   const [activityId,setActivityId]=useState<string>()
   const [working,setWorking]=useState(false)
-  const [progress,setProgress]=useState<number>()
-  const sending=useRef<AbortController|undefined>(undefined)
+  const [sendMode,setSendMode]=useState<SendMode>(mode)
   const [submitted,setSubmitted]=useState('')
   const [answering,setAnswering]=useState('')
   const [answerIssue,setAnswerIssue]=useState<{key:string,message:string}>()
@@ -90,7 +90,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const didLayout=useRef(false)
   const [jump,setJump]=useState(false)
   const mounted=useRef(true)
-  useEffect(()=>()=>{mounted.current=false;sending.current?.abort()},[])
+  useEffect(()=>()=>{mounted.current=false},[])
   useEffect(()=>{
     if(!online||!error.includes('辅助功能'))return
     let live=true,checking=false
@@ -120,20 +120,23 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const phase=waiting?'waiting':history.data?.state||'idle'
   const status=waiting?.kind==='approval'?'approval':phase
   const active=running(phase)
-  const remoteTurn=active&&!history.data?.turnId
+  const expectedTurnId=history.data?.turnId??history.data?.steerTurnId
+  const canStop=active&&!!expectedTurnId&&(history.data?.canStop??!!history.data?.turnId)
+  const canSteer=!!expectedTurnId&&!!(history.data?.canSteer||history.data?.turnId)
+  const canQueue=!!history.data?.canQueue
   const queued=online&&history.synced?history.data?.queued??[]:[]
-  const route=routeSend(mode,active,!!history.data?.canQueue,!!history.data?.canSteer||!remoteTurn,!!queued.length)
+  const route=routeSend(sendMode,active,canQueue,canSteer,!!queued.length)
   const enqueue=route==='enqueue'
   const blocked=phase==='waiting'||!!threadId&&!history.synced
   const ready=!!(draft.text.trim()||draft.files.length)
   const models=options.value?.models||[]
-  const current=active||!draft.model?history.data:draft
+  const current=composerModel(draft,history.data,models,active)
   const chosen=current?.model?models.find(m=>m.id===current.model):models.find(m=>m.isDefault)||models[0]
   const modelName=chosen?.name||current?.model
   const catalog=useQuery<Options>('options',online&&(sheet==='add'||sheet==='commands'||sheet==='servers'||!!draft.tool),0,45000,threadId,cwd)
   const tool=catalog.value?.tools?.find(t=>t.id===draft.tool)?.name||draft.toolName||draft.tool?.replace(/^\w+:\/\//,'')
   const quick=()=>setSheet('commands')
-  const patch=(d:Partial<Draft>)=>change({...draft,...d})
+  const patch=(d:Partial<Draft>)=>change(prev=>({...prev,...d}))
   const saved=Object.entries(draft.replies||{})
   const acknowledged=([id,entry]:typeof saved[number])=>entry.requestId===submitted||
     items.some(i=>i.id===id&&i.answered!==undefined)
@@ -236,58 +239,47 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       setAnswering(answerKey);setAnswerIssue(undefined)
     }else setWorking(true)
     setError('')
-    if(method==='send'){
-      pending.current={top:text.current!.getBoundingClientRect().top,lastUser:items.findLast(i=>i.kind==='user')?.id}
-      follow.current=true
-      animate(footer.current!.querySelector('.send'),[{scale:1},{scale:.954,offset:.34},{scale:1}],220)
-    }
     try {
-      const args={threadId:threadId||undefined,...params}
-      let result=await client.request(method,args)
-      if(method==='send'&&result.occupied){
-        if(params.mode!=='follow')throw Error('请在 Mac 打开原对话并重试引导')
-        result=await client.request('enqueue',args)
-      }
-      if(result.queued)pending.current=undefined
+      await client.request(method,{threadId:threadId||undefined,...params})
       if(method==='answer')setSubmitted(String(params.requestId))
       if(method==='queued')close()
-      if(method==='send'||method==='enqueue'){
-        change({...draft,text:'',files:[],tool:undefined,toolName:undefined,plan:undefined},draft)
-        if(!threadId&&mounted.current&&window.history.state?.chat){
-          open({...target,id:result.threadId,sentFrom:pending.current?.top,
-            title:draft.text.trim().slice(0,48)||draft.files[0]?.name||'新对话'})
-        }
-      }
       follow.current=true
       refresh()
       void history.refresh()
     }catch(e){
-      if(method==='send')pending.current=undefined
       if(answerKey)setAnswerIssue({key:answerKey,message:errorText(e)})
       else setError(errorText(e))
-      if(method!=='stop')void history.refresh()
+      void history.refresh()
     }
     finally {
       if(answerKey)setAnswering(key=>key===answerKey?'':key)
       else setWorking(false)
     }
   }
-  const send=async(queue=enqueue)=>{
-    if(!ready||working||!online||blocked||!queue&&route==='unavailable')return
-    setWorking(true);setError('')
-    const transfer=new AbortController()
-    sending.current=transfer
-    try {
-      const files=await uploadFiles(draft.files,setProgress,transfer.signal)
-      sending.current=undefined
-      setProgress(undefined)
+  const delivery=useDelivery({draft,change,online,threadId,history:history.data,
+    received:(message,id,inQueue)=>{
       if(!mounted.current)return
-      await run(queue?'enqueue':'send',{
-        mode:queue||!active?'follow':'steer', text:draft.text.trim(), ...files, cwd:threadId?undefined:cwd,
-        tool:draft.tool,...(queue?{}:{queueSupported:true,expectedTurnId:active?(history.data?.turnId??history.data?.steerTurnId):undefined}),
-        ...(active||queue?{}:{model:draft.model,depth:draft.depth,fast:draft.fast,plan:draft.plan})
-      })
-    }catch(e){if(!transfer.signal.aborted)setError(errorText(e));setWorking(false);setProgress(undefined);sending.current=undefined}
+      if(inQueue)pending.current=undefined
+      if(!threadId&&window.history.state?.chat){
+        open({...target,id,sentFrom:pending.current?.top,
+          title:message.text.trim().slice(0,48)||message.files[0]?.name||'新对话'})
+      }
+      refresh()
+      void history.refresh()
+    },
+    failed:issue=>{pending.current=undefined;setError(issue);void history.refresh()}
+  })
+  const send=()=>{
+    if(!ready||working||draft.outgoing||!online||blocked||route==='unavailable')return
+    setError('')
+    pending.current=enqueue?undefined:{top:text.current!.getBoundingClientRect().top,lastUser:items.findLast(i=>i.kind==='user')?.id}
+    follow.current=true
+    animate(footer.current!.querySelector('.send'),[{scale:1},{scale:.954,offset:.34},{scale:1}],220)
+    void delivery.submit(route,{
+      mode:route==='steer'?'steer':'follow',cwd:threadId?undefined:cwd,
+      ...(!enqueue&&{queueSupported:true,expectedTurnId:active?expectedTurnId:undefined}),
+      ...(route!=='steer'&&{model:current?.model,depth:current?.depth,fast:current?.fast,plan:draft.plan})
+    })
   }
   const pick=(types:string)=>{
     close()
@@ -303,7 +295,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   }
   const logs=items.filter(i=>i.kind==='activity'||i.kind==='error')
   const last=logs.at(-1)
-  const stop=()=>void run('stop',{turnId:history.data?.turnId})
+  const stop=()=>void run('stop',{turnId:expectedTurnId})
   const moveTo=(top:number)=>{
     feed.current?.scrollTo({top,behavior:reducedMotion.matches?'instant':'smooth'})
   }
@@ -376,55 +368,54 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
         {shot&&!working&&!sheet&&!editor&&<Screenshot file={shot} edit={()=>{setEditor({file:shot});setShot(undefined)}} close={()=>setShot(undefined)}/>}
 
         {jump&&<IconButton kind="round jump" label="回到最新消息" icon={ChevronDown} onClick={()=>moveTo(feed.current!.scrollHeight)}/>}
-        {working&&progress!==undefined&&
-          <div role="status" className="notice live"><span>上传附件 {progress}%</span><progress max="100" value={progress}/>
-            <button className="link" onClick={()=>sending.current?.abort()}>取消</button></div>}
+        {draft.outgoing&&<DeliveryStatus key={draft.outgoing.id} draft={draft} delivery={delivery} change={change}
+          check={online?()=>{delivery.check();void history.refresh();refresh()}:undefined}/>}
         {answerIssue&&items.some(i=>i.requestId===answerIssue.key)&&<Problem message={answerIssue.message}/>}
         {recover&&<div role="status" className="notice">
           <span>本轮已结束，回答未确认</span>
           <button className="link" disabled={working} onClick={()=>finishRecovery(true)}>放入草稿</button>
           <IconButton icon={X} label="丢弃未提交的回答" disabled={working} onClick={()=>finishRecovery(false)}/>
         </div>}
-        {(error||draftError)&&<Problem message={error||draftError!}/>}
+        {error&&<Problem message={error}/>}
+        {draftError&&<Problem message={draftError}/>}
         <div className="composer">
           <input type="file" ref={fileInput} hidden multiple onChange={e=>addFiles(e.target.files)}/>
+          {!!queued.length&&<button className="queueCount" aria-label={'发送队列 '+queued.length+' 条'} onClick={()=>{setError('');setSheet('queue')}}>
+            <Clock3/>{queued.length} 条待发送<span className="txt grow">{history.data?.queueItems?.find(item=>item.token===queued[0])?.text}</span>
+            <ChevronRight/></button>}
           {(draft.files.length>0||tool||draft.plan)&&<div className="picks">
             {draft.files.map((f,k)=><Attachment file={f} key={k} edit={()=>{if(!working)setEditor({file:f,replace:k})}} remove={()=>patch({files:draft.files.filter((_,i)=>i!==k)})}/>)}
             {draft.plan&&<button className="toolChip" onClick={()=>patch({plan:undefined})}><ClipboardList/>计划模式<X/></button>}
             {tool&&<button className="toolChip" onClick={()=>patch({tool:undefined,toolName:undefined})}><Command/><span className="txt">{tool}</span><X/></button>}
           </div>}
-          <StructuredText inputRef={text} rows={1} value={draft.text} disabled={working} aria-label="消息" edit={edit}
+          <StructuredText inputRef={text} rows={1} value={draft.text} aria-label="消息" edit={edit}
             onPaste={e=>{
               const images=Array.from(e.clipboardData.files).filter(f=>f.type.startsWith('image/'))
               if(images.length){e.preventDefault();addFiles(images)}
             }}
-            placeholder={!online?'写下草稿…':enqueue?'跟随当前任务…':route==='unavailable'?'写下草稿…':phase==='waiting'?'补充消息…':active?'引导当前任务…':'和 ChatGPT 对话…'}
+            placeholder={!online?'写下草稿…':draft.outgoing?'写下一条消息…':enqueue?'跟随当前任务…':route==='unavailable'?'写下草稿…':phase==='waiting'?'补充消息…':active?'引导当前任务…':'和 ChatGPT 对话…'}
             onKeyDown={e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.nativeEvent.isComposing){e.preventDefault();void send()}}}/>
           <div className="tools">
             <IconButton icon={Plus} label="附件与插件" disabled={working} onClick={()=>setSheet('add')}/>
-            {!!queued.length&&<button className="queueCount" aria-label={'发送队列 '+queued.length+' 条'} onClick={()=>setSheet('queue')}>
-              <Clock3/>{queued.length}</button>}
+            {active&&<div className="seg sendModes" role="group" aria-label="发送方式">
+              <button aria-pressed={sendMode==='follow'} className={sendMode==='follow'?'sel':''} disabled={!canQueue}
+                onClick={()=>{setSendMode('follow');setError('')}}>跟随</button>
+              <button aria-pressed={sendMode==='steer'} className={sendMode==='steer'?'sel':''} disabled={!canSteer}
+                onClick={()=>{setSendMode('steer');setError('')}}>引导</button>
+            </div>}
             <div className="grow"/>
             <button className="model" onClick={()=>setSheet('model')} disabled={working} aria-label="模型、速度和思考深度">
               <span className="txt">{modelLabel(modelName||'模型')}</span>{current?.fast&&<Zap/>}{current?.depth&&<i>{normalizeDepth(current.depth)}</i>}<ChevronDown/>
             </button>
-            {ready&&route==='unavailable'&&online&&history.synced&&history.data?.canQueue?
-              <button className="link" disabled={blocked||working} onClick={()=>void send(true)}>改为跟随</button>:
-              active&&!ready&&!remoteTurn?<IconButton kind="circle stop" icon={Square} label="停止执行" disabled={working||!online||blocked} onClick={stop}/>
-              :<IconButton kind="circle send" icon={working?RefreshCw:route==='steer'?CornerDownRight:ArrowUp} label={enqueue?'跟随发送':active?'发送引导':'发送'} onClick={()=>void send()} disabled={!online||!ready||working||blocked||route==='unavailable'}/>}
+            {canStop&&!ready&&!draft.outgoing?<IconButton kind="circle stop" icon={Square} label="停止执行" disabled={working||!online||blocked} onClick={stop}/>
+              :<IconButton kind="circle send" icon={route==='steer'?CornerDownRight:ArrowUp} label={enqueue?'跟随发送':active?'发送引导':'发送'} onClick={send} disabled={!online||!ready||working||blocked||!!draft.outgoing||route==='unavailable'}/>}
           </div>
         </div>
       </div>
     </div>
-    {sheet==='queue'&&<Sheet title="发送队列" close={close}>
-      <div className="details">{!online||!history.synced?'等待同步':queued.length?queued.length+' 条消息待发送':'队列已清空'}</div>
-      {!!queued.length&&<>
-        {!active&&<Row icon={Play} title="立即发送首条" disabled={working||blocked}
-          onClick={()=>void run('queued',{action:'start',token:queued[0]})}/>}
-        <Row icon={X} title={queued.length>1?'撤回末条':'撤回'} disabled={working}
-          onClick={()=>void run('queued',{action:'cancel',token:queued.at(-1)})}/>
-      </>}
-    </Sheet>}
+    {sheet==='queue'&&<MessageQueue close={close} queued={queued} items={history.data?.queueItems}
+      synced={online&&history.synced} active={active} expectedTurnId={expectedTurnId} working={working} blocked={blocked}
+      error={error} run={params=>void run('queued',params)}/>}
     {sheet==='photos'&&<PhotoPicker close={close} add={addFiles} shot={shot}/>}
     {editor&&<PhotoEditor file={editor.file} label={editor.replace==null?'加入草稿':'完成'} close={()=>setEditor(undefined)}
       save={file=>{
@@ -454,12 +445,13 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       <Row icon={Command} title="快捷指令" onClick={quick}/>
       <Row icon={ListChecks} title="活动详情" onClick={()=>showActivity()}/>
       <Row icon={Layers} title="模型与思考" desc={modelName} onClick={()=>setSheet('model')}/>
+      {canStop&&<Row icon={Square} title="停止执行" disabled={!online||working||blocked} onClick={()=>{close();stop()}}/>}
       <Row icon={SquarePen} title="新建对话" desc={project||'未归入项目'} onClick={()=>{close();open(newSelection(project,cwd))}}/>
       {threadId&&<Row icon={RefreshCw} title="同步最新消息" onClick={()=>{close();void history.refresh()}}/>}
     </Sheet>}
     {sheet==='activity'&&<Activity state={status} target={target} history={history.data} models={models}
       logs={activityId?groups.find(group=>group.some(item=>item.id===activityId))??logs:logs}
       host={host} connection={connection} device={device} close={close}
-      stop={active&&!working&&online&&!blocked?stop:undefined} reply={phase==='waiting'?reply:undefined}/>}
+      stop={canStop&&!working&&online&&!blocked?stop:undefined} reply={phase==='waiting'?reply:undefined}/>}
   </ThreadMedia>
 }

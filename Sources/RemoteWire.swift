@@ -86,6 +86,52 @@ struct RemoteWire {
     }
 }
 
+// A transport reconnect changes the session, but the same paired device can still
+// collect a send that the desktop has already accepted.
+@MainActor
+final class RemoteSendReceipts {
+    typealias Object = [String: Any]
+    private var active = [UUID: Task<Void, Never>]()
+    private var completed = [UUID: Result<Object, Error>]()
+    private var order = [UUID]()
+
+    func reset() {
+        active.values.forEach { $0.cancel() }
+        active.removeAll()
+        completed.removeAll()
+        order.removeAll()
+    }
+
+    func status(_ id: UUID) throws -> Object {
+        if let result = completed[id] { return try result.get() }
+        return active[id] != nil ? ["pending": true] : ["unknown": true]
+    }
+
+    func deliver(_ id: UUID, operation: @escaping @MainActor () async throws -> Object) async throws -> Object {
+        if let result = completed[id] { return try result.get() }
+        if let current = active[id] {
+            await current.value
+        } else {
+            guard active.count < 16 else { throw RemoteFailure.message("正在发送的消息过多") }
+            let task = Task { @MainActor in
+                let result: Result<Object, Error>
+                do {
+                    try Task.checkCancellation()
+                    result = .success(try await operation())
+                } catch { result = .failure(error) }
+                guard !Task.isCancelled else { return }
+                self.active[id] = nil
+                self.completed[id] = result
+                self.order.append(id)
+                if self.order.count > 128 { self.completed.removeValue(forKey: self.order.removeFirst()) }
+            }
+            active[id] = task
+            await task.value
+        }
+        return try status(id)
+    }
+}
+
 @MainActor
 final class RemoteConnection {
     var status: (String) -> Void = { _ in }
@@ -102,6 +148,7 @@ final class RemoteConnection {
     private var writer: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
     private var jobs = [String: Task<Void, Never>]()
+    private let receipts = RemoteSendReceipts()
     private var queue = [(message: URLSessionWebSocketTask.Message, cost: Int)]()
     private let resumeID = RemoteWire.generate().map { String(format: "%02x", $0) }.joined()
     private var canCache = false
@@ -208,6 +255,7 @@ final class RemoteConnection {
     }
 
     func stop() {
+        receipts.reset()
         loop?.cancel()
         loop = nil
         heartbeat?.cancel()
@@ -227,6 +275,7 @@ final class RemoteConnection {
     }
 
     func revoke(replyTo id: String? = nil) {
+        receipts.reset()
         flush?.cancel()
         flush = nil
         if canCache { enqueue(message: .string(#"{"type":"forget"}"#), cost: 17) }
@@ -281,12 +330,32 @@ final class RemoteConnection {
                   let id = request["id"] as? String, UUID(uuidString: id) != nil,
                   let method = request["method"] as? String, jobs[id] == nil else { throw RemoteFailure.invalid }
             if method == "ping" { send(["id": id, "result": [:] as [String: String]]); return }
-            guard jobs.count < 16 else { send(["id": id, "error": "请求过多，请稍后重试"]); return }
+            guard jobs.count < 16 else {
+                send(["id": id, "error": "请求过多，请稍后重试", "uncertain": method == "sendStatus"])
+                return
+            }
             let session = sessionID
             jobs[id] = Task { [weak self] in
                 guard let self, !Task.isCancelled else { return }
                 var result = ["id": id] as [String: Any]
-                do { result["result"] = try await self.onRequest(request) }
+                do {
+                    let client = (request["params"] as? [String: Any])?["clientMessageId"] as? String
+                    let reply: [String: Any]
+                    if method == "sendStatus" {
+                        guard let client, let key = UUID(uuidString: client) else { throw RemoteFailure.invalid }
+                        do { reply = try self.receipts.status(key) }
+                        catch { reply = ["failed":error.localizedDescription] }
+                    } else if let client, method == "send" || method == "enqueue" {
+                        guard let key = UUID(uuidString: client) else { throw RemoteFailure.invalid }
+                        reply = try await self.receipts.deliver(key) { try await self.onRequest(request) }
+                    } else {
+                        reply = try await self.onRequest(request)
+                    }
+                    if let reason = reply["unconfirmed"] as? String {
+                        result["error"] = reason
+                        result["uncertain"] = true
+                    } else { result["result"] = reply }
+                }
                 catch { result["error"] = error.localizedDescription }
                 guard !Task.isCancelled, session == self.sessionID else { return }
                 self.jobs[id] = nil

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {formatElapsed,routeSend} from '../Remote/web/src/sendMode.ts'
+import {beginSend,formatElapsed,packDraft,restoreSend,routeSend,unpackDraft,updateSend} from '../Remote/web/src/sendMode.ts'
 import {continueList,numberLines} from '../Remote/web/src/lists.ts'
 
 for(const [value,next] of [
@@ -25,9 +25,54 @@ assert.equal(formatElapsed(-900),'00:00')
 assert.equal(routeSend('follow',true,true,true,false),'enqueue')
 assert.equal(routeSend('steer',true,true,true,false),'steer')
 assert.equal(routeSend('steer',true,true,false,false),'unavailable')
+assert.equal(routeSend('follow',true,false,true,false),'unavailable')
 assert.equal(routeSend('steer',false,true,false,false),'send')
 assert.equal(routeSend('follow',false,true,false,true),'enqueue')
 console.log('Composer numbering, selection, empty line, decimal, checklist and code fence checks passed')
+
+const firstFile=new File(['before'],'附件.png',{type:'image/png'})
+const secondFile=new File(['after'],'附件.png',{type:'image/png'})
+const initialDraft={text:'1. 手机发送\n2. 桌面引导',files:[firstFile],tool:'app://demo',toolName:'示例',
+  plan:true,model:'astra',depth:'high',fast:false,replies:{pending:{text:'回答草稿'}}}
+const uploading=beginSend(initialDraft,'one','steer')
+assert.equal(uploading.outgoing.state,'upload')
+assert.equal(uploading.text,'')
+assert.equal(uploading.files.length,0)
+assert.equal(uploading.outgoing.files[0],firstFile)
+assert.equal(uploading.replies,initialDraft.replies)
+assert.equal(uploading.model,initialDraft.model)
+const nextDraft={...uploading,text:'第二份草稿',files:[secondFile]}
+const pendingSend=updateSend(nextDraft,'one',{state:'sending'})
+assert.equal(updateSend(pendingSend,'different-id'),pendingSend)
+const held=updateSend(pendingSend,'one',{state:'uncertain',issue:'正在核对'})
+const packed=packDraft(held)
+const {files,...header}=packed
+assert.equal(files.length,2)
+assert.equal('files' in header.outgoing,false)
+const restored=unpackDraft({...JSON.parse(JSON.stringify(header)),files})
+assert.equal(restored.outgoing.id,'one')
+assert.equal(restored.outgoing.text,initialDraft.text)
+assert.equal(restored.text,'第二份草稿')
+assert.equal(restored.outgoing.files[0],firstFile)
+assert.equal(restored.files[0],secondFile)
+assert.deepEqual(unpackDraft(packDraft(initialDraft)),initialDraft)
+const delivered=updateSend(restored,'one')
+assert.equal(delivered.outgoing,undefined)
+assert.equal(delivered.text,nextDraft.text)
+assert.deepEqual(delivered.files,[secondFile])
+assert.equal(delivered.tool,undefined)
+assert.equal(delivered.plan,undefined)
+assert.equal(delivered.replies.pending.text,'回答草稿')
+const again=beginSend(delivered,'two','enqueue')
+assert.equal(updateSend(again,'one',{state:'failed'}),again)
+const recovered=restoreSend(restored)
+assert.equal(recovered.text,initialDraft.text+'\n'+nextDraft.text)
+assert.equal(recovered.tool,initialDraft.tool)
+assert.equal(recovered.files[0],firstFile)
+assert.equal(recovered.files[1],secondFile)
+assert.equal(recovered.outgoing,undefined)
+assert.equal(beginSend({text:'hello',files:[]},'three','send').outgoing.state,'sending')
+console.log('Pending sends, exact receipts, file separation, reconnect recovery and follow-up drafts passed')
 
 import {resolveQuestions,answerFor} from '../Remote/web/src/questions.ts'
 const call='call_test'

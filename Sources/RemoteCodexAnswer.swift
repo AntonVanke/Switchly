@@ -9,8 +9,8 @@ enum DesktopQuestionControl {
         return value as? T
     }
 
-    private static func visible(_ element: AXUIElement, key: String, text: String? = nil) -> [AXUIElement] {
-        var args: [String: Any] = ["AXSearchKey": key, "AXVisibleOnly": true, "AXResultsLimit": 256]
+    private static func search(_ element: AXUIElement, key: String, text: String? = nil, visibleOnly: Bool = true) -> [AXUIElement] {
+        var args: [String: Any] = ["AXSearchKey": key, "AXVisibleOnly": visibleOnly, "AXResultsLimit": 256]
         args["AXSearchText"] = text
         var value: CFTypeRef?
         guard AXUIElementCopyParameterizedAttributeValue(element, "AXUIElementsForSearchPredicate" as CFString,
@@ -66,43 +66,114 @@ enum DesktopQuestionControl {
         return DesktopProjects.matchesRoute(url, threadID: thread) ? web : nil
     }
 
+    private static let steerLabels: Set<String> = ["引导", "引導", "Steer", "Steer now", "立即引导", "立即引導"]
+    private static let stopLabels: Set<String> = ["停止", "停止生成", "停止执行", "停止執行", "Stop", "Stop generating"]
+
+    private static func isComposer(_ button: AXUIElement) -> Bool {
+        let classes: [String] = attribute(button, "AXDOMClassList") ?? []
+        return classes.contains("size-token-button-composer")
+    }
+
+    private static func inConversation(_ button: AXUIElement, web: AXUIElement) -> Bool {
+        var node = button
+        for _ in 0..<48 {
+            guard let parent: AXUIElement = attribute(node, kAXParentAttribute), parent != web else { return false }
+            switch attribute(parent, kAXSubroleAttribute) as String? {
+            case "AXLandmarkMain": return true
+            case "AXApplicationDialog", "AXApplicationAlertDialog", "AXLandmarkComplementary": return false
+            default: node = parent
+            }
+        }
+        return false
+    }
+
     private static func steerButtons(in web: AXUIElement) -> [AXUIElement] {
-        let names: Set<String> = ["引导", "引導", "Steer", "Steer now", "立即引导"]
-        return visible(web, key: "AXButtonSearchKey").filter { names.contains(label($0)) }
+        ["引导", "引導", "Steer"].flatMap {
+            search(web, key: "AXButtonSearchKey", text: $0, visibleOnly: false)
+        }.filter { steerLabels.contains(label($0)) && !isComposer($0) && inConversation($0, web: web) }
     }
 
-    static func hasSteerButton(in web: AXUIElement) -> Bool {
-        !steerButtons(in: web).isEmpty
+    nonisolated private static func normalized(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    static func steerButton(in web: AXUIElement, text: String, hasAttachment: Bool) -> AXUIElement? {
-        let buttons = steerButtons(in: web)
-        guard buttons.count == 1, let button = buttons.first, attribute(button, kAXEnabledAttribute) == true else { return nil }
-        let normalized = { (s: String) in s.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
-        let target = normalized(text)
+    nonisolated static func queuePreview(_ text: String) -> String {
+        let value = normalized(text)
+        return value.count > 80 ? String(value.prefix(79)) + "…" : value
+    }
+
+    // The accessible preview preserves list markers and Markdown that the rendered row omits.
+    nonisolated static func previewLabel(_ label: String) -> (position: Int, text: String)? {
+        guard let split = label.firstIndex(where: { $0 == ":" || $0 == "：" }) else { return nil }
+        let prefix = label[..<split]
+        guard ["queue", "预览", "預覽", "排队", "排隊", "佇列", "队列"].contains(where: { prefix.localizedCaseInsensitiveContains($0) }),
+              let number = prefix.split(whereSeparator: { !$0.isNumber }).last, let position = Int(number) else { return nil }
+        return (position, normalized(String(label[label.index(after: split)...])))
+    }
+
+    private static func matchesRow(_ button: AXUIElement, in web: AXUIElement, text: String, hasAttachment: Bool,
+                                   queuePosition: Int?) -> Bool {
         var container = button
         for _ in 0..<7 {
             guard let parent: AXUIElement = attribute(container, kAXParentAttribute), parent != web,
                   attribute(parent, kAXSubroleAttribute) != "AXLandmarkMain",
-                  attribute(parent, kAXRoleAttribute) != "AXLandmarkMain" else { return nil }
+                  attribute(parent, kAXRoleAttribute) != "AXLandmarkMain" else { return false }
             container = parent
-            let actions = visible(parent, key: "AXButtonSearchKey")
-            guard actions.count < 9, !actions.contains(where: { ["停止", "停止生成", "发送", "Send", "Stop"].contains(label($0)) }) else { return nil }
-            if !target.isEmpty {
-                let lines = visible(parent, key: "AXStaticTextSearchKey").map(label).map(normalized).filter { !$0.isEmpty }
-                if lines.contains(target) || lines.joined(separator: " ") == target { return button }
-            } else if hasAttachment, !visible(parent, key: "AXImageSearchKey").isEmpty {
-                return button
+            let actions = search(parent, key: "AXButtonSearchKey", visibleOnly: false)
+            guard actions.count < 9, actions.contains(button), !actions.contains(where: {
+                $0 != button && (steerLabels.contains(label($0)) || isComposer($0))
+            }) else { return false }
+            let previews = search(parent, key: "AXAnyTypeSearchKey", visibleOnly: false).compactMap { node in
+                attribute(node, kAXRoleAttribute) == kAXGroupRole ? previewLabel(label(node)) : nil
+            }
+            let image = text.isEmpty && hasAttachment && search(parent, key: "AXGraphicSearchKey", visibleOnly: false)
+                .contains { attribute($0, kAXRoleAttribute) == kAXImageRole }
+            if let preview = previews.first {
+                guard previews.count == 1, queuePosition == nil || queuePosition == preview.position else { return false }
+                if !text.isEmpty { return preview.text == queuePreview(text) || preview.text == text }
+                return image
+            }
+            guard actions.contains(where: { ["撤回", "删除待发消息", "删除排队消息", "Delete queued message"].contains(label($0)) }) else { continue }
+            if text.isEmpty {
+                if image { return true }
+            } else {
+                let lines = search(parent, key: "AXStaticTextSearchKey", visibleOnly: false).map(label)
+                if normalized(lines.joined(separator: " ")) == text || normalized(lines.joined()) == text { return true }
             }
         }
-        return nil
+        return false
+    }
+
+    static func steerButton(in web: AXUIElement, text: String, hasAttachment: Bool, queuePosition: Int? = nil) -> AXUIElement? {
+        let target = normalized(text)
+        let buttons = steerButtons(in: web).filter {
+            matchesRow($0, in: web, text: target, hasAttachment: hasAttachment, queuePosition: queuePosition)
+        }
+        guard buttons.count == 1, let button = buttons.first, attribute(button, kAXEnabledAttribute) == true else { return nil }
+        return button
+    }
+
+    private static func stopButton(in web: AXUIElement) -> AXUIElement? {
+        let buttons = ["停止", "Stop"].flatMap { search(web, key: "AXButtonSearchKey", text: $0) }
+            .filter { stopLabels.contains(label($0)) && isComposer($0) && inConversation($0, web: web) }
+        guard buttons.count == 1, let button = buttons.first, attribute(button, kAXEnabledAttribute) == true else { return nil }
+        return button
+    }
+
+    static func stop(_ application: NSRunningApplication, thread: String, validate: () async throws -> Void) async throws {
+        let unavailable = RemoteCodexError.detail("请在 Mac 上展开原对话，确认输入框显示「停止」")
+        guard let web = desktopArea(application, thread: thread), let button = stopButton(in: web) else { throw unavailable }
+        try await validate()
+        guard desktopArea(application, thread: thread) == web, stopButton(in: web) == button else { throw unavailable }
+        let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
+        if result != .success && result != .cannotComplete { throw unavailable }
     }
 
     static func steer(_ application: NSRunningApplication, thread: String, text: String, hasAttachment: Bool,
-                      validate: () async throws -> Void) async throws {
-        // Another app-server process may not publish the queue change until its next 10 s refresh.
+                      queuePosition: Int? = nil, validate: () async throws -> Void) async throws {
+        // Background desktop windows can poll the queue at 20-second intervals.
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(15)
+        let deadline = clock.now + .seconds(24)
         var recheck = clock.now + .milliseconds(750)
         while clock.now < deadline {
             try await Task.sleep(for: .milliseconds(240))
@@ -111,15 +182,15 @@ enum DesktopQuestionControl {
                 recheck = clock.now + .milliseconds(750)
             }
             guard let web = desktopArea(application, thread: thread),
-                  let button = steerButton(in: web, text: text, hasAttachment: hasAttachment) else { continue }
+                  let button = steerButton(in: web, text: text, hasAttachment: hasAttachment, queuePosition: queuePosition) else { continue }
             try await validate()
             guard desktopArea(application, thread: thread) == web,
-                  steerButton(in: web, text: text, hasAttachment: hasAttachment) == button else { break }
+                  steerButton(in: web, text: text, hasAttachment: hasAttachment, queuePosition: queuePosition) == button else { continue }
             let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
             if result == .success || result == .cannotComplete { return }
             break
         }
-        throw RemoteCodexError.detail("未找到这条消息的「引导」按钮")
+        throw RemoteCodexError.detail("桌面未显示可引导的待发消息，请确认原对话已展开")
     }
 
     typealias Reply = RemoteCodexContent.Reply
@@ -151,13 +222,13 @@ enum DesktopQuestionControl {
     }
 
     private static func find(_ reply: Reply, last: Bool, in web: AXUIElement) -> Page? {
-        let candidates = visible(web, key: "AXStaticTextSearchKey", text: reply.question).filter { label($0) == reply.question }
+        let candidates = search(web, key: "AXStaticTextSearchKey", text: reply.question).filter { label($0) == reply.question }
         guard candidates.count == 1, var container = candidates.first else { return nil }
         for _ in 0..<9 {
             guard let parent: AXUIElement = attribute(container, kAXParentAttribute), parent != web else { return nil }
             container = parent
             let main = attribute(parent, kAXRoleAttribute) == "AXLandmarkMain" || attribute(parent, kAXSubroleAttribute) == "AXLandmarkMain"
-            let buttons = visible(container, key: "AXButtonSearchKey")
+            let buttons = search(container, key: "AXButtonSearchKey")
             if buttons.count > 24 { return nil }
             let actions = buttons.enumerated().compactMap { index, node -> AXUIElement? in
                 let name = label(node)
@@ -171,8 +242,8 @@ enum DesktopQuestionControl {
             }
             if main && actions.count != 1 { return nil }
             guard actions.count == 1, let action = actions.first else { continue }
-            var controls = visible(container, key: "AXControlSearchKey")
-            if controls.isEmpty { controls = buttons + visible(container, key: "AXTextFieldSearchKey") }
+            var controls = search(container, key: "AXControlSearchKey")
+            if controls.isEmpty { controls = buttons + search(container, key: "AXTextFieldSearchKey") }
             let inputs = controls.filter { $0 != action && matches($0, reply: reply) }
             guard inputs.count == 1, let field = inputs.first else { return nil }
             return Page(field: field, action: action)

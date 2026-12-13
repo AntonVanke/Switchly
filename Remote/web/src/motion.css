@@ -41,7 +41,6 @@
 .composer:focus-within{transform:translateY(-3px);box-shadow:0 2px 5px #0717230b,0 10px 34px #07172317}
 .tools :is(.send,.stop) .lucide{animation:iconIn 215ms var(--settle)}
 [data-phase=reconnecting] .lucide{animation:spin 1.1s linear infinite}
-.tools .send .lucide-refresh-cw{animation:spin 1.1s linear infinite}
 .opt{transition:background-color .14s,border-color .14s,transform .14s}
 .radio{transition:background-color .14s,border-color .14s}
 .radio .lucide,.cardrow .lucide-check{animation:selectTick .215s var(--settle)}

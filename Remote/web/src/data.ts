@@ -10,7 +10,7 @@ export type Thread = TaskTime & {id:string, title:string, project:string, cwd?:s
 export type Question = {id:string, question:string, header?:string, multi?:boolean, options?:{label:string, description?:string}[]}
 export type Attachment = {name:string,resource?:string}
 export type Item = {
-  id:string, kind:'user'|'assistant'|'activity'|'question'|'approval'|'error'|'image', text:string,
+  id:string, kind:'user'|'assistant'|'activity'|'question'|'approval'|'error'|'image', text:string,clientMessageId?:string,
   streaming?:boolean, category?:'read'|'command'|'change'|'image', files?:string[],
   attachments?:Attachment[],resource?:string,detailKey?:string,blocks?:Record<string,{language:string,lines:number}>,
   title?:string, detail?:string, src?:string, requestId?:string, answered?:string, answers?:Record<string,string>, replyTo?:string, questions?:Question[], decisions?:string[]
@@ -18,6 +18,7 @@ export type Item = {
 export type History = TaskTime & {
   items:Item[], partial?:boolean, gaps?:{before:string,cursor:string}[], state:Phase, turnId?:string, cursor?:string, project?:string, revision?:string,
   model?:string, fast?:boolean, depth?:string, canQueue?:boolean, canSteer?:boolean, steerTurnId?:string, resumeTurnId?:string, queued?:string[]
+  canStop?:boolean,sendReceipts?:boolean,queueItems?:{token:string,text:string,canSteer:boolean,canEdit:boolean,canReorder?:boolean}[]
 }
 export type Tool = {id:string,name:string,description?:string,category?:'app'|'skill'|'plugin'|'mcp',server?:string,action?:string}
 export type Options = {plan?:boolean,models:{id:string, name:string, depths:string[], fast:boolean, isDefault?:boolean}[], tools?:Tool[]}
@@ -28,7 +29,7 @@ export type Account = {
 }
 export type Accounts = {accounts:Account[], busy:boolean, progress:string, notice?:string, autoSwitch:boolean, resumeEnabled:boolean, host:string}
 export type Usage = {series:{id:number, daily:Record<string,number>}[], loading:boolean, localToday?:number}
-export type Draft = {text:string, replies?:Record<string,AnswerDraft&{text:string}>, model?:string, depth?:string, fast?:boolean, tool?:string, toolName?:string, plan?:boolean, files:File[]}
+export type Draft = {text:string, outgoing?:import('./sendMode').Outgoing, replies?:Record<string,AnswerDraft&{text:string}>, model?:string, depth?:string, fast?:boolean, tool?:string, toolName?:string, plan?:boolean, files:File[]}
 
 export const running = (s:Phase) => ['running','thinking','reconnecting'].includes(s)
 

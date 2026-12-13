@@ -43,7 +43,7 @@ struct RemoteDeviceState: Codable, Sendable, Equatable, Identifiable {
     var lastSeen: Date?
     var status = "离线"
     var online = false
-    var locked = false
+    var needsPairing: Bool?
 }
 
 struct RemoteSettingsState: Codable, Sendable, Equatable {
@@ -55,6 +55,7 @@ struct RemoteSettingsState: Codable, Sendable, Equatable {
     var accessibilityTrusted: Bool?
     var paired: Bool { !devices.isEmpty }
     var pairingURL: String?
+    var pairingDevice: String?
 }
 
 struct WorkspaceDisplayCommand: Codable, Sendable {

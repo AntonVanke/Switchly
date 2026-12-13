@@ -1,6 +1,7 @@
 import type {Draft,History,Thread} from './data'
 import {joinHistory,joinIndex} from './history.ts'
 import type {Selection} from './Conversations'
+import {packDraft,unpackDraft} from './sendMode.ts'
 
 const enc=new TextEncoder(),dec=new TextDecoder()
 const historyLimit=128*1024*1024
@@ -11,7 +12,8 @@ type CacheRecord<T>={value:T,savedAt:number}
 const hex=(bytes:ArrayBuffer)=>Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('')
 type Envelope={iv:Uint8Array<ArrayBuffer>,bytes:ArrayBuffer}
 type ImageInfo={id:string,used:number,size:number}
-type Saved=Omit<Draft,'files'>&{files:{name:string,type:string,lastModified:number}[]}
+type Saved=Omit<ReturnType<typeof packDraft>,'files'>&{sender?:string,files:{name:string,type:string,lastModified:number}[]}
+export type LocalVault={id:string,key:CryptoKey}
 
 function transaction<T>(db:IDBDatabase,stores:string[],mode:IDBTransactionMode,
                         action:(tx:IDBTransaction)=>()=>T){
@@ -27,19 +29,25 @@ function transaction<T>(db:IDBDatabase,stores:string[],mode:IDBTransactionMode,
 
 export class DeviceStorage{
   readonly id:string
-  private key:CryptoKey
+  readonly vault:LocalVault
   private db?:Promise<IDBDatabase>
   private removed=false
   private writers=new Map<string,Promise<void>>()
   private savedFiles=new Map<string,File[]>()
   private epoch=0
-  private constructor(id:string,key:CryptoKey){this.id=id;this.key=key}
-  static async create(secret:CryptoKey){
+  private constructor(id:string,vault:LocalVault){this.id=id;this.vault=vault}
+  static async create(secret:CryptoKey,vault?:LocalVault){
     const derive=(purpose:string)=>crypto.subtle.sign('HMAC',secret,enc.encode('switchly.local.v1/'+purpose))
+    const id=hex(await derive('id'))
+    if(vault)return new DeviceStorage(id,vault)
     const key=await crypto.subtle.importKey('raw',await derive('data'),'AES-GCM',false,['encrypt','decrypt'])
-    return new DeviceStorage(hex(await derive('id')),key)
+    return new DeviceStorage(id,{id,key})
   }
-  private get name(){return 'switchly-local-'+this.id}
+  private get key(){return this.vault.key}
+  private get name(){return 'switchly-local-'+this.vault.id}
+  async finishWrites(){
+    await Promise.all(this.writers.values())
+  }
   private open(){
     if(this.removed)throw Error('已解除配对')
     return this.db??=new Promise<IDBDatabase>((resolve,reject)=>{
@@ -67,7 +75,7 @@ export class DeviceStorage{
     return crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:enc.encode(id)},this.key,bytes)
   }
   private async draftID(name:string){
-    return hex(await crypto.subtle.digest('SHA-256',enc.encode(this.id+'/'+name)))
+    return hex(await crypto.subtle.digest('SHA-256',enc.encode(this.vault.id+'/'+name)))
   }
 
   async rememberEditor(target?:Selection){
@@ -95,7 +103,7 @@ export class DeviceStorage{
     const target:Selection=JSON.parse(dec.decode(await this.unseal('@editor',meta)))
     const name=target.id||'new:'+(target.cwd||'')
     const draft=await this.draft(name)
-    if(draft&&(draft.text||draft.files.length||draft.tool||draft.plan||draft.replies))return {target,name,draft}
+    if(draft&&(draft.text||draft.files.length||draft.tool||draft.plan||draft.replies||draft.outgoing))return {target,name,draft}
   }
 
   async draft(name:string):Promise<Draft|undefined>{
@@ -106,7 +114,10 @@ export class DeviceStorage{
       return ()=>[header.result,files.result] as [Envelope|undefined,Manifest|Envelope[]|undefined]
     })
     if(!meta)return
-    const header:Saved=JSON.parse(dec.decode(await this.unseal(id,meta)))
+    const {sender,...header}:Saved=JSON.parse(dec.decode(await this.unseal(id,meta)))
+    if(header.outgoing&&(sender??this.vault.id)!==this.id){
+      Object.assign(header.outgoing,{relinked:true,state:'uncertain',issue:'重新配对前发送的消息，请先核对原对话'})
+    }
     const files:File[]=[]
     for(const [i,f] of header.files.entries()){
       const parts:BlobPart[]=[]
@@ -125,15 +136,15 @@ export class DeviceStorage{
       files.push(new File(parts,f.name,{type:f.type,lastModified:f.lastModified}))
     }
     this.savedFiles.set(name,files)
-    return {...header,files}
+    return unpackDraft({...header,files})
   }
   save(name:string,draft:Draft){
     const task=(this.writers.get(name)??Promise.resolve()).catch(()=>{}).then(async()=>{
       if(this.writers.get(name)!==task)return
       const id=await this.draftID(name)
-      const {files,...rest}=draft
-      const keep=!!(rest.text||files.length||rest.tool||rest.model||rest.plan||rest.replies)
-      const meta=keep?await this.seal(id,enc.encode(JSON.stringify({...rest,
+      const {files,...rest}=packDraft(draft)
+      const keep=!!(rest.text||files.length||rest.tool||rest.model||rest.plan||rest.replies||rest.outgoing)
+      const meta=keep?await this.seal(id,enc.encode(JSON.stringify({...rest,sender:rest.outgoing?this.id:undefined,
         files:files.map(({name,type,lastModified})=>({name,type,lastModified}))}))):undefined
       const prev=this.savedFiles.get(name)
       const changed=!prev||prev.length!==files.length||files.some((file,i)=>file!==prev[i])

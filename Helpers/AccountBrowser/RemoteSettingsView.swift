@@ -10,6 +10,11 @@ struct RemoteSettingsView: View {
     @MobileState private var token = ""
     @MobileState private var copied = false
 
+    private func pair(replacing id: String? = nil) {
+        model.pair(model.remote.paired && !model.remote.host.isEmpty ? model.remote.host : host, token, id)
+        token = ""
+    }
+
     var body: some View {
         let remote = model.remote
         Section {
@@ -24,19 +29,18 @@ struct RemoteSettingsView: View {
             }
             .onAppear { if host.isEmpty { host = model.remote.host } }
             .onChange(of: remote.host) { _, value in if host.isEmpty { host = value } }
-            if remote.paired || remote.pairingURL != nil {
+            if remote.paired && !remote.host.isEmpty || remote.pairingURL != nil {
                 LabeledContent("中继服务器", value: remote.host)
             } else {
                 TextField("中继服务器", text: $host, prompt: Text("switchly.example.com"))
                     .disableAutocorrection(true)
             }
-            if remote.pairingURL == nil && remote.devices.allSatisfy(\.locked) {
+            if remote.pairingURL == nil && remote.devices.allSatisfy({ $0.needsPairing == true }) {
                 SecureField("中继访问令牌", text: $token, prompt: Text("选填"))
             }
             if remote.pairingURL == nil {
                 Button(remote.paired ? "添加设备" : "生成配对码") {
-                    model.pair(remote.paired ? remote.host : host, token)
-                    token = ""
+                    pair()
                 }.disabled(host.isEmpty).buttonStyle(.borderedProminent)
             }
         }
@@ -49,7 +53,13 @@ struct RemoteSettingsView: View {
                             .background(.white, in: RoundedRectangle(cornerRadius: 12))
                             .accessibilityLabel("手机配对二维码")
                     }
-                    Text("每台设备单独扫码，5 分钟内有效").foregroundStyle(.secondary)
+                    if let id = remote.pairingDevice, let device = remote.devices.first(where: { $0.id == id }) {
+                        Text("重新配对「\(device.name)」").font(.headline)
+                        Text("在新版 App 的「设置 → 重新配对」扫码，保留手机草稿和缓存。5 分钟内有效。")
+                            .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    } else {
+                        Text("每台设备单独扫码，5 分钟内有效").foregroundStyle(.secondary)
+                    }
                     HStack {
                         Button("取消") { model.revoke(nil) }
                         Button(copied ? "已复制" : "复制配对链接") {
@@ -69,9 +79,9 @@ struct RemoteSettingsView: View {
             }
         }
         if remote.paired {
-            Section("已配对的设备（\(remote.devices.count)）") {
+            Section("设备（\(remote.devices.count)）") {
                 ForEach(remote.devices) { device in
-                    RemoteDeviceRow(model: model, device: device)
+                    RemoteDeviceRow(model: model, device: device) { pair(replacing: device.id) }
                 }
             }
         } else {
@@ -81,7 +91,7 @@ struct RemoteSettingsView: View {
             }
         }
         Section {
-            Toggle("允许手机引导和继续桌面任务",
+            Toggle("允许手机引导、停止和继续桌面任务",
                    isOn: Binding(get: { model.remote.desktopTasksEnabled }, set: { model.setDesktopTasks($0) }))
             Toggle("允许手机操作桌面提问卡片",
                    isOn: Binding(get: { model.remote.desktopAnswersEnabled }, set: { model.setDesktopAnswers($0) }))
@@ -94,7 +104,7 @@ struct RemoteSettingsView: View {
                     Spacer()
                     if !allowed { Button("辅助功能设置…", action: model.showAccessibility) }
                 }
-                Text(allowed ? "引导和继续需在 Mac 打开原对话，回答提问需前台显示第一题。"
+                Text(allowed ? "引导、停止和继续桌面任务需在 Mac 打开原对话，回答提问需前台显示第一题。"
                              : "若开关已开启，请在辅助功能列表移除旧的 Switchly，重新添加「应用程序」中的 Switchly 并开启。")
                     .font(.callout).foregroundStyle(.secondary)
             }
@@ -113,6 +123,7 @@ struct RemoteSettingsView: View {
 private struct RemoteDeviceRow: View {
     let model: WorkspaceSettingsModel
     let device: RemoteDeviceState
+    let relink: () -> Void
     @MobileState private var confirming = false
     @MobileState private var editing = false
     @MobileState private var name = ""
@@ -130,11 +141,13 @@ private struct RemoteDeviceRow: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if device.locked {
-                Button("授权连接…") { model.unlock(device.id) }
-                    .help("允许 Switchly 读取这台设备的配对密钥")
+            if device.needsPairing == true && model.remote.pairingURL == nil {
+                Button("重新配对", action: relink).buttonStyle(.borderedProminent)
             }
             Menu {
+                if !device.online && device.needsPairing != true && model.remote.pairingURL == nil {
+                    Button("重新配对…", action: relink)
+                }
                 Button("重命名…") { name = device.name; editing = true }
                 Button("移除设备…", role: .destructive) { confirming = true }
             } label: {

@@ -90,7 +90,34 @@ function Pair(){
   </main>
 }
 
-function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof useTheme>){
+function Relink({link,close}:{link:string,close:()=>void}){
+  const [value,setValue]=useState(link)
+  const [error,setError]=useState('')
+  const [busy,setBusy]=useState(false)
+  const attempt=useRef<AbortController|undefined>(undefined)
+  useEffect(()=>()=>attempt.current?.abort(),[])
+  const submit=async()=>{
+    const controller=new AbortController()
+    attempt.current=controller
+    setBusy(true);setError('')
+    try{await client.relink(value,controller.signal);close()}
+    catch(e){if(!controller.signal.aborted)setError(errorText(e))}
+    finally{setBusy(false)}
+  }
+  return <Sheet title="重新配对" close={close}>
+    <p className="blurb">请在原 Mac 的「手机控制」中为这台手机选择「重新配对」。确认后保留本机草稿和缓存。</p>
+    {androidApp&&<Row icon={ScanLine} title="扫描重新配对码" disabled={busy} onClick={()=>location.assign('switchly://relink')}/>}
+    <form onSubmit={e=>{e.preventDefault();void submit()}} className="stack">
+      <input type="password" autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+        placeholder="粘贴重新配对链接" aria-label="重新配对链接" className="field" value={value} disabled={busy}
+        onChange={e=>setValue(e.target.value)}/>
+      {error&&<Problem message={error}/>}
+      <button className="primary" disabled={!value.trim()||busy}>{busy?'正在验证 Mac…':'确认重新配对'}</button>
+    </form>
+  </Sheet>
+}
+
+function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>void}&ReturnType<typeof useTheme>){
   const online=status==='online'
   const [disconnected,setDisconnected]=useState(false)
   useEffect(()=>{
@@ -152,17 +179,27 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
     void load()
     return ()=>{current=false}
   },[editing,draftsKey,drafts,local,draftIssues])
-  const changeDraft=(draft:Draft,expected?:Draft)=>{
-    if(expected&&drafts.get(draftsKey)!==expected)return
-    drafts.set(draftsKey,draft)
-    redraw(n=>n+1)
+  const saveDraft=(key:string,draft:Draft)=>{
+    drafts.set(key,draft)
     const notify=(issue:string)=>{
-      if(drafts.get(draftsKey)!==draft||issue===(draftIssues.get(draftsKey)||''))return
-      if(issue)draftIssues.set(draftsKey,issue)
-      else draftIssues.delete(draftsKey)
+      if(drafts.get(key)!==draft||issue===(draftIssues.get(key)||''))return
+      if(issue)draftIssues.set(key,issue)
+      else draftIssues.delete(key)
       redraw(n=>n+1)
     }
-    void local?.save(draftsKey,draft).then(()=>notify(''),()=>notify('草稿保存失败'))
+    void local?.save(key,draft).then(()=>notify(''),()=>notify('草稿保存失败'))
+  }
+  const changeDraft=(update:Draft|((draft:Draft)=>Draft),expected?:Draft,created?:string)=>{
+    const prior=drafts.get(draftsKey)!
+    if(expected&&prior!==expected)return false
+    const next=typeof update==='function'?update(prior):update
+    if(next===prior)return false
+    if(created&&!drafts.has(created)){
+      saveDraft(created,next)
+      saveDraft(draftsKey,{text:'',files:[]})
+    }else saveDraft(draftsKey,next)
+    redraw(n=>n+1)
+    return true
   }
   const clearImages=async()=>{
     try{await local?.clearImages();setImageStatus('已清理')}
@@ -262,6 +299,7 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
               <Row icon={Camera} title="相机与照片权限" onClick={()=>location.assign('switchly://permissions')}/>
             </>}
             <h2 className="sub">配对</h2>
+            <Row icon={ScanLine} title="重新配对" desc="保留草稿和缓存" onClick={relink}/>
             <Row icon={Unlink} title="解除配对" onClick={()=>setShow('confirm')}/>
             </section>
           </div>
@@ -285,6 +323,7 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
       <div className="step"><Monitor/><span className="txt">{host}</span><span className="grow"/>{connection[status]}</div>
       {!online&&cachedAt&&<div className="step muted"><CloudOff/>上次同步 {new Date(cachedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})}</div>}
       {!online&&<Row icon={RefreshCw} title="重新连接" onClick={()=>{close();void client.connect()}}/>}
+      <Row icon={ScanLine} title="重新配对" desc="保留草稿和缓存" onClick={()=>{close();relink()}}/>
       <Row icon={Unlink} title="解除配对" onClick={()=>setShow('confirm')}/>
     </Sheet>}
     {show==='confirm'&&<Sheet title="解除配对？" close={close}>
@@ -303,6 +342,7 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
 function App(){
   const theme=useTheme()
   const [status,setStatus]=useState<Status>()
+  const [replacement,setReplacement]=useState<string>()
   useLayoutEffect(()=>{
     const viewport=window.visualViewport
     if(!viewport)return
@@ -325,6 +365,7 @@ function App(){
   },[])
   useEffect(()=>{
     const unsubscribe=client.subscribe(e=>{
+      if(e.event==='relink'){setReplacement(e.link);return}
       if(e.event==='revoked'){void client.unpair().catch(()=>setStatus('error'));return}
       if(e.event!=='connection')return
       setStatus(client.status)
@@ -332,13 +373,15 @@ function App(){
     })
     void client.connect()
     const reconnect=()=>client.resume()
+    const scanned=(event:Event)=>setReplacement((event as CustomEvent<string>).detail)
     const pair=()=>{
-      if(location.hash.startsWith('#pair=')){setStatus(undefined);void client.connect()}
+      if(/^#(?:pair|relink)=/.test(location.hash))void client.connect()
     }
     document.addEventListener('visibilitychange',reconnect)
     window.addEventListener('online',reconnect)
     window.addEventListener('pageshow',reconnect)
     window.addEventListener('switchly:resume',reconnect)
+    window.addEventListener('switchly:relink',scanned)
     window.addEventListener('hashchange',pair)
     return ()=>{
       unsubscribe();client.disconnect()
@@ -346,10 +389,15 @@ function App(){
       window.removeEventListener('online',reconnect)
       window.removeEventListener('pageshow',reconnect)
       window.removeEventListener('switchly:resume',reconnect)
+      window.removeEventListener('switchly:relink',scanned)
       window.removeEventListener('hashchange',pair)
     }
   },[])
   if(!status)return <div className="empty">正在连接…</div>
-  return status==='unpaired'||status==='error'?<Pair/>:<Workspace key={client.local?.id} status={status} {...theme}/>
+  if(status==='unpaired'||status==='error'&&!client.local)return <Pair/>
+  return <>
+    <Workspace key={client.local?.id} status={status} relink={()=>setReplacement('')} {...theme}/>
+    {replacement!==undefined&&<Relink key={replacement} link={replacement} close={()=>setReplacement(undefined)}/>}
+  </>
 }
 createRoot(document.getElementById('root')!).render(<><App/>{androidApp&&<UpdateSheet/>}</>)

@@ -10,9 +10,9 @@
 | --- | --- |
 | ![账号与生成速度](accounts.png) | ![账号与到期提醒](mac-panel-dark.png) |
 
-| 手机控制与设备授权 | 账号设置 |
+| 手机控制与设备列表 | 账号设置 |
 | --- | --- |
-| ![手机控制与设备授权](mac-remote.png) | ![账号设置](mac-accounts.png) |
+| ![手机控制与设备列表](mac-remote.png) | ![账号设置](mac-accounts.png) |
 
 | 显示设置 | 验证码 |
 | --- | --- |
@@ -41,6 +41,10 @@
 | 项目与对话 | 搜索 | 执行进度 |
 | --- | --- | --- |
 | ![项目与对话](mobile-chats.png) | ![搜索](mobile-search.png) | ![执行进度](mobile-running.png) |
+
+| 跟随与引导 | 发送时继续写下一条 | 管理发送队列 |
+| --- | --- | --- |
+| ![跟随与引导](mobile-steer.png) | ![等待回执期间保留新草稿](mobile-sending.png) | ![引导、编辑、排序和撤回](mobile-queue.png) |
 
 | 等待回答 | 已提交的答案 | 活动详情 |
 | --- | --- | --- |

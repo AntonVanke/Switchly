@@ -3,6 +3,8 @@ import './chooser.css'
 import {Box,Check,ChevronDown,ChevronRight,Layers,Sparkle,Zap} from 'lucide-react'
 import {normalizeDepth} from './Activity'
 import type {Draft,Options} from './data'
+import {modelDepths} from './modelOptions'
+export {composerModel} from './modelOptions'
 
 type Model=Options['models'][number]
 export const modelLabel=(name:string)=>name.replace(/^(GPT-\d+(?:\.\d+)?)-/i,'$1 ')
@@ -12,7 +14,7 @@ type Props={
   update:(values:Partial<Draft>)=>void
 }
 
-const mainLevels=['low','medium','high','xhigh','persistent']
+const mainLevels=['low','medium','high','xhigh','max']
 
 export function ModelChooser({models,chosen,depth,fast,disabled,update}:Props){
   const [all,setAll]=useState(false)
@@ -23,13 +25,14 @@ export function ModelChooser({models,chosen,depth,fast,disabled,update}:Props){
     !sorted.slice(0,i).some(other=>other.name.split(/[- ]/).at(-1)===m.name.split(/[- ]/).at(-1)))
   const featured=[...preferred,...sorted.filter(m=>!preferred.includes(m))].slice(0,3)
   const rows=all?[...featured,...sorted.filter(m=>!featured.includes(m))]:featured
-  const levels=chosen?.depths||[]
+  const levels=chosen?modelDepths(chosen):[]
+  if(disabled&&depth&&!levels.includes(depth))levels.push(depth)
   const primary=mainLevels.filter(d=>levels.includes(d))
   const visible=primary.length>=3?primary:[...levels].filter(d=>d!=='auto').slice(0,5)
   const extras=['auto',...levels.filter(d=>d!=='auto'&&!visible.includes(d))]
   const showExtras=visible.length===0||(moreDepth??(!!depth&&!visible.includes(depth)&&depth!=='auto'))
   const select=(next:Model)=>{
-    update({model:next.id,depth:next.depths.includes(depth||'')?depth:undefined,fast:next.fast?fast:undefined})
+    update({model:next.id,depth:modelDepths(next).includes(depth||'')?depth:undefined,fast:next.fast?fast:undefined})
     setMoreDepth(undefined)
   }
   const depths=(list:string[])=><div className="levelStrip" role="group" aria-label="思考深度">

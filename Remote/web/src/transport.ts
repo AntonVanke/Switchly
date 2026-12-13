@@ -1,10 +1,11 @@
 import {joinIndex,archivedItem,settledState} from './history.ts'
-import {DeviceStorage} from './storage.ts'
+import {DeviceStorage,type LocalVault} from './storage.ts'
 import type {History,Thread} from './data.ts'
 
 type Message = Record<string, any>
 type Status = 'unpaired'|'connecting'|'offline'|'waiting'|'online'|'duplicate'|'error'
 type Pending = {resolve:(value:any)=>void;reject:(reason:Error)=>void;timer:number}
+export class DeliveryUncertain extends Error {}
 const enc = new TextEncoder(), dec = new TextDecoder()
 function concat(...chunks:Uint8Array[]) {
   const bytes = new Uint8Array(chunks.reduce((sum,c)=>sum+c.length,0))
@@ -20,7 +21,8 @@ function iv(seq:number) {
   new DataView(bytes.buffer).setBigUint64(4,BigInt(seq))
   return bytes
 }
-async function keyStore(value?:CryptoKey|null):Promise<CryptoKey|null> {
+type Pairing={secret:CryptoKey,vault?:LocalVault}
+async function keyStore(value?:Pairing|null):Promise<Pairing|null> {
   const db=await new Promise<IDBDatabase>((resolve,reject)=>{
     const open=indexedDB.open('switchly-device',1)
     open.onupgradeneeded=()=>open.result.createObjectStore('pairing')
@@ -28,15 +30,40 @@ async function keyStore(value?:CryptoKey|null):Promise<CryptoKey|null> {
     open.onerror=()=>reject(open.error)
   })
   try {
-    return await new Promise<CryptoKey|null>((resolve,reject)=>{
-      const txn=db.transaction('pairing',value===undefined?'readonly':'readwrite')
+    return await new Promise<Pairing|null>((resolve,reject)=>{
+      const txn=db.transaction('pairing',value===undefined?'readonly':'readwrite',{durability:'strict'})
       const store=txn.objectStore('pairing')
-      const op=value===undefined?store.get('key'):value?store.put(value,'key'):store.delete('key')
-      txn.oncomplete=()=>resolve(value===undefined?op.result??null:value)
+      const op=value===undefined?store.get('key'):value?store.put(value.vault?value:value.secret,'key'):store.delete('key')
+      txn.oncomplete=()=>{
+        if(value!==undefined){resolve(value);return}
+        const saved=op.result as CryptoKey|Pairing|undefined
+        resolve(!saved?null:'secret' in saved?saved:{secret:saved})
+      }
       txn.onabort=()=>reject(txn.error)
     })
   } finally { db.close() }
 }
+
+async function pairingKey(link:string,relink=false){
+  const raw=link.trim()
+  let fragment=raw
+  if(raw.includes('://')){
+    const url=new URL(raw)
+    if(url.origin!==location.origin||url.pathname!=='/'||url.search||url.username||url.password)
+      throw Error('请使用当前中继地址的配对链接')
+    fragment=url.hash
+  }
+  const match=fragment.match(relink?/^#relink=([a-fA-F0-9]{64})$/:/^(?:#pair=)?([a-fA-F0-9]{64})$/)
+  if(!match)throw Error(relink?'请使用 Mac 上原设备的「重新配对」链接':'请粘贴 Mac 上的配对链接')
+  const bytes=Uint8Array.from(match[1].match(/../g)!,s=>parseInt(s,16))
+  const secret=await crypto.subtle.importKey('raw',bytes,{name:'HMAC',hash:'SHA-256'},false,['verify','sign'])
+  bytes.fill(0)
+  return secret
+}
+async function relayChannel(secret:CryptoKey){
+  return Array.from(new Uint8Array(await sign(secret,0)),x=>x.toString(16).padStart(2,'0')).join('')
+}
+const relayURL=()=>(location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws'
 
 class Session {
   sendKey?:CryptoKey
@@ -59,6 +86,42 @@ class Session {
   encrypt(bytes:Uint8Array){
     return crypto.subtle.encrypt({name:'AES-GCM',iv:iv(++this.sent)},this.sendKey!,bytes.slice())
   }
+}
+
+// A replacement code is committed only after the Mac has authenticated and saved it.
+async function verifyRelink(secret:CryptoKey,resume:string,signal:AbortSignal){
+  const channel=await relayChannel(secret)
+  signal.throwIfAborted()
+  await new Promise<void>((resolve,reject)=>{
+    const socket=new WebSocket(relayURL())
+    socket.binaryType='arraybuffer'
+    const finish=(error?:Error)=>{
+      clearTimeout(timer)
+      signal.removeEventListener('abort',abort)
+      socket.onclose=null
+      socket.onmessage=null
+      socket.close()
+      if(error)reject(error)
+      else resolve()
+    }
+    const abort=()=>finish(signal.reason)
+    const fail=()=>finish(Error('未能验证 Mac，请确认重新配对码仍然有效'))
+    const timer=window.setTimeout(fail,15000)
+    signal.addEventListener('abort',abort,{once:true})
+    socket.onclose=fail
+    socket.onopen=()=>socket.send(JSON.stringify({role:'phone',channel,resume}))
+    const session=new Session()
+    let chain=Promise.resolve()
+    socket.onmessage=({data})=>{
+      if(typeof data==='string')return
+      chain=chain.then(async()=>{
+        const frame=new Uint8Array(data)
+        if(!session.receiveKey)socket.send(await session.handshake(secret,frame))
+        else if((await session.decrypt(frame)).event==='ready')finish()
+        else fail()
+      }).catch(fail)
+    }
+  })
 }
 
 type Recent={savedAt:number,threads:Thread[],pages:Record<string,History>}
@@ -116,7 +179,7 @@ class RemoteClient {
   private invalidate(){
     this.active=undefined
     this.probing=undefined
-    for(const p of this.waiting.values()){clearTimeout(p.timer);p.reject(new Error('连接已断开，请核对最新进度'))}
+    for(const p of this.waiting.values()){clearTimeout(p.timer);p.reject(new DeliveryUncertain('连接已断开，请核对最新进度'))}
     this.waiting.clear()
   }
   disconnect(){
@@ -153,37 +216,46 @@ class RemoteClient {
     }).finally(()=>{if(this.probing===s)this.probing=undefined})
   }
   async pair(link:string){
-    const raw=link.trim()
-    if(!raw.startsWith('#')&&raw.includes('://')&&new URL(raw).origin!==location.origin)throw new Error('配对地址与当前域名不同')
-    const match=raw.match(/(?:^|#pair=)([a-fA-F0-9]{64})$/)
-    if(!match)throw new Error('请粘贴 Mac 上的配对链接')
-    const bytes=Uint8Array.from(match[1].match(/../g)!,s=>parseInt(s,16))
-    const secret=await crypto.subtle.importKey('raw',bytes,{name:'HMAC',hash:'SHA-256'},false,['verify','sign'])
-    bytes.fill(0)
-    this.disconnect()
+    const secret=await pairingKey(link)
     const previous=await keyStore()
-    const local=await DeviceStorage.create(secret)
-    const old=this.local??(previous?await DeviceStorage.create(previous):undefined)
-    if(old&&local.id!==old.id){this.updateRecent();await old.remove().catch(()=>{})}
+    const local=await DeviceStorage.create(secret,previous?.vault)
+    const old=this.local??(previous?await DeviceStorage.create(previous.secret,previous.vault):undefined)
+    if(old&&local.id!==old.id)throw Error('已配对，请在原设备上选择「重新配对」')
+    this.disconnect()
+    await keyStore({secret,vault:previous?.vault})
     this.local=local
-    await keyStore(secret)
+    await this.connect()
+  }
+  async relink(link:string,signal:AbortSignal){
+    const old=this.local
+    const secret=await pairingKey(link,true)
+    if(!old)throw Error('请先连接原设备所在的中继')
+    await old.finishWrites()
+    await verifyRelink(secret,this.resumeID,signal)
+    signal.throwIfAborted()
+    if(this.local!==old)throw Error('设备已变更，请重新扫码')
+    await keyStore({secret,vault:old.vault})
     await this.connect()
   }
   async connect(){
     const fragment=location.hash
-    if(fragment.startsWith('#pair=')){
-      history.replaceState(null,'',location.pathname+location.search)
-      try{await this.pair(fragment)}catch{this.set('error')}
-      return
+    if(fragment.startsWith('#pair=')||fragment.startsWith('#relink=')){
+      history.replaceState(history.state,'',location.pathname+location.search)
+      if(fragment.startsWith('#relink='))this.emit({event:'relink',link:fragment})
+      else {
+        try{await this.pair(fragment);return}
+        catch{this.emit({event:'relink',link:''})}
+      }
     }
     this.disconnect()
     const epoch=this.generation
     this.set('connecting')
     try{
-      const secret=await keyStore()
+      const paired=await keyStore()
       if(epoch!==this.generation)return
-      if(!secret){this.local=undefined;this.updateRecent();this.set('unpaired');return}
-      const local=await DeviceStorage.create(secret)
+      if(!paired){this.local=undefined;this.updateRecent();this.set('unpaired');return}
+      const {secret,vault}=paired
+      const local=await DeviceStorage.create(secret,vault)
       if(epoch!==this.generation)return
       if(this.local?.id!==local.id){this.updateRecent();this.local=local}
       if(!this.recent){
@@ -191,9 +263,9 @@ class RemoteClient {
         if(epoch!==this.generation)return
         if(saved)this.updateRecent({savedAt:saved.savedAt,pages:{},threads:saved.value.map(t=>({...t,cachedAt:t.cachedAt||saved.savedAt}))})
       }
-      const channel=Array.from(new Uint8Array(await sign(secret,0)),x=>x.toString(16).padStart(2,'0')).join('')
+      const channel=await relayChannel(secret)
       if(epoch!==this.generation)return
-      const socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws')
+      const socket=new WebSocket(relayURL())
       this.ws=socket;socket.binaryType='arraybuffer'
       const valid=()=>epoch===this.generation&&this.ws===socket
       const timeout=window.setTimeout(()=>{if(valid()&&this.status==='connecting')void this.connect()},12000)
@@ -248,7 +320,7 @@ class RemoteClient {
         else {
           const p=this.waiting.get(result.id);if(!p)return
           this.waiting.delete(result.id);clearTimeout(p.timer)
-          if(result.error)p.reject(new Error(result.error))
+          if(result.error)p.reject(result.uncertain?new DeliveryUncertain(result.error):new Error(result.error))
           else p.resolve(result.result)
         }
       }
@@ -272,7 +344,7 @@ class RemoteClient {
     if(bytes.length>16*1024*1024-16)return Promise.reject(new Error('附件过大，请分批发送'))
     return new Promise((resolve,reject)=>{
       const timer=window.setTimeout(()=>{
-        this.waiting.delete(id);reject(new Error('未收到回复，请核对最新进度'))
+        this.waiting.delete(id);reject(new DeliveryUncertain('未收到回复，请核对最新进度'))
       },timeout)
       this.waiting.set(id,{resolve,reject,timer})
       s.sending=s.sending.then(async()=>{

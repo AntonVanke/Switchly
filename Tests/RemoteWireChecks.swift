@@ -3,7 +3,40 @@ import Foundation
 
 @main
 struct RemoteWireChecks {
+    @MainActor
+    static func checkReceipts() async throws {
+        let receipts = RemoteSendReceipts()
+        let key = UUID()
+        let unknown = try receipts.status(key)
+        precondition(unknown["unknown"] as? Bool == true)
+        var count = 0
+        let request = Task { @MainActor in
+            let result = try await receipts.deliver(key) {
+                count += 1
+                try await Task.sleep(for: .milliseconds(80))
+                return ["threadId": "original"]
+            }
+            return result["threadId"] as? String
+        }
+        while count == 0 { await Task.yield() }
+        request.cancel()
+        let pending = try receipts.status(key)
+        precondition(pending["pending"] as? Bool == true)
+        let duplicate = try await receipts.deliver(key) { preconditionFailure("Should not send twice") }
+        let first = try await request.value
+        let stored = try receipts.status(key)
+        precondition(count == 1 && first == "original" && duplicate["threadId"] as? String == first && stored["threadId"] as? String == first)
+        let failure = UUID()
+        _ = try? await receipts.deliver(failure) { throw RemoteFailure.message("rejected") }
+        do { _ = try receipts.status(failure); preconditionFailure() }
+        catch { precondition(error.localizedDescription == "rejected") }
+        receipts.reset()
+        let reset = try receipts.status(key)
+        precondition(reset["unknown"] as? Bool == true)
+    }
+
     static func main() async throws {
+        try await checkReceipts()
         let secret = Data(0..<32)
         var mac = try RemoteWire(secret: secret)
         let root = SymmetricKey(data: secret)
@@ -92,8 +125,15 @@ struct RemoteWireChecks {
         if CommandLine.arguments.count == 2 {
             let port = Int(CommandLine.arguments[1])!
             let bridge = RemoteConnection()
+            var submissions = 0
             bridge.onRequest = { request in
                 guard let params = request["params"] as? [String: Any] else { throw RemoteFailure.invalid }
+                if request["method"] as? String == "send" {
+                    submissions += 1
+                    if params["reject"] != nil { throw RemoteFailure.message("rejected") }
+                    try await Task.sleep(for: .milliseconds(650))
+                    return ["threadId": "test", "submissions": submissions]
+                }
                 bridge.send(["event": "thread", "threadId": "test"])
                 return params
             }

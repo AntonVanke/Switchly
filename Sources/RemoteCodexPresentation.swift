@@ -71,6 +71,7 @@ extension RemoteCodexContent {
         let text = clip(lines.joined(separator: "\n"), 128_000)
         guard !text.isEmpty || !attachments.isEmpty else { return [] }
         var result: Object = ["id": id, "kind": "user", "text": text]
+        result["clientMessageId"] = row["clientId"] as? String ?? row["clientUserMessageId"] as? String
         if !attachments.isEmpty { result["attachments"] = attachments }
         return [result]
     }

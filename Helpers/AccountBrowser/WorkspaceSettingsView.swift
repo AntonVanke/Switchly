@@ -5,10 +5,9 @@ import SwiftUI
 final class WorkspaceSettingsModel: ObservableObject {
     enum Pane: String { case display, accounts, remote, updates }
     @Published var remote = RemoteSettingsState()
-    var pair: (String, String) -> Void = { _, _ in }
+    var pair: (String, String, String?) -> Void = { _, _, _ in }
     var revoke: (String?) -> Void = { _ in }
     var rename: (String, String) -> Void = { _, _ in }
-    var unlock: (String) -> Void = { _ in }
     var setDesktopTasks: (Bool) -> Void = { _ in }
     var setDesktopAnswers: (Bool) -> Void = { _ in }
 

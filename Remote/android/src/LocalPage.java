@@ -58,11 +58,13 @@ final class LocalPage extends WebViewClient {
             app.changeAlerts("/on".equals(uri.getPath()));
         } else if ("switchly://permissions".equals(uri.toString())) {
             app.showPermissions();
+        } else if ("switchly://relink".equals(uri.toString())) {
+            app.scan(true);
         } else if ("switchly://pair".equals(uri.buildUpon().fragment(null).build().toString())) {
-            if (uri.getFragment() == null) app.scan();
+            if (uri.getFragment() == null) app.scan(false);
             else app.confirm(uri.getFragment());
         } else if ("https".equals(uri.getScheme()) && uri.getHost() != null
-                && uri.getUserInfo() == null && !uri.toString().contains("#pair=")) {
+                && uri.getUserInfo() == null && !uri.toString().contains("#pair=") && !uri.toString().contains("#relink=")) {
             app.browse(uri);
         }
         return true;

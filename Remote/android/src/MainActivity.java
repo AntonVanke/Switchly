@@ -34,7 +34,7 @@ import android.window.OnBackInvokedDispatcher;
 import java.util.ArrayList;
 
 public final class MainActivity extends Activity {
-    private static final int SCAN = 1, FILES = 2, INITIAL_CAMERA = 3, NOTIFICATIONS = 4;
+    private static final int SCAN = 1, FILES = 2, INITIAL_CAMERA = 3, NOTIFICATIONS = 4, RELINK = 5;
     private final Handler background = new Handler(Looper.getMainLooper());
     private WebMessagePort events;
     private String openThread;
@@ -160,6 +160,20 @@ public final class MainActivity extends Activity {
                 }).show();
     }
 
+    private void relink(String link) {
+        Pairing replacement = Pairing.parse(link);
+        if (replacement == null || !replacement.relink) {
+            notice("请扫描 Mac 上原设备的「重新配对」码");
+            return;
+        }
+        if (!replacement.host.equals(getPreferences(MODE_PRIVATE).getString("relay", null))) {
+            notice("请使用当前中继地址的重新配对码");
+            return;
+        }
+        page.evaluateJavascript("window.dispatchEvent(new CustomEvent('switchly:relink',{detail:'#relink="
+                + replacement.key + "'}))", null);
+    }
+
     void browse(Uri uri) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
@@ -238,13 +252,14 @@ public final class MainActivity extends Activity {
         }
     }
 
-    void scan() {
+    void scan(boolean relink) {
+        int request = relink ? RELINK : SCAN;
         if (!hasCamera()) {
             notice("未检测到相机，请粘贴配对链接");
         } else if (canScan()) {
-            startActivityForResult(new Intent(this, ScannerActivity.class), SCAN);
+            startActivityForResult(new Intent(this, ScannerActivity.class), request);
         } else if (shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
-            requestPermissions(new String[]{Manifest.permission.CAMERA}, SCAN);
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, request);
         } else {
             new AlertDialog.Builder(this).setTitle("扫码需要相机权限")
                     .setNegativeButton("取消", null)
@@ -265,8 +280,8 @@ public final class MainActivity extends Activity {
             else notice("请在系统设置中允许相机权限");
             return;
         }
-        if (request != SCAN) return;
-        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) scan();
+        if (request != SCAN && request != RELINK) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) scan(request == RELINK);
         else notice("未开启相机，可粘贴配对链接");
     }
 
@@ -291,6 +306,7 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == PhonePhotos.CAPTURE) { photos.captured(result == RESULT_OK); return; }
         if (request == SCAN && result == RESULT_OK) confirm(data.getStringExtra("link"));
+        if (request == RELINK && result == RESULT_OK) relink(data.getStringExtra("link"));
         if (request != FILES || files == null) return;
         ArrayList<Uri> selected = new ArrayList<>();
         if (result == RESULT_OK && data != null) {

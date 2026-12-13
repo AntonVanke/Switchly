@@ -1,7 +1,7 @@
 import Foundation
 
 enum RemoteCodexError: LocalizedError {
-    case disconnected, timeout, occupied, rpc(Int), detail(String)
+    case disconnected, timeout, occupied, rpc(Int), detail(String), unconfirmed(String)
 
     var errorDescription: String? {
         switch self {
@@ -12,7 +12,7 @@ enum RemoteCodexError: LocalizedError {
         case .rpc(-32602): "请求参数已失效，请刷新对话后重试"
         case .rpc(-32603): "Codex 服务暂时出错，请刷新对话核对进度"
         case .rpc(let code): "操作未完成，请刷新对话后重试（\(code)）"
-        case .detail(let message): message
+        case .detail(let message), .unconfirmed(let message): message
         }
     }
 }
