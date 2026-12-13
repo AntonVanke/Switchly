@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert'
-import { client } from '../Remote/web/src/transport.ts'
+import { client, openRecent } from '../Remote/web/src/transport.ts'
 
 const port=Number(process.argv[2])
 assert.ok(port>0 && port<65536)
@@ -39,12 +39,26 @@ try{
   const tests=Array.from({length:8},(_,i)=>({index:i}))
   assert.deepEqual(await Promise.all(tests.map(x=>client.request('echo',x))),tests)
   assert.equal(notifications,9)
+  const threadId='3371755e-31b5-4725-a1d2-e647ebaca89f'
+  const data={threads:[{id:threadId,title:'模型',state:'idle',project:'示例',cwd:'private'}]}
+  await client.request('threads',data)
+  await client.request('thread',{threadId,items:[
+    {id:'1',kind:'assistant',text:'已缓存',attachments:[{resource:'private'}]},
+    {id:'2',kind:'approval',text:'private',requestId:'private'}
+  ]})
+  await new Promise(resolve=>setTimeout(resolve,1500))
   client.disconnect()
   await new Promise(resolve=>setTimeout(resolve,250))
   await client.connect()
   await wait()
   assert.deepEqual(await client.request('echo',{reconnect:true}),{reconnect:true})
+  assert.equal(client.recent.threads[0].title,'模型')
+  assert.equal(client.recent.pages[threadId].items[0].text,'已缓存')
+  assert.equal(JSON.stringify(client.recent).includes('private'),false)
+  assert.equal(client.recent.pages[threadId].turnId,undefined)
+  await assert.rejects(()=>openRecent(key,'wrong',Buffer.alloc(50).toString('base64')))
   await client.unpair()
   assert.equal(key,null)
+  assert.equal(client.recent,undefined)
   console.log('Mobile + relay + Swift passed, including file, reconnect and unpair')
 }finally{ client.disconnect() }

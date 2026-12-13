@@ -117,8 +117,10 @@ input::placeholder,textarea::placeholder{color:var(--dim)}
 .composer textarea,.composer textarea:focus-visible{font-size:16px;width:100%;padding:1px 7px 8px;min-height:37px;line-height:1.5;max-height:clamp(37px,23dvh,136px);appearance:none;outline:none;caret-color:var(--jade)}
 .tools{gap:7px}
 .tools .ic{width:36px;height:36px}
-.tools .numbers{color:var(--mid);--is:18px}
-.tools .queueSend{flex:none;font-size:13px;font-weight:550;color:var(--paper);background:var(--ink);border-radius:18px;height:34px;padding:0 12px}
+.elapsed{font-variant-numeric:tabular-nums;white-space:nowrap;flex:none;font-weight:500}
+.snippet .elapsed{color:var(--tone);margin-left:5px}
+.crumb .elapsed{margin-left:-2px}
+.settings .modeHint{margin:7px 0 0}
 .model{font-weight:550;font-size:13px;gap:5px;min-height:34px;padding:0 6px;border-radius:16px;--is:14px;flex-shrink:1}
 .model i{font-style:normal;color:var(--mid);white-space:nowrap}
 .model .lucide-chevron-down{color:var(--mid)}
@@ -247,9 +249,9 @@ dialog::backdrop {background:#09101a54}
 .question .opt {text-align:left}
 .question .opt :nth-child(2) {min-width:0}
 .scan {display:flex;align-items:center;justify-content:center;gap:6px;text-decoration:none;margin:10px auto 18px}
-.settings [aria-pressed]::after {content:"";box-sizing:border-box;width:42px;height:25px;border:3px solid var(--alt);border-radius:22px;background:radial-gradient(circle 9.5px at 9.5px 50%,#fff 95%,transparent) var(--alt)}
-.settings [aria-pressed=true]::after {border-color:var(--teal);background:radial-gradient(circle 9.5px at right 9.5px top 50%,#fff 95%,transparent) var(--teal)}
-.settings [aria-pressed] .plus {display:none}
+.settings .cardrow[aria-pressed]::after {content:"";box-sizing:border-box;width:42px;height:25px;border:3px solid var(--alt);border-radius:22px;background:radial-gradient(circle 9.5px at 9.5px 50%,#fff 95%,transparent) var(--alt)}
+.settings .cardrow[aria-pressed=true]::after {border-color:var(--teal);background:radial-gradient(circle 9.5px at right 9.5px top 50%,#fff 95%,transparent) var(--teal)}
+.settings .cardrow[aria-pressed] .plus {display:none}
 .composerWrap .jump {position:absolute;bottom:calc(100% + 10px);right:18px;background:var(--pop);box-shadow:0 1px 8px #0002;border:1px solid var(--line)}
 .stop svg {fill:currentColor;width:13px;height:13px}
 .send svg {stroke-width:2.5}
@@ -263,17 +265,10 @@ dialog::backdrop {background:#09101a54}
   .seg button {min-height:36px}
   .link {min-height:42px}
 }
-.modelSettings{background:var(--soft);border-radius:18px;overflow:hidden;margin:8px 0 2px;padding:0 15px}
-.settingLine{position:relative;display:flex;align-items:center;justify-content:flex-start;gap:11px;width:100%;min-height:54px;font-size:14px;font-weight:520;--is:17px;white-space:nowrap}
-.settingLine+.settingLine{border-top:1px solid var(--line)}
-.settingLine select{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px;cursor:pointer}
-.settingLine:focus-within{outline:2px solid var(--teal);outline-offset:-2px;border-radius:9px}
-.settingLine:has(select:disabled){opacity:.68}
-.settingValue{margin-left:auto;min-width:0;display:flex;align-items:center;gap:5px;color:var(--mid);--is:14px;font-weight:450}
 .speedToggle{width:42px;height:25px;padding:3px;border-radius:14px;margin-left:auto;background:var(--dim)}
 .speedToggle:before{display:block;content:"";width:19px;height:19px;border-radius:50%;background:white;box-shadow:0 1px 3px #0002}
-.settingLine[aria-checked=true] .speedToggle{background:var(--teal)}
-.settingLine[aria-checked=true] .speedToggle:before{transform:translateX(17px)}
+.fastMode[aria-checked=true] .speedToggle{background:var(--teal)}
+.fastMode[aria-checked=true] .speedToggle:before{transform:translateX(17px)}
 .sent{margin-bottom:17px;min-width:0}
 .sent .bubble{margin-bottom:0}
 .sent .gallery{justify-content:safe flex-end;margin-bottom:7px}

@@ -7,10 +7,12 @@ final class RemoteCodexResources {
     typealias Object = [String: Any]
     private enum Source: Hashable, Sendable {
         case file(String), encoded(String), text(String), preview(URL)
+        case attachment(String, Int, String?), recovered(Data)
         var cost: Int {
             switch self {
             case .encoded(let value), .text(let value): value.utf8.count
-            case .file, .preview: 128
+            case .file, .preview, .attachment: 128
+            case .recovered(let data): data.count
             }
         }
     }
@@ -23,10 +25,12 @@ final class RemoteCodexResources {
     private var order = [String]()
     private var bytes = 0
     private let root: URL
+    private let archive: DesktopImageArchive
     private let documents: [String]
     private var openedDocuments = false
 
     init(home: URL, userHome: String = NSHomeDirectory()) {
+        archive = DesktopImageArchive(home: home)
         root = home.appendingPathComponent("visualizations").standardizedFileURL.resolvingSymlinksInPath()
         documents = [userHome + "/Documents/", userHome + "/Library/Mobile Documents/com~apple~CloudDocs/Documents/"]
     }
@@ -58,8 +62,14 @@ final class RemoteCodexResources {
         return token
     }
 
-    func image(_ item: Object, thread: String) -> String? {
+    func image(_ item: Object, thread: String, message: String? = nil, position: Int = 0) -> String? {
         if let path = item["path"] as? String, path.hasPrefix("/"), path.utf8.count < 4096 {
+            if let message { return register(.attachment(message, position, path), thread: thread) }
+            if let token = order.last(where: { token in
+                guard let entry = entries[token], entry.thread == thread,
+                      case .attachment(_, _, let original) = entry.source else { return false }
+                return original == path
+            }) { return token }
             return register(.file(path), thread: thread)
         }
         if let uri = item["url"] as? String ?? item["image_url"] as? String ?? item["result"] as? String,
@@ -72,6 +82,7 @@ final class RemoteCodexResources {
                 return register(.encoded(uri), thread: thread)
             }
         }
+        if let message { return register(.attachment(message, position, nil), thread: thread) }
         return nil
     }
 
@@ -101,7 +112,18 @@ final class RemoteCodexResources {
             throw RemoteCodexError.detail("请刷新对话后重试")
         }
         let full = params["full"] as? Bool == true
-        let source = entry.source
+        let source: Source
+        if case .attachment(let message, let position, let path) = entry.source {
+            if let data = await archive.read(thread: thread, message: message, position: position) {
+                source = .recovered(data)
+            } else if let path {
+                source = .file(path)
+            } else {
+                throw RemoteCodexError.detail("图片已不可用")
+            }
+        } else {
+            source = entry.source
+        }
         if case .file(let path) = source, isDocument(path) {
             if !openedDocuments && !full && params["automatic"] as? Bool == true { return ["tap": true] }
             let pair = try await Task.detached(priority: .userInitiated) {
@@ -117,6 +139,8 @@ final class RemoteCodexResources {
         }
         let result = try await Task.detached(priority: full ? .userInitiated : .utility) {
             switch source {
+            case .attachment: throw RemoteCodexError.detail("图片已不可用")
+            case .recovered(let data): return ("src", try Self.render(data, full: full))
             case .text(let value): return ("text", value)
             case .preview(let url):
                 guard url.resolvingSymlinksInPath().path == url.path,

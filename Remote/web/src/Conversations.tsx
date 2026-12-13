@@ -2,6 +2,7 @@ import {useState, type CSSProperties} from 'react'
 import {Brain, CheckCheck, ChevronDown, CircleHelp, CircleAlert, Folder, MessagesSquare, Pause, Plus, RefreshCw, Search, ShieldCheck, SquarePen, Terminal} from 'lucide-react'
 import {type Phase, type Thread, running, useThreads} from './data'
 import {IconButton, Segments, Problem, shortTime} from './ui'
+import {Elapsed} from './Elapsed'
 
 export const phases = {
   idle: ['已完成',CheckCheck,'mid'], running:['正在执行',Terminal,'jade'], thinking:['正在思考',Brain,'violet'],
@@ -54,7 +55,7 @@ export function Conversations({list, open, create, online}:Props) {
             return <button key={t.id} className="conv" style={{'--tone':'var(--'+tone+')'} as CSSProperties} onClick={()=>open(t)}>
               <span className="mark"><Icon /></span><div className="grow">
                 <div className="spread"><span className="ct txt">{t.title||'未命名对话'}</span><span className="when">{shortTime(t.updatedAt)}</span></div>
-                <div className="snippet txt"><strong>{label}</strong>{t.snippet&&' · '+t.snippet}</div>
+                <div className="snippet txt"><strong>{label}</strong>{running(t.state)&&<Elapsed task={t} ticking={online&&!t.cachedAt}/>}{t.snippet&&' · '+t.snippet}</div>
               </div>
             </button>
           })}</div></div>

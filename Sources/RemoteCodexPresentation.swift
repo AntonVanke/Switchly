@@ -43,6 +43,7 @@ extension RemoteCodexContent {
 
     static func userMessage(_ row: Object, id: String, thread: String, resources: RemoteCodexResources?) -> [Object] {
         var lines = [String](), names = [String](), attachments = [Object]()
+        var position = 0
         for entry in row["content"] as? [Object] ?? [] {
             switch entry["type"] as? String {
             case "text":
@@ -52,7 +53,8 @@ extension RemoteCodexContent {
             case "image", "localImage", "local_image", "input_image":
                 let path = (entry["path"] as? String ?? "") as NSString
                 var attachment: Object = ["name": path.length == 0 ? "图片" : clip(path.lastPathComponent, 256)]
-                attachment["resource"] = resources?.image(entry, thread: thread)
+                attachment["resource"] = resources?.image(entry, thread: thread, message: id, position: position)
+                position += 1
                 attachments.append(attachment)
             case "audio", "localAudio", "local_audio": attachments.append(["name": "音频"])
             case "mention", "skill": lines.append("@" + clip(entry["name"], 100))

@@ -1,7 +1,7 @@
 import Foundation
 import SQLite3
 
-private struct DesktopIndex {
+struct DesktopIndex {
     let home: URL
 
     func rows(_ file: String, _ sql: String, _ argument: String? = nil) -> [[String]] {
@@ -113,6 +113,32 @@ struct DesktopProjects: Sendable {
     }
 }
 
+struct RemoteTaskClock: Sendable {
+    let id: String?
+    let start: Double?
+    let duration: Int?
+
+    static func seconds(_ raw: Any?) -> Double? {
+        if let n = (raw as? NSNumber)?.doubleValue, n > 0 {
+            return n > 10_000_000_000 ? n / 1000 : n
+        }
+        guard let s = raw as? String else { return nil }
+        let date = (try? Date(s, strategy: .iso8601.time(includingFractionalSeconds: true))) ?? (try? Date(s, strategy: .iso8601))
+        return date?.timeIntervalSince1970
+    }
+
+    init(_ turn: [String: Any], prior: RemoteTaskClock? = nil, fallback: Double? = nil) {
+        id = turn["id"] as? String
+        start = Self.seconds(turn["startedAt"]) ?? (prior?.id == id ? prior?.start : nil) ?? fallback
+        duration = (turn["durationMs"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+            ?? Self.elapsed(start, Self.seconds(turn["completedAt"]))
+    }
+    static func elapsed(_ start: Double?, _ end: Double?) -> Int? {
+        guard let start, let end, end >= start, end - start < 1e10 else { return nil }
+        return Int(((end - start) * 1000).rounded())
+    }
+}
+
 struct DesktopTimeline: Sendable {
     typealias Object = [String: Any]
     var turn: String?
@@ -120,6 +146,8 @@ struct DesktopTimeline: Sendable {
     private(set) var model: String?
     private(set) var depth: String?
     private(set) var fast: Bool?
+    private(set) var startedAt: Double?
+    private(set) var durationMs: Int?
     var open = false
     var revision: UInt64 = 0
     private var rows: [(String, Data)] = []
@@ -150,12 +178,17 @@ struct DesktopTimeline: Sendable {
         switch type {
         case "task_started":
             turn = tid
+            startedAt = RemoteTaskClock.seconds(event["started_at"]) ?? RemoteTaskClock.seconds(record["timestamp"])
+            durationMs = nil
             open = true
             state = "running"
             questions.removeAll()
         case "turn_aborted", "task_complete":
             if let turn, let tid, turn != tid { return }
             turn = tid ?? turn
+            startedAt = RemoteTaskClock.seconds(event["started_at"]) ?? startedAt
+            durationMs = event["duration_ms"] as? Int ?? RemoteTaskClock.elapsed(startedAt,
+                RemoteTaskClock.seconds(event["completed_at"]) ?? RemoteTaskClock.seconds(record["timestamp"]))
             open = false
             state = type == "turn_aborted" ? "paused" : event["error"] is Object ? "failed" : "idle"
         case "stream_error": state = "reconnecting"
@@ -164,6 +197,8 @@ struct DesktopTimeline: Sendable {
                   let id = item["id"] as? String else { return }
             if let tid, turn != tid {
                 turn = tid
+                startedAt = nil
+                durationMs = nil
                 open = true
                 questions.removeAll()
             }

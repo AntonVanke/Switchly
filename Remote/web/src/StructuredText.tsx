@@ -1,5 +1,5 @@
 import {useLayoutEffect,useRef,type ComponentPropsWithoutRef,type RefObject} from 'react'
-import {continueList,numberLines,type Edit} from './lists'
+import {continueList,type Edit} from './lists'
 
 type Input=HTMLTextAreaElement
 type Props=Omit<ComponentPropsWithoutRef<'textarea'>,'value'|'onChange'>&{
@@ -14,12 +14,6 @@ function apply(field:Input,edit:(value:string)=>void,{text,caret}:Edit){
       if(caret===text.length)field.scrollTop=field.scrollHeight
     }
   })
-}
-
-export function toggleNumbers(field:Input,edit:(value:string)=>void){
-  const next=numberLines(field.value,field.selectionStart,field.selectionEnd)
-  field.focus({preventScroll:true})
-  apply(field,edit,next)
 }
 
 export function StructuredText({inputRef,value,edit,onKeyDown,...props}:Props){

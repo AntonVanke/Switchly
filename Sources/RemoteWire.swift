@@ -35,6 +35,13 @@ struct RemoteWire {
 
     var channel: String { sign(0).map { String(format: "%02x", $0) }.joined() }
 
+    func snapshot(_ data: Data) throws -> String {
+        let box = try AES.GCM.seal(data, using: SymmetricKey(data: sign(5)),
+                                   authenticating: Data(("switchly.snapshot.v1/" + channel).utf8))
+        guard let combined = box.combined else { throw RemoteFailure.invalid }
+        return #"{"type":"snapshot","data":"\#(combined.base64EncodedString())"}"#
+    }
+
     mutating func start() -> Data {
         challenge = Self.generate()
         outgoing = nil
@@ -95,7 +102,12 @@ final class RemoteConnection {
     private var writer: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
     private var jobs = [String: Task<Void, Never>]()
-    private var queue = [Data]()
+    private var queue = [(message: URLSessionWebSocketTask.Message, cost: Int)]()
+    private let resumeID = RemoteWire.generate().map { String(format: "%02x", $0) }.joined()
+    private var canCache = false
+    private var snapshots = RemoteRecent()
+    private var cacheWire: RemoteWire?
+    private var flush: Task<Void, Never>?
     private var buffered = 0
     private var wire: RemoteWire?
     private var sessionID = UUID()
@@ -119,13 +131,15 @@ final class RemoteConnection {
                 task.resume()
                 do {
                     let wire = try RemoteWire(secret: secret)
-                    try await task.send(.string(#"{"role":"mac","channel":"\#(wire.channel)"}"#))
+                    try await task.send(.string(#"{"role":"mac","channel":"\#(wire.channel)","snapshots":1,"resume":"\#(self.resumeID)"}"#))
                     guard self.socket === task, !Task.isCancelled else { return }
                     self.expectResponse()
                     self.monitor(task)
                     while !Task.isCancelled {
                         let message = try await task.receive()
                         guard self.socket === task, !self.closing, !Task.isCancelled else { return }
+                        self.pongDeadline?.cancel()
+                        self.pongDeadline = nil
                         try self.receive(message, secret: secret)
                     }
                 } catch {
@@ -136,6 +150,8 @@ final class RemoteConnection {
                 self.socket = nil
                 self.heartbeat?.cancel()
                 self.pongDeadline?.cancel()
+                self.pongDeadline = nil
+                self.canCache = false
                 self.endSession()
                 task.cancel(with: .goingAway, reason: nil)
                 let delay = min(10, 0.5 * Double(1 << self.attempts)) * Double.random(in: 0.8...1.2)
@@ -158,14 +174,17 @@ final class RemoteConnection {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(12))
                 guard !Task.isCancelled, let self, self.socket === task else { return }
+                if self.pongDeadline != nil { continue }
+                let grace = self.writer == nil ? 12 : 45
                 self.pongDeadline = Task {
-                    try? await Task.sleep(for: .seconds(8))
+                    try? await Task.sleep(for: .seconds(grace))
                     if !Task.isCancelled { task.cancel(with: .goingAway, reason: nil) }
                 }
                 task.sendPing { [weak self] error in
                     Task { @MainActor in
                         guard let self, self.socket === task else { return }
                         self.pongDeadline?.cancel()
+                        self.pongDeadline = nil
                         if error != nil { task.cancel(with: .goingAway, reason: nil) }
                     }
                 }
@@ -192,6 +211,12 @@ final class RemoteConnection {
         loop = nil
         heartbeat?.cancel()
         pongDeadline?.cancel()
+        pongDeadline = nil
+        flush?.cancel()
+        flush = nil
+        cacheWire = nil
+        canCache = false
+        snapshots = RemoteRecent()
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         transport?.invalidateAndCancel()
@@ -201,9 +226,13 @@ final class RemoteConnection {
     }
 
     func revoke(replyTo id: String? = nil) {
-        guard wire?.ready == true else { stop(); return }
-        if let id { send(["id": id, "result": [:] as [String: String]]) }
-        else { send(["event": "revoked"]) }
+        flush?.cancel()
+        flush = nil
+        if canCache { enqueue(message: .string(#"{"type":"forget"}"#), cost: 17) }
+        if wire?.ready == true {
+            if let id { send(["id": id, "result": [:] as [String: String]]) }
+            else { send(["event": "revoked"]) }
+        } else if !canCache { stop(); return }
         closing = true
         jobs.values.forEach { $0.cancel() }
         let timeout = Task {
@@ -227,6 +256,7 @@ final class RemoteConnection {
                 throw RemoteFailure.invalid
             }
             endSession()
+            canCache = message["snapshots"] as? Int == 1
             attempts = 0
             guard online else { status("离线"); return }
             status("正在验证设备…")
@@ -239,6 +269,7 @@ final class RemoteConnection {
                 try wire?.authenticate(data)
                 deadline?.cancel()
                 try onAuthenticated()
+                if canCache { cacheWire = try RemoteWire(secret: secret) }
                 status("在线")
                 send(["event": "ready"])
                 return
@@ -258,13 +289,31 @@ final class RemoteConnection {
                 guard !Task.isCancelled, session == self.sessionID else { return }
                 self.jobs[id] = nil
                 self.send(result)
+                if self.canCache, let reply = result["result"] as? [String: Any],
+                   self.snapshots.record(method: method, params: request["params"] as? [String: Any] ?? [:], result: reply) {
+                    self.scheduleSnapshot()
+                }
             }
         @unknown default: throw RemoteFailure.invalid
         }
     }
 
+    private func scheduleSnapshot() {
+        guard flush == nil else { return }
+        flush = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
+            guard let self else { return }
+            self.flush = nil
+            guard self.canCache, !self.closing, self.buffered < 2 << 20, let wire = self.cacheWire,
+                  let raw = try? self.snapshots.encode(), let encrypted = try? wire.snapshot(raw) else { return }
+            self.enqueue(message: .string(encrypted), cost: encrypted.utf8.count)
+        }
+    }
+
     func send(_ json: [String: Any]) {
-        guard !closing, wire?.ready == true else { return }
+        guard !closing else { return }
+        if canCache, cacheWire != nil, snapshots.event(json) { scheduleSnapshot() }
+        guard wire?.ready == true else { return }
         guard JSONSerialization.isValidJSONObject(json),
               let clear = try? JSONSerialization.data(withJSONObject: json),
               clear.count <= frameLimit - 16 else {
@@ -279,17 +328,21 @@ final class RemoteConnection {
     }
 
     private func enqueue(_ frame: Data) {
+        enqueue(message: .data(frame), cost: frame.count)
+    }
+
+    private func enqueue(message: URLSessionWebSocketTask.Message, cost: Int) {
         guard let socket else { return }
-        buffered += frame.count
+        buffered += cost
         guard buffered <= 32 << 20 else { socket.cancel(with: .messageTooBig, reason: nil); return }
-        queue.append(frame)
+        queue.append((message, cost))
         guard writer == nil else { return }
         writer = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled && !self.queue.isEmpty {
                 let frame = self.queue.removeFirst()
-                self.buffered -= frame.count
-                do { try await socket.send(.data(frame)) }
+                self.buffered -= frame.cost
+                do { try await socket.send(frame.message) }
                 catch {
                     if !Task.isCancelled { socket.cancel(with: .goingAway, reason: nil) }
                     return

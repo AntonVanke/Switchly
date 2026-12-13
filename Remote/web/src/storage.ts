@@ -1,4 +1,5 @@
 import type {Draft} from './data'
+import type {Selection} from './Conversations'
 
 const enc=new TextEncoder(),dec=new TextDecoder()
 const lifetime=7*86400_000
@@ -11,7 +12,7 @@ type Saved=Omit<Draft,'files'>&{files:{name:string,type:string,lastModified:numb
 function transaction<T>(db:IDBDatabase,stores:string[],mode:IDBTransactionMode,
                         action:(tx:IDBTransaction)=>()=>T){
   return new Promise<T>((resolve,reject)=>{
-    const tx=db.transaction(stores,mode)
+    const tx=db.transaction(stores,mode,mode==='readwrite'&&stores.includes('drafts')?{durability:'strict'}:undefined)
     tx.onabort=()=>reject(tx.error)
     try{
       const read=action(tx)
@@ -63,6 +64,34 @@ export class DeviceStorage{
     return hex(await crypto.subtle.digest('SHA-256',enc.encode(this.id+'/'+name)))
   }
 
+  async rememberEditor(target?:Selection){
+    const task=(this.writers.get('@editor')??Promise.resolve()).catch(()=>{}).then(async()=>{
+      const data=target?await this.seal('@editor',enc.encode(JSON.stringify({
+        id:target.id,cwd:target.cwd,project:target.project,title:target.title
+      }))):undefined
+      await transaction(await this.open(),['drafts'],'readwrite',tx=>{
+        const store=tx.objectStore('drafts')
+        if(data)store.put(data,'@editor')
+        else store.delete('@editor')
+        return ()=>{}
+      })
+    }).finally(()=>{if(this.writers.get('@editor')===task)this.writers.delete('@editor')})
+    this.writers.set('@editor',task)
+    return task
+  }
+  async lastEditor(){
+    await this.writers.get('@editor')
+    const meta=await transaction(await this.open(),['drafts'],'readonly',tx=>{
+      const read=tx.objectStore('drafts').get('@editor')
+      return ()=>read.result as Envelope|undefined
+    })
+    if(!meta)return
+    const target:Selection=JSON.parse(dec.decode(await this.unseal('@editor',meta)))
+    const name=target.id||'new:'+(target.cwd||'')
+    const draft=await this.draft(name)
+    if(draft&&(draft.text||draft.files.length||draft.tool))return {target,name,draft}
+  }
+
   async draft(name:string):Promise<Draft|undefined>{
     await this.writers.get(name)
     const id=await this.draftID(name)
@@ -81,6 +110,7 @@ export class DeviceStorage{
   }
   save(name:string,draft:Draft){
     const task=(this.writers.get(name)??Promise.resolve()).catch(()=>{}).then(async()=>{
+      if(this.writers.get(name)!==task)return
       const id=await this.draftID(name)
       const {files,...rest}=draft
       const keep=!!(rest.text||files.length||rest.tool||rest.model)

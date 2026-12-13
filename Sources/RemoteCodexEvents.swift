@@ -8,6 +8,7 @@ extension RemoteCodex {
         let waiting = prompts.values.contains { $0.thread == thread } || cards.values.contains { $0.thread == thread }
         event["state"] = waiting ? "waiting" : liveState[thread]
         event["turnId"] = turns[thread]
+        addClock(to: &event, thread: thread)
         event["item"] = item
         event["resolved"] = resolved
         emit(event)
@@ -55,10 +56,12 @@ extension RemoteCodex {
             guard let turn = p["turn"] as? Object else { return }
             cards = cards.filter { $0.value.thread != thread || $0.value.turn == turn["id"] as? String }
             turns[thread] = turn["id"] as? String
+            clocks[thread] = RemoteTaskClock(turn, prior: clocks[thread], fallback: Date().timeIntervalSince1970)
             publish(thread, state: "running")
         case "turn/completed":
             guard let turn = p["turn"] as? Object else { return }
             if let active = turns[thread], turn["id"] as? String != active { return }
+            clocks[thread] = RemoteTaskClock(turn, prior: clocks[thread])
             completedTurns[thread] = turn["id"] as? String
             clearTurn(thread, Content.state([:], latestTurn: turn))
         case "item/started", "item/completed":

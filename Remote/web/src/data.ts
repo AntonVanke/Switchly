@@ -3,7 +3,8 @@ import {client} from './transport'
 import {errorText} from './ui'
 
 export type Phase = 'idle'|'running'|'thinking'|'waiting'|'reconnecting'|'failed'|'paused'
-export type Thread = {id:string, title:string, project:string, cwd?:string, state:Phase, snippet?:string, updatedAt:number}
+export type TaskTime = {startedAt?:number,durationMs?:number,cachedAt?:number}
+export type Thread = TaskTime & {id:string, title:string, project:string, cwd?:string, state:Phase, snippet?:string, updatedAt:number}
 export type Question = {id:string, question:string, header?:string, multi?:boolean, options?:{label:string, description?:string}[]}
 export type Attachment = {name:string,resource?:string}
 export type Item = {
@@ -12,9 +13,9 @@ export type Item = {
   attachments?:Attachment[],resource?:string,detailKey?:string,blocks?:Record<string,{language:string,lines:number}>,
   title?:string, detail?:string, src?:string, requestId?:string, answered?:string, questions?:Question[], decisions?:string[]
 }
-export type History = {
+export type History = TaskTime & {
   items:Item[], state:Phase, turnId?:string, cursor?:string, project?:string, revision?:string,
-  model?:string, fast?:boolean, depth?:string, canQueue?:boolean, queued?:string[]
+  model?:string, fast?:boolean, depth?:string, canQueue?:boolean, canSteer?:boolean, steerTurnId?:string, queued?:string[]
 }
 export type Options = {models:{id:string, name:string, depths:string[], fast:boolean, isDefault?:boolean}[], tools:{id:string, name:string}[]}
 export type Unit = '5h'|'7d'|'month'
@@ -64,19 +65,28 @@ function merge<T extends {id:string}>(prior:T[], next:T[]) {
   return Array.from(new Map([...prior, ...next].map(x=>[x.id,x])).values())
 }
 
-type ThreadEvent = {threadId:string, state?:Phase, turnId?:string, item?:Item, resolved?:string, refresh?:boolean}
+type ThreadEvent = TaskTime & {threadId:string, state?:Phase, turnId?:string, item?:Item, resolved?:string, refresh?:boolean}
 type Page<T> = (T & {unchanged?:false,revision?:string}) | {unchanged:true,revision:string,state?:Phase,turnId?:string}
+
+function clock(prev:TaskTime,e:ThreadEvent):TaskTime{
+  const active=e.state==='waiting'||!!e.state&&running(e.state)
+  return {startedAt:e.startedAt??prev.startedAt,
+    durationMs:active?undefined:e.durationMs??prev.durationMs}
+}
 
 function updateList(rows:Thread[], e:ThreadEvent) {
   return rows.map(t=>t.id===e.threadId ? {
-    ...t, state:e.state??t.state, snippet:e.item?.questions?.[0]?.question||e.item?.title||e.item?.text?.slice(-128)||t.snippet,
+    ...t,...clock(t,e), state:e.state??t.state, snippet:e.item?.questions?.[0]?.question||e.item?.title||e.item?.text?.slice(-128)||t.snippet,
     updatedAt:Date.now()/1000
   }:t)
 }
 function byTime(a:Thread,b:Thread){return b.updatedAt-a.updatedAt}
 
 export function useThreads(online:boolean) {
-  const [rows,setRows]=useState<Thread[]>([])
+  const [rows,setRows]=useState<Thread[]>(()=>client.recent?.threads||[])
+  useEffect(()=>client.subscribe(e=>{
+    if(e.event==='recent')setRows(prev=>prev.some(t=>!t.cachedAt)?prev:client.recent?.threads||[])
+  }),[])
   const [cursor,setCursor]=useState<string>()
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
@@ -134,7 +144,7 @@ export function useThreads(online:boolean) {
 
 function updateHistory(prev:History,e:ThreadEvent):History {
   const items=e.resolved?prev.items.filter(i=>i.requestId!==e.resolved):prev.items
-  return {...prev,revision:e.refresh&&!e.item&&!e.resolved?prev.revision:undefined,items:e.item?merge(items,[e.item]):items,
+  return {...prev,...clock(prev,e),revision:e.refresh&&!e.item&&!e.resolved?prev.revision:undefined,items:e.item?merge(items,[e.item]):items,
     state:e.state??prev.state,turnId:e.turnId??(e.refresh?prev.turnId:undefined)}
 }
 
@@ -169,19 +179,24 @@ export class HistoryCache {
 }
 
 export function useHistory(threadId:string, online:boolean, cache:HistoryCache) {
-  const [data,setData]=useState<History|undefined>(()=>cache.get(threadId))
+  const [data,setData]=useState<History|undefined>(()=>cache.get(threadId)??client.recent?.pages[threadId])
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   const [synced,setSynced]=useState(false)
   const paged=useRef(false)
   const latest=useRef(data)
+  useEffect(()=>client.subscribe(e=>{
+    if(e.event!=='recent'||latest.current&&!latest.current.cachedAt)return
+    latest.current=client.recent?.pages[threadId]
+    setData(latest.current)
+  }),[threadId])
   const loading=useRef<ThreadEvent[]|undefined>(undefined)
   const refetch=useRef<''|'check'|'full'>('')
   const lastEvent=useRef(0)
   const apply=useCallback((next:History)=>{
     latest.current=next
     setData(next)
-    if(!paged.current)cache.put(threadId,next)
+    if(!paged.current&&!next.cachedAt)cache.put(threadId,next)
   },[cache,threadId])
   const refresh=useCallback(async(cursor?:string,check=false)=>{
     if(!threadId||!online)return
@@ -244,7 +259,8 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
       const e=message as ThreadEvent
       lastEvent.current=Date.now()
       loading.current?.push(e)
-      if(latest.current||e.item)apply(updateHistory(latest.current??{items:[],state:e.state||'idle'},e))
+      if(latest.current&&!latest.current.cachedAt||e.item)apply(updateHistory(
+        latest.current&&!latest.current.cachedAt?latest.current:{items:[],state:e.state||'idle'},e))
       if((e.refresh||!latest.current||!e.item)&&!delayed)delayed=window.setTimeout(()=>{
         delayed=undefined
         if(loading.current&&!refetch.current)refetch.current='check'

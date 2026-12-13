@@ -153,7 +153,7 @@ final class RemoteControl {
     }
 
     private func broadcast(_ message: [String: Any]) {
-        for device in state.devices where device.online { links[device.id]?.send(message) }
+        for device in state.devices { links[device.id]?.send(message) }
     }
 
     private func persist() {
@@ -332,7 +332,7 @@ final class RemoteControl {
             return
         }
         idleCodex = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(10))
+            try? await Task.sleep(for: .seconds(45))
             if !Task.isCancelled, let self, !self.codex.hasStandaloneWork { self.codex.stop() }
         }
     }

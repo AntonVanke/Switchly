@@ -33,7 +33,23 @@ final class LocalPage extends WebViewClient {
             app.forget();
             return true;
         }
+        if ("switchly://chat-open".equals(uri.toString()) || "switchly://chat-close".equals(uri.toString())) {
+            app.photos.chatVisible("chat-open".equals(uri.getHost()));
+            return true;
+        }
+        if ("switchly://photos-close".equals(uri.toString())) {
+            app.photos.closeGallery();
+            return true;
+        }
         if (!request.hasGesture()) return true;
+        if ("switchly://photos".equals(uri.toString())) {
+            app.photos.openGallery(true);
+            return true;
+        }
+        if ("switchly://camera".equals(uri.toString())) {
+            app.photos.takePhoto();
+            return true;
+        }
         if ("switchly://updates".equals(uri.toString())) {
             app.checkForUpdates();
         } else if ("switchly://permissions".equals(uri.toString())) {
@@ -55,6 +71,10 @@ final class LocalPage extends WebViewClient {
         if (!"https".equals(uri.getScheme()) || !host.equals(uri.getEncodedAuthority())
                 || !"GET".equals(request.getMethod()) || path == null) return missing();
         String type;
+        if (!request.isForMainFrame() && path.matches("/local-photo/(thumb|full)/[0-9a-f-]{36}")) {
+            WebResourceResponse photo = app.photos.image(path);
+            return photo != null ? photo : missing();
+        }
         if (path.equals("/")) {
             path = "/index.html";
             type = "text/html";
@@ -73,7 +93,7 @@ final class LocalPage extends WebViewClient {
             HashMap<String, String> headers = new HashMap<>();
             String policy = "default-src 'none'; frame-src 'self'; script-src 'self'; "
                     + "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; manifest-src 'self'; "
-                    + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; connect-src wss://" + host + "/ws";
+                    + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; connect-src wss://" + host + "/ws https://" + host + "/local-photo/";
             if (path.equals("/preview.html")) {
                 policy = "sandbox allow-scripts; frame-ancestors https://" + host + "; default-src 'none'; "
                         + "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; "

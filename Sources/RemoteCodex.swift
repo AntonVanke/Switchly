@@ -49,6 +49,9 @@ final class RemoteCodex {
     private var attached: Set<String> = []
     private var releasing = [String: Task<Void, Never>]()
     var completedTurns = [String: String]()
+    var clocks = [String: RemoteTaskClock]()
+    private var following = Set<String>()
+    private var queueWorkers = [String: Task<Void, Never>]()
     private var configurations = [String: Object]()
     private var storedStatus: [String: (updated: Int, state: String)] = [:]
     private var nonProject: URL {
@@ -123,6 +126,10 @@ final class RemoteCodex {
         for task in releasing.values { task.cancel() }
         releasing.removeAll()
         completedTurns.removeAll()
+        clocks.removeAll()
+        queueWorkers.values.forEach { $0.cancel() }
+        queueWorkers.removeAll()
+        following.removeAll()
         configurations.removeAll()
         storedStatus.removeAll()
         tools.removeAll()
@@ -182,6 +189,9 @@ final class RemoteCodex {
         case "send":
             do { return try await send(session, params) }
             catch RemoteCodexError.occupied where params["queueSupported"] as? Bool == true {
+                if params["mode"] as? String == "follow" {
+                    return try await enqueue(session, params)
+                }
                 return ["occupied": true]
             }
         case "enqueue": return try await enqueue(session, params)
@@ -243,6 +253,7 @@ final class RemoteCodex {
             let status = desktopState(id) ?? liveState[id] ?? "idle"
             var change: Object = ["event": "thread", "threadId": id, "state": status, "refresh": true]
             change["turnId"] = turns[id]
+            addClock(to: &change, thread: id)
             emit(change)
         }
         for id in before.keys where snapshots[id] == nil {
@@ -291,6 +302,7 @@ final class RemoteCodex {
                 "project": project?.name ?? "", "state": state(for: thread),
                 "snippet": preview, "updatedAt": thread["updatedAt"] as? Int ?? 0
             ]
+            addClock(to: &row, thread: id)
             if let project, !dir.isEmpty {
                 workspaces[dir] = serverProjects.contains(where: { $0.id == project.id }) ? project.id : ""
                 row["cwd"] = dir
@@ -305,6 +317,17 @@ final class RemoteCodex {
             page["revision"] = revision
         }
         return page
+    }
+
+    func addClock(to message: inout Object, thread id: String) {
+        let desktop = observed[id]
+        let expected = turns[id] ?? desktop?.turn
+        let service = clocks[id].flatMap { expected == nil || $0.id == expected ? $0 : nil }
+        let useDesktop = desktop?.turn == expected
+        message["startedAt"] = (useDesktop ? desktop?.startedAt : nil) ?? service?.start
+        if turns[id] == nil {
+            message["durationMs"] = (useDesktop ? desktop?.durationMs : nil) ?? service?.duration
+        }
     }
 
     private func state(for thread: Object, latest: Object? = nil) -> String {
@@ -383,6 +406,9 @@ final class RemoteCodex {
         }
         if completedTurns[id] != turn {
             turns[id] = turn
+            if let raw = response["turn"] as? Object {
+                clocks[id] = RemoteTaskClock(raw, prior: clocks[id], fallback: Date().timeIntervalSince1970)
+            }
             liveState[id] = "running"
         }
         return turn
@@ -433,6 +459,9 @@ final class RemoteCodex {
                 var args: Object = ["threadId": id, "limit": 100, "sortDirection": "desc"]
                 args["cursor"] = params["cursor"] as? String
                 if timeline == nil || attached.contains(id) { latest = try await latestTurn(session, id) }
+                else if first, timeline?.startedAt == nil, clocks[id]?.id != timeline?.turn || clocks[id] == nil {
+                    latest = try? await latestTurn(session, id, timeout: .seconds(4))
+                }
                 let result = try await session.call("thread/items/list", args)
                 raw = (result["data"] as? [Object] ?? []).reversed().compactMap { entry in
                     guard let row = entry["item"] as? Object else { return nil }
@@ -462,6 +491,9 @@ final class RemoteCodex {
             if raw.count < 180 && !raw.contains(where: { $0["type"] as? String == "imageGeneration" }) {
                 firstPages[id] = (raw, page["cursor"] as? String)
             } else { firstPages[id] = nil }
+        }
+        if first, let latest, turns[id] == nil || latest["id"] as? String == turns[id] {
+            clocks[id] = RemoteTaskClock(latest, prior: clocks[id])
         }
         var current = state(for: thread, latest: latest)
         if attached.contains(id), releasing[id] == nil, latest?["status"] as? String == "inProgress",
@@ -517,7 +549,11 @@ final class RemoteCodex {
         page["turnId"] = turns[id]
         if first {
             let options = configurations[id]
+            addClock(to: &page, thread: id)
             page["canQueue"] = true
+            let steerTurn = turns[id] ?? (sharedDaemon && timeline?.open == true ? timeline?.turn : nil)
+            page["canSteer"] = steerTurn != nil
+            page["steerTurnId"] = steerTurn
             page["queued"] = queued[id]
             page["model"] = timeline?.model ?? options?["model"] as? String
             page["fast"] = timeline?.fast ?? options?["fast"] as? Bool
@@ -638,9 +674,13 @@ final class RemoteCodex {
                 try await attach(session, id)
                 if latest?["status"] as? String == "inProgress" { turns[id] = latest?["id"] as? String }
             }
+            if params["mode"] as? String == "steer", turns[id] == nil || params["expectedTurnId"] == nil {
+                throw RemoteCodexError.detail("原任务已结束，请核对后再发送")
+            }
             if let expected = params["expectedTurnId"] as? String, turns[id] != expected {
                 throw RemoteCodexError.detail("原任务已更新，请核对后再发送")
             }
+            if turns[id] != nil, params["mode"] as? String == "follow" { throw RemoteCodexError.occupied }
             inputs = try messageInputs(params)
         } else {
             inputs = try messageInputs(params)
@@ -684,6 +724,7 @@ final class RemoteCodex {
 extension RemoteCodex {
     private func updateQueue(_ id: String, _ ids: [String]) {
         guard (queued[id] ?? []) != ids else { return }
+        for token in queued[id] ?? [] where !ids.contains(token) { following.remove(token) }
         queued[id] = ids.isEmpty ? nil : ids
         changed(id)
         emit(["event": "thread", "threadId": id, "refresh": true])
@@ -716,10 +757,35 @@ extension RemoteCodex {
             throw RemoteCodexError.detail("请在 Mac 核对队列后再发送")
         }
         updateQueue(id, (queued[id] ?? []) + [token])
+        if params["mode"] as? String == "follow" {
+            following.insert(token)
+            followQueue(session, id)
+        }
         return ["threadId": id, "queued": token]
     }
 
-    private func queuedAction(_ session: RemoteCodexSession, _ params: Object) async throws -> Object {
+    // Only start a submission we just queued, and only while it still heads the server queue.
+    private func followQueue(_ session: RemoteCodexSession, _ id: String) {
+        guard queueWorkers[id] == nil else { return }
+        queueWorkers[id] = Task { [weak self, weak session] in
+            var delay = 1
+            defer { if !Task.isCancelled { self?.queueWorkers[id] = nil } }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard let self, let session, self.connection === session, let token = self.queued[id]?.first(where: self.following.contains) else { return }
+                delay = min(15, delay * 2)
+                if self.turns[id] != nil || self.sending.contains(id) || self.prompts.values.contains(where: { $0.thread == id }) ||
+                    self.cards.values.contains(where: { $0.thread == id }) { continue }
+                do {
+                    let result = try await self.queuedAction(session, ["threadId": id, "token": token, "action": "start"], automatic: true)
+                    if !result.isEmpty { delay = 1 }
+                } catch RemoteCodexError.occupied { continue }
+                catch { return }
+            }
+        }
+    }
+
+    private func queuedAction(_ session: RemoteCodexSession, _ params: Object, automatic: Bool = false) async throws -> Object {
         let id = try validatedID(params)
         guard let token = params["token"] as? String, queued[id]?.contains(token) == true else {
             throw RemoteCodexError.detail("队列已更新，请查看原对话")
@@ -735,10 +801,12 @@ extension RemoteCodex {
         }
         guard params["action"] as? String == "start", turns[id] == nil,
               try await pendingQueue(session, id).first == token else {
+            if automatic { return [:] }
             throw RemoteCodexError.detail("前面还有任务，请等待原对话执行")
         }
         let previous = try await latestTurn(session, id)
         guard previous?["status"] as? String != "inProgress" else {
+            if automatic { return [:] }
             throw RemoteCodexError.detail("原任务仍在执行")
         }
         let completed = completedTurns[id]

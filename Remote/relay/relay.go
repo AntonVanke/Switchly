@@ -29,17 +29,23 @@ type relay struct {
 	bandwidth *rate.Limiter
 	heartbeat time.Duration
 	idle      time.Duration
+	store     snapshots
 }
 
 type room struct {
-	refs  int // Protected by relay.mu to keep all socket I/O outside the global lock.
-	mu    sync.Mutex
-	peers [2]*websocket.Conn
+	refs          int // Protected by relay.mu to keep all socket I/O outside the global lock.
+	mu            sync.Mutex
+	peers         [2]*websocket.Conn
+	resume        [2]string
+	channel       string
+	store         *snapshots
+	readSnapshots bool
 }
 
 func newRelay(maxConnections int) *relay {
 	return &relay{
 		rooms:     make(map[string]*room),
+		store:     snapshots{entries: make(map[string]*cachedPage), budget: 16 << 20, ttl: 30 * time.Minute},
 		slots:     make(chan struct{}, maxConnections),
 		upgrades:  rate.NewLimiter(32, 128),
 		bandwidth: rate.NewLimiter(16<<20, 4*maxFrame),
@@ -53,7 +59,7 @@ func (h *relay) acquire(channel string) (*room, func()) {
 	defer h.mu.Unlock()
 	r := h.rooms[channel]
 	if r == nil {
-		r = &room{}
+		r = &room{channel: channel, store: &h.store}
 		h.rooms[channel] = r
 	}
 	r.refs++
@@ -73,45 +79,63 @@ func reject(ws *websocket.Conn, code int, reason string) {
 
 func status(ws *websocket.Conn, online bool) bool {
 	ws.SetWriteDeadline(time.Now().Add(4 * time.Second))
-	if err := ws.WriteJSON(map[string]any{"type": "peer", "online": online}); err != nil {
+	if err := ws.WriteJSON(map[string]any{"type": "peer", "online": online, "snapshots": 1}); err != nil {
 		ws.Close()
 		return false
 	}
 	return true
 }
 
-func (r *room) join(role int, ws *websocket.Conn) bool {
+func (r *room) join(role int, ws *websocket.Conn, resume string, snapshots bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.peers[role] != nil {
-		reject(ws, 4009, "role occupied")
-		return false
+	if prev := r.peers[role]; prev != nil {
+		if resume == "" || r.resume[role] != resume {
+			reject(ws, 4009, "role occupied")
+			return false
+		}
+		prev.Close()
 	}
 	other := r.peers[1-role]
 	if !status(ws, other != nil) {
 		return false
 	}
 	r.peers[role] = ws
+	r.resume[role] = resume
+	if role == phone {
+		r.readSnapshots = snapshots
+		r.sendSnapshot()
+	}
 	if other != nil {
 		status(other, true)
 	}
 	return true
 }
 
-func (r *room) leave(role int) {
+func (r *room) leave(role int, ws *websocket.Conn) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.peers[role] != ws {
+		return
+	}
 	r.peers[role] = nil
+	r.resume[role] = ""
 	if other := r.peers[1-role]; other != nil {
 		status(other, false)
+		if role == mac {
+			r.sendSnapshot()
+		}
 	}
 }
 
 // Serialize status changes and binary messages per pair. Streaming bounds memory
 // and applies backpressure to the sender even for large encrypted attachments.
-func (r *room) forward(role int, src io.Reader, limit *rate.Limiter, buf []byte) bool {
+func (r *room) forward(role int, ws *websocket.Conn, src io.Reader, limit *rate.Limiter, buf []byte) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.peers[role] != ws {
+		return false
+	}
 	other := r.peers[1-role]
 	if other == nil {
 		return true
@@ -186,9 +210,12 @@ func (h *relay) connect(w http.ResponseWriter, req *http.Request, authorized boo
 	ws.SetReadDeadline(time.Now().Add(8 * time.Second))
 	ws.SetReadLimit(1024)
 	kind, data, err := ws.ReadMessage()
-	var hello struct{ Role, Channel string }
+	var hello struct {
+		Role, Channel, Resume string
+		Snapshots             int
+	}
 	if err != nil || kind != websocket.TextMessage || json.Unmarshal(data, &hello) != nil ||
-		!channelPattern.MatchString(hello.Channel) || (hello.Role != "phone" && hello.Role != "mac") {
+		!channelPattern.MatchString(hello.Channel) || (hello.Resume != "" && !channelPattern.MatchString(hello.Resume)) || (hello.Role != "phone" && hello.Role != "mac") {
 		reject(ws, websocket.ClosePolicyViolation, "invalid handshake")
 		return
 	}
@@ -202,10 +229,10 @@ func (h *relay) connect(w http.ResponseWriter, req *http.Request, authorized boo
 	}
 	r, release := h.acquire(hello.Channel)
 	defer release()
-	if !r.join(role, ws) {
+	if !r.join(role, ws, hello.Resume, hello.Snapshots == 1) {
 		return
 	}
-	defer r.leave(role)
+	defer r.leave(role, ws)
 	ws.SetReadLimit(maxFrame)
 	// Gorilla dispatches pong handlers on the reader, including between fragments.
 	// A pong during an upload must not shorten its frame deadline.
@@ -227,6 +254,13 @@ func (h *relay) connect(w http.ResponseWriter, req *http.Request, authorized boo
 		if err != nil {
 			return
 		}
+		if kind == websocket.TextMessage && role == mac && hello.Snapshots == 1 {
+			if !messages.Allow() || !r.control(ws, src, h.bandwidth) {
+				reject(ws, websocket.CloseUnsupportedData, "invalid snapshot")
+				return
+			}
+			continue
+		}
 		if kind != websocket.BinaryMessage {
 			reject(ws, websocket.CloseUnsupportedData, "expected binary")
 			return
@@ -240,7 +274,7 @@ func (h *relay) connect(w http.ResponseWriter, req *http.Request, authorized boo
 		}
 		transferring = true
 		ws.SetReadDeadline(time.Now().Add(transferLimit))
-		if !r.forward(role, src, h.bandwidth, buf) {
+		if !r.forward(role, ws, src, h.bandwidth, buf) {
 			return
 		}
 		transferring = false

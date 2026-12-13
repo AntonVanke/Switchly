@@ -1,5 +1,6 @@
 import {CircleAlert,Command,FilePenLine,FileText,Images,ListChecks,Monitor,Search,Terminal} from 'lucide-react'
 import {toggleOperation} from './motion'
+import {Elapsed} from './Elapsed'
 import {Gallery} from './Media'
 import {Code} from './Code'
 import {Status,type Selection} from './Conversations'
@@ -75,7 +76,9 @@ export function Activity({state,host,connection,device,close,target,history,mode
   return <Sheet title="活动详情" close={close}>
     <div className="spread">
       {history&&<b><Status state={state}/></b>}
-      {!!target.updatedAt&&<span className="sm muted">{shortTime(target.updatedAt)}</span>}
+      {history&&(history.startedAt||history.durationMs!=null)
+        ?<Elapsed task={history} ticking={!history.cachedAt&&['running','thinking','reconnecting','waiting','approval'].includes(state)}/>
+        :!!target.updatedAt&&<span className="sm muted">{shortTime(target.updatedAt)}</span>}
     </div>
     <div className="row details activityInfo">
       <span className="txt">{target.snippet||target.title}</span>

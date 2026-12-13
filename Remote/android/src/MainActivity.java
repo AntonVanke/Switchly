@@ -32,6 +32,7 @@ public final class MainActivity extends Activity {
     private static final int SCAN = 1, FILES = 2, INITIAL_CAMERA = 3;
     private UpdateCheck updates;
     private WebView page;
+    PhonePhotos photos;
     private Boolean pageDark;
     private ValueCallback<Uri[]> files;
     private final ConnectivityManager.NetworkCallback network = new ConnectivityManager.NetworkCallback() {
@@ -51,6 +52,7 @@ public final class MainActivity extends Activity {
             });
         }
         page = new WebView(this);
+        photos = new PhonePhotos(this,page);
         page.setSaveEnabled(false);
         page.setImportantForAutofill(WebView.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         WebSettings settings = page.getSettings();
@@ -111,6 +113,8 @@ public final class MainActivity extends Activity {
     }
 
     private void open(String relay, String fragment) {
+        photos.chatVisible(false);
+        photos.closeGallery();
         updateBars(null);
         page.setWebViewClient(new LocalPage(this, relay));
         page.loadUrl("https://" + relay + "/" + fragment);
@@ -186,6 +190,12 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == PhonePhotos.ACCESS) { photos.openGallery(false); return; }
+        if (request == PhonePhotos.CAMERA) {
+            if (canScan()) photos.takePhoto();
+            else notice("请在系统设置中允许相机权限");
+            return;
+        }
         if (request != SCAN) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) scan();
         else notice("未开启相机，可粘贴配对链接");
@@ -210,6 +220,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PhonePhotos.CAPTURE) { photos.captured(result == RESULT_OK); return; }
         if (request == SCAN && result == RESULT_OK) confirm(data.getStringExtra("link"));
         if (request != FILES || files == null) return;
         ArrayList<Uri> selected = new ArrayList<>();
@@ -243,6 +254,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        photos.start();
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network);
     }
 
@@ -260,10 +272,12 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
+        photos.stop();
         super.onStop();
     }
 
     @Override protected void onDestroy() {
+        photos.destroy();
         updates.close();
         if (files != null) files.onReceiveValue(null);
         ((FrameLayout)page.getParent()).removeView(page);

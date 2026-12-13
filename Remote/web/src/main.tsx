@@ -3,7 +3,8 @@ import {createRoot} from 'react-dom/client'
 import {ArrowLeftRight,Camera,Download,ChartNoAxesColumn,ChevronDown,CloudOff,Folder,ImageMinus,MessagesSquare,Monitor,Moon,RefreshCw,ScanLine,Settings2,Sun,Unlink,Wifi} from 'lucide-react'
 import {client} from './transport'
 import {type Accounts, type Draft, type Options, HistoryCache,useQuery,useThreads} from './data'
-import {Problem,Row,Sheet,errorText} from './ui'
+import type {SendMode} from './sendMode'
+import {Problem,Row,Sheet,Segments,errorText} from './ui'
 import {Conversations,newSelection,type Selection} from './Conversations'
 import {Chat} from './Chat'
 import {Avatar,AccountPage} from './Accounts'
@@ -112,12 +113,26 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
   const [drafts]=useState(()=>new Map<string,Draft>())
   const [,redraw]=useState(0)
   const [draftIssues]=useState(()=>new Map<string,string>())
+  const [mode,setMode]=useState<SendMode>(()=>localStorage.getItem('switchly:sendMode')==='steer'?'steer':'follow')
   const [imageStatus,setImageStatus]=useState('')
   const [cache]=useState(()=>new HistoryCache())
+  const [cachedAt,setCachedAt]=useState(client.recent?.savedAt)
+  useEffect(()=>client.subscribe(e=>{if(e.event==='recent')setCachedAt(client.recent?.savedAt)}),[])
   const [issue,setIssue]=useState('')
   const [unlinking,setUnlinking]=useState(false)
   const draftsKey=target?.id||'new:'+(target?.cwd||'')
   const editing=!!target
+  const navigated=useRef(false)
+  useEffect(()=>{
+    let mounted=true
+    void local?.lastEditor().then(last=>{
+      if(!last||!mounted||navigated.current)return
+      drafts.set(last.name,last.draft)
+      if(!history.state?.chat)history.pushState({chat:true},'')
+      setTarget(last.target)
+    }).catch(()=>{})
+    return ()=>{mounted=false}
+  },[local,drafts])
   useEffect(()=>{
     if(!editing||drafts.has(draftsKey))return
     let current=true
@@ -161,12 +176,16 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
   const account=users.value?.accounts.find(a=>a.current)
   const remaining=account?.quotas['7d']?.remaining
   const host=users.value?.host||'Mac'
-  const go=(page:number)=>{setShow('');setTarget(undefined);setTab(page);setScope(undefined)}
+  const go=(page:number)=>{navigated.current=true;setShow('');setTarget(undefined);setTab(page);setScope(undefined)}
   const open=(s:Selection)=>{
+    navigated.current=true
+    void local?.rememberEditor(s).catch(()=>{})
     if(!target||leaving)history.pushState({chat:true},'')
     setLeaving(false);setShow('');setTarget(s)
   }
   const leave=()=>{
+    navigated.current=true
+    void local?.rememberEditor().catch(()=>{})
     setShow('')
     if(reducedMotion.matches)setTarget(undefined)
     else setLeaving(true)
@@ -200,7 +219,7 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
   }
   const projects=Array.from(new Map(threads.rows.filter(t=>t.project&&t.cwd).map(t=>[t.cwd!,t.project])).entries())
   return <main className="base">
-    {!online&&<button className="notice" onClick={device}><CloudOff/>{connection[status]}</button>}
+    {!online&&<button className="notice" onClick={device}><CloudOff/>{connection[status]}{cachedAt&&' · 缓存于 '+new Date(cachedAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})}</button>}
     <div className={'deck'+(target?leaving?' leaving':' inChat':'')}>
       <div className="base homeScreen" inert={!!target&&!leaving}>
         <div className="spread top">
@@ -218,13 +237,20 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
             <Row icon={ArrowLeftRight} title="额度耗尽后切换并继续" desc="仅在执行中的任务因额度中断时" checked={users.value?.autoSwitch??false} disabled={!online||!users.value||users.busy}
               onClick={()=>users.run('settings',{autoSwitch:!users.value?.autoSwitch})}/>
             {users.error&&<Problem message={users.error} retry={()=>void users.run()}/>}
+            <h2 className="sub">发送方式</h2>
+            <Segments options={['跟随','引导']} current={mode==='follow'?0:1} select={i=>{
+              const next=i?'steer':'follow'
+              setMode(next)
+              localStorage.setItem('switchly:sendMode',next)
+            }}/>
+            <div className="details modeHint">{mode==='follow'?'当前任务结束后发送':'立即补充当前任务的指令'}</div>
             <h2 className="sub">显示</h2>
             <Row icon={dark?Moon:Sun} title="深色模式" checked={dark} onClick={toggleTheme}/>
             <Row icon={ImageMinus} title="清理图片缓存" desc={imageStatus} onClick={clearImages}/>
             {androidApp&&<>
               <h2 className="sub">应用</h2>
               <Row icon={Download} title="检查更新" desc={latest?'新版本 '+latest:'当前版本 '+installed} onClick={checkForUpdates}/>
-              <Row icon={Camera} title="相机权限" desc="扫码配对" onClick={()=>location.assign('switchly://permissions')}/>
+              <Row icon={Camera} title="相机与照片权限" onClick={()=>location.assign('switchly://permissions')}/>
             </>}
             <h2 className="sub">配对</h2>
             <Row icon={Unlink} title="解除配对" onClick={()=>setShow('confirm')}/>
@@ -235,7 +261,7 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
         </button>)}</nav>
       </div>
       {target&&drafts.has(draftsKey)&&<div className="base chatScreen" inert={leaving}>
-        <Chat key={draftsKey} target={selected?{...selected,sentFrom:target.sentFrom}:target} cache={cache} options={options} online={online} back={back} open={open} refresh={()=>void threads.refresh()}
+        <Chat key={draftsKey} mode={mode} target={selected?{...selected,sentFrom:target.sentFrom}:target} cache={cache} options={options} online={online} back={back} open={open} refresh={()=>void threads.refresh()}
           host={host} connection={connection[status]} device={device}
           draft={drafts.get(draftsKey)!} change={changeDraft} draftError={draftIssues.get(draftsKey)}/>
       </div>}

@@ -1,4 +1,5 @@
 import {DeviceStorage} from './storage.ts'
+import type {History,Thread} from './data.ts'
 
 type Message = Record<string, any>
 type Status = 'unpaired'|'connecting'|'offline'|'waiting'|'online'|'duplicate'|'error'
@@ -59,9 +60,41 @@ class Session {
   }
 }
 
+type Recent={savedAt:number,threads:Thread[],pages:Record<string,History>}
+const snapshotLifetime=30*60*1000
+
+export async function openRecent(secret:CryptoKey,channel:string,data:string):Promise<Recent|undefined>{
+  if(typeof data!=='string'||data.length>131072)return
+  const bytes=Uint8Array.from(atob(data),v=>v.charCodeAt(0))
+  const key=await crypto.subtle.importKey('raw',await sign(secret,5),'AES-GCM',false,['decrypt'])
+  const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12),
+    additionalData:enc.encode('switchly.snapshot.v1/'+channel)},key,bytes.slice(12))
+  const result=JSON.parse(dec.decode(clear))
+  const savedAt=result.savedAt,age=Date.now()-savedAt
+  if(result.version!==1||!Number.isSafeInteger(savedAt)||age < -60000||age>=snapshotLifetime)return
+  const pages:Record<string,History>=Object.create(null)
+  for(const [id,page] of Object.entries(result.pages) as [string,History][]){
+    const items=page.items.filter(i=>i.kind==='assistant'||i.kind==='user')
+      .map(({id,kind,text})=>({id,kind,text}))
+    pages[id]={items,state:page.state,project:page.project,cachedAt:savedAt}
+  }
+  const threads:Thread[]=result.threads.map(({id,state,project,title,updatedAt}:Thread)=>
+    ({id,state,project,title,updatedAt,cachedAt:savedAt,snippet:pages[id]?.items.at(-1)?.text.slice(-90)}))
+  return {savedAt,pages,threads}
+}
+
 class RemoteClient {
   status:Status='unpaired'
   local?:DeviceStorage
+  recent?:Recent
+  private expire?:number
+  private readonly resumeID=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('')
+  private updateRecent(recent?:Recent){
+    clearTimeout(this.expire)
+    this.recent=recent
+    if(recent)this.expire=window.setTimeout(()=>this.updateRecent(),recent.savedAt+snapshotLifetime-Date.now())
+    this.emit({event:'recent'})
+  }
   private ws?:WebSocket
   private active?:Session
   private generation=0
@@ -92,6 +125,7 @@ class RemoteClient {
     this.disconnect()
     const local=this.local
     this.local=undefined
+    this.updateRecent()
     await keyStore(null)
     await local?.remove().catch(()=>{})
     if(navigator.userAgent.includes('SwitchlyAndroid/'))location.assign('switchly://unpaired')
@@ -99,16 +133,17 @@ class RemoteClient {
   }
   resume(){
     if(document.hidden)return
-    if(this.status==='offline'||(this.status==='waiting'&&Date.now()-this.lastReceived>15000)){
+    if(this.status==='offline'||this.status==='duplicate'||(this.status==='waiting'&&Date.now()-this.lastReceived>30000)){
       void this.connect()
     }else if(this.status==='online'&&Date.now()-this.lastReceived>3000)this.probe()
   }
   private probe(){
     const s=this.active
-    if(!s||this.probing)return
+    if(!s||this.probing||(this.ws?.bufferedAmount||0)>128*1024)return
     this.probing=s
     const start=Date.now()
-    void this.request('ping',{},6000).catch(()=>{
+    const transferring=this.waiting.size>0
+    void this.request('ping',{},transferring?28000:9000).catch(()=>{
       if(this.active===s&&this.lastReceived<=start)void this.connect()
     }).finally(()=>{if(this.probing===s)this.probing=undefined})
   }
@@ -124,7 +159,7 @@ class RemoteClient {
     const previous=await keyStore()
     const local=await DeviceStorage.create(secret)
     const old=this.local??(previous?await DeviceStorage.create(previous):undefined)
-    if(old&&local.id!==old.id)await old.remove().catch(()=>{})
+    if(old&&local.id!==old.id){this.updateRecent();await old.remove().catch(()=>{})}
     this.local=local
     await keyStore(secret)
     await this.connect()
@@ -142,24 +177,30 @@ class RemoteClient {
     try{
       const secret=await keyStore()
       if(epoch!==this.generation)return
-      if(!secret){this.local=undefined;this.set('unpaired');return}
+      if(!secret){this.local=undefined;this.updateRecent();this.set('unpaired');return}
       const local=await DeviceStorage.create(secret)
       if(epoch!==this.generation)return
-      if(this.local?.id!==local.id)this.local=local
+      if(this.local?.id!==local.id){this.updateRecent();this.local=local}
       const channel=Array.from(new Uint8Array(await sign(secret,0)),x=>x.toString(16).padStart(2,'0')).join('')
       if(epoch!==this.generation)return
       const socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws')
       this.ws=socket;socket.binaryType='arraybuffer'
       const valid=()=>epoch===this.generation&&this.ws===socket
       const timeout=window.setTimeout(()=>{if(valid()&&this.status==='connecting')void this.connect()},12000)
-      socket.onopen=()=>{if(valid())socket.send(JSON.stringify({role:'phone',channel}))}
+      socket.onopen=()=>{if(valid())socket.send(JSON.stringify({role:'phone',channel,snapshots:1,resume:this.resumeID}))}
       let receiving=Promise.resolve()
       const receive=async(data:string|ArrayBuffer)=>{
         if(!valid())return
         if(typeof data==='string'){
           const msg=JSON.parse(data)
+          if(msg.type==='snapshot'){
+            const page=await openRecent(secret,channel,msg.data).catch(()=>undefined)
+            if(page&&valid()&&this.status!=='online'&&page.savedAt>(this.recent?.savedAt??0))this.updateRecent(page)
+            return
+          }
           if(msg.type!=='peer')return
           this.lastReceived=Date.now()
+          this.retry=0
           clearTimeout(timeout);clearInterval(this.heartbeat);this.invalidate()
           this.set('waiting')
           if(msg.online){

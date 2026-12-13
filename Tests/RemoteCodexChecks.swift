@@ -83,6 +83,7 @@ struct RemoteCodexChecks {
             case "thread/unsubscribe":
                 precondition(local && subscribed && p["threadId"] as? String == thread)
                 subscribed = false
+                queueStarted = false
                 try write(["id": id, "result": ["status": "unsubscribed"]])
                 try write(["method": "thread/closed", "params": ["threadId": thread]])
                 try Data().write(to: URL(fileURLWithPath: "released"))
@@ -212,6 +213,7 @@ struct RemoteCodexChecks {
         precondition(bytes == Data("test".utf8))
         try activityMetadata()
         try await media(scratch)
+        try await missingScreenshots(scratch)
         try await releaseFixture(scratch)
         try await queueFixture(scratch)
         try groupedReplies()
@@ -295,7 +297,11 @@ struct RemoteCodexChecks {
         precondition(blocked["occupied"] as? Bool == true)
         let initial = try await call("thread")
         precondition(initial["canQueue"] as? Bool == true && initial["queued"] == nil)
-        let token = try await call("enqueue", ["text":"补充"])["queued"] as! String
+        let follow = try await call("send", ["text":"补充","queueSupported":true,"mode":"follow"])
+        guard let token = follow["queued"] as? String, follow["occupied"] == nil else {
+            print("FAIL: a completed conversation kept open on desktop still needs two sends")
+            exit(1)
+        }
         let page = try await call("thread")
         precondition(page["queued"] as? [String] == [token])
         do {
@@ -312,6 +318,52 @@ struct RemoteCodexChecks {
         try await waitForRelease(in: folder)
         let finished = try await call("thread")
         precondition(!bridge.hasStandaloneWork && finished["queued"] == nil)
+        _ = try await call("enqueue", ["text":"跟随", "mode":"follow"])
+        for _ in 0..<70 where bridge.turns[thread] == nil { try await Task.sleep(for: .milliseconds(50)) }
+        precondition(bridge.turns[thread] == turn, "follow did not start after the desktop released the chat")
+        _ = try await call("stop", ["turnId":turn])
+        try await waitForRelease(in: folder)
+    }
+
+    @MainActor private static func missingScreenshots(_ root: URL) async throws {
+        let home = root.appendingPathComponent("photos")
+        let sessions = home.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let file = sessions.appendingPathComponent("rollout-test-\(thread).jsonl")
+        var db: OpaquePointer?
+        precondition(sqlite3_open(home.appendingPathComponent("state_5.sqlite").path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let sql = """
+        CREATE TABLE threads(id,rollout_path,originator,thread_source,archived);
+        INSERT INTO threads VALUES('\(thread)','\(file.path.replacingOccurrences(of: "'", with: "''"))','Codex Desktop','user',0);
+        """
+        precondition(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        let image = try Data(contentsOf: URL(fileURLWithPath: "Remote/web/public/icon-192.png"))
+        let uri = "data:image/png;base64," + image.base64EncodedString()
+        let content: [Object] = [["type":"input_image","image_url":"data:image/png;base64,YQ=="],
+                                  ["type":"input_image","image_url":uri]]
+        let attachments: [Object] = [["type":"image","fileId":"expired"],
+                                      ["type":"local_image","path":home.appendingPathComponent("deleted.png").path]]
+        let payload: Object = ["type":"message","role":"user","content":content]
+        let event: Object = ["type":"item_completed","item":["type":"UserMessage","id":"msg-photo","content":attachments]]
+        let next = try JSONSerialization.data(withJSONObject:["type":"event_msg","payload":event]) + [10]
+        let preceding = try JSONSerialization.data(withJSONObject:["type":"response_item","payload":payload]) + [10]
+        try (Data(repeating:32,count:2_100_000) + [10] + preceding + next).write(to:file)
+        let res = RemoteCodexResources(home:home)
+        func token(_ id:String) -> String {
+            let message = RemoteCodexContent.userMessage(["content":attachments], id:id, thread:thread, resources:res)[0]
+            return (message["attachments"] as! [Object])[1]["resource"] as! String
+        }
+        let key = token("msg-photo")
+        let result = try? await res.fetch(["threadId":thread,"key":key,"full":true])
+        guard result?["src"] as? String == uri else {
+            print("FAIL: original screenshot disappeared after macOS cleaned up the temporary file")
+            exit(1)
+        }
+        let unrelated = try? await res.fetch(["threadId":UUID().uuidString,"key":key])
+        let wrong = try? await res.fetch(["threadId":thread,"key":token("unrelated")])
+        precondition(unrelated == nil && wrong == nil)
+        print("Embedded image recovery and thread isolation passed")
     }
 
     @MainActor static func desktopFixture(_ root: URL, active: Bool) async throws {
@@ -524,7 +576,8 @@ struct RemoteCodexChecks {
                                "collaboration_mode": ["settings": nested]]
         try feed("response_item", ["type": "turn_context", "model": "private"])
         precondition(timeline.model == nil && timeline.revision == 0)
-        try feed("event_msg", ["type":"task_started", "turn_id": "sample"])
+        try feed("event_msg", ["type":"task_started", "turn_id": "sample", "started_at":1_800_000_000])
+        precondition(timeline.startedAt == 1_800_000_000 && timeline.durationMs == nil)
         try feed("turn_context", context)
         precondition(timeline.open && timeline.turn == "sample" && timeline.state == "running")
         precondition(timeline.model == "example" && timeline.depth == "high" && timeline.fast == true)
@@ -550,8 +603,13 @@ struct RemoteCodexChecks {
         precondition((patch["detail"] as! String).contains("+ok"))
         let json = try JSONSerialization.data(withJSONObject:timeline.items)
         precondition(!String(decoding:json,as:UTF8.self).contains("private"))
-        try feed("event_msg", ["type":"task_complete", "turn_id":"sample"])
+        try feed("event_msg", ["type":"task_complete", "turn_id":"other", "duration_ms":38])
+        precondition(timeline.open && timeline.durationMs == nil)
+        try feed("event_msg", ["type":"task_complete", "turn_id":"sample", "duration_ms":75_321])
+        precondition(timeline.durationMs == 75_321)
         precondition(timeline.state == "idle" && timeline.revision == end && timeline.model == "new")
-        print("Synthetic activity metadata checks passed")
+        try feed("event_msg", ["type":"task_started", "turn_id":"next", "started_at":1_800_000_100_000 as Int64])
+        precondition(timeline.durationMs == nil && timeline.startedAt == 1_800_000_100)
+        print("Synthetic activity metadata and task clock checks passed")
     }
 }

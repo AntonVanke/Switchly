@@ -28,6 +28,10 @@ func relayURL(t *testing.T, token string, hub *relay) string {
 
 func connect(t *testing.T, url, role, channel, token string) *websocket.Conn {
 	t.Helper()
+	return client(t, url, role, channel, token, "", 0)
+}
+func client(t *testing.T, url, role, channel, token, resume string, version int) *websocket.Conn {
+	t.Helper()
 	h := http.Header{}
 	if role == "phone" {
 		h.Set("Origin", origin)
@@ -42,7 +46,7 @@ func connect(t *testing.T, url, role, channel, token string) *websocket.Conn {
 	t.Cleanup(func() { c.Close() })
 	c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	c.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if err := c.WriteJSON(map[string]string{"role": role, "channel": channel}); err != nil {
+	if err := c.WriteJSON(map[string]any{"role": role, "channel": channel, "resume": resume, "snapshots": version}); err != nil {
 		t.Fatal(err)
 	}
 	return c

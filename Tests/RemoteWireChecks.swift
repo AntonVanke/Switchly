@@ -28,7 +28,26 @@ struct RemoteWireChecks {
         _ = mac.start()
         precondition((try? mac.authenticate(auth)) == nil)
         precondition((try? mac.open(frame)) == nil)
-        print("Remote encryption, replay and integrity checks passed")
+        var recent = RemoteRecent()
+        let id = UUID().uuidString
+        let records: [[String: Any]] = [
+            ["id":"m1", "kind":"user","text":"draft accepted", "attachments":[["resource":"private"]]],
+            ["id":"m2", "kind":"question","text":"private","requestId":"private"],
+            ["id":"m3", "kind":"assistant","text":"ok","src":"private"]
+        ]
+        precondition(recent.record(method:"thread",params:["threadId":id],result:["items":records]))
+        precondition(recent.record(method:"thread",params:["threadId":id],result:[
+            "order":["m1","m2","m3"],"items":[["id":"m3","kind":"assistant","text":"changed"]]
+        ]))
+        let data = try recent.encode()!
+        let readable = String(decoding:data,as:UTF8.self)
+        precondition(readable.contains("draft accepted") && readable.contains("changed") && !readable.contains("private"))
+        let envelope = try mac.snapshot(data)
+        let other = try mac.snapshot(data)
+        precondition(envelope != other && !envelope.contains("draft accepted"))
+        let duplicate = try recent.encode()
+        precondition(duplicate == nil)
+        print("Remote encryption, replay, snapshot filtering and integrity checks passed")
         if CommandLine.arguments.count == 2 {
             let port = Int(CommandLine.arguments[1])!
             let bridge = RemoteConnection()

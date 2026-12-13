@@ -1,10 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.antonvanke.switchly"
-    android:versionCode="42" android:versionName="0.25.2">
+    android:versionCode="43" android:versionName="0.26.0">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
@@ -12,6 +15,8 @@
         android:allowBackup="false" android:dataExtractionRules="@xml/backup"
         android:usesCleartextTraffic="false" android:theme="@style/Switchly"
         android:enableOnBackInvokedCallback="true">
+        <provider android:name=".PhotoOutput" android:authorities="com.antonvanke.switchly.camera"
+            android:exported="false" android:grantUriPermissions="true" />
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|uiMode"
             android:windowSoftInputMode="adjustResize">
