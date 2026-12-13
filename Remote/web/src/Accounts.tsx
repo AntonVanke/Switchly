@@ -19,20 +19,48 @@ export function Avatar({a}:{a:Account}){
 function Track({n}:{n:number}){
   return <div className="track"><div style={{width:Math.min(100,Math.max(0,n))+'%',background:tone(n)}}/></div>
 }
-export function AccountPage({users,online,showStats}:{users:UserData,online:boolean,showStats:(id:number)=>void}){
+export function AccountPage({users,online,wide,showStats}:{users:UserData,online:boolean,wide:boolean,showStats:(id:number)=>void}){
   const [unit,setUnit]=useState(1)
   const [picked,setPicked]=useState<number>()
   const [result,setResult]=useState(false)
-  const account=users.value?.accounts.find(a=>a.id===picked)
+  const accounts=users.value?.accounts??[]
+  const account=accounts.find(a=>a.id===picked)??(wide?(accounts.find(a=>a.current)??accounts[0]):undefined)
   const allowed=online&&!users.busy&&!users.value?.busy
   const change=async(mode:string)=>{
-    const res=await users.run('switch',{account:picked,mode})
+    if(!account||account.current)return
+    const res=await users.run('switch',{account:account.id,mode})
     if(res)setResult(true)
   }
   const close=()=>{setPicked(undefined);setResult(false)}
+  const details=account&&<>
+      <div className="row accountHeading"><Avatar a={account}/><div className="grow"><b>{account.name}</b>
+        <div className="subtitle">{account.plan}{account.expiresAt?' · '+date(account.expiresAt)+' 到期':''}</div></div></div>
+      <div className="block">{units.map((id,j)=>{
+        const q=account.quotas[id]
+        return <div key={id}>
+          <div className="spread line"><span>{labels[j]}</span><div className="grow"><Track n={q?.remaining??0}/></div><b>{q?.remaining===undefined?'-':q.remaining+'%'}</b></div>
+          {q?.resetAt&&<div className="tiny muted">{date(q.resetAt,true)} 重置</div>}
+        </div>
+      })}</div>
+      {!wide&&users.error&&<Problem message={users.error}/>}
+      {!wide&&(result||users.value?.busy)&&<div className="details" role="status">{users.value?.progress||users.value?.notice||'已提交至 Mac'}</div>}
+      {!account.current&&!account.authorized&&<div className="details">请在 Mac 上授权此账号</div>}
+      {!account.current&&account.authorized&&!result&&<>
+        <div className="details">切换将重开 ChatGPT，未发送的内容可能丢失。</div>
+        <div className="stack">
+          <button disabled={!allowed||!users.value?.resumeEnabled} className="primary" onClick={()=>change('resume')}>切换并继续任务</button>
+          {!users.value?.resumeEnabled&&<span className="tiny muted">在 Mac 的「设置 → 显示」开启「切换后继续任务」</span>}
+          <button disabled={!allowed} className="secondary" onClick={()=>change('wait')}>任务结束后切换</button>
+          <button disabled={!allowed} className="secondary" onClick={()=>change('now')}>仅切换账号</button>
+        </div>
+      </>}
+      <div className="cta"><button className={wide?'secondary':'link'} onClick={()=>showStats(account.id)}>查看用量</button></div>
+    </>
   return <>
     <div className="heading spread"><h1 className="pageTitle">账号</h1>
       <IconButton label="刷新额度" icon={RefreshCw} disabled={!allowed} onClick={()=>void users.run('refresh')}/></div>
+    <div className="accountLayout">
+    <section className="base accountList">
     <Segments inset options={labels} current={unit} select={setUnit}/>
     <div className="scroll pad">
       {users.error&&<Problem message={users.error} retry={()=>void users.run()}/>}
@@ -43,7 +71,8 @@ export function AccountPage({users,online,showStats}:{users:UserData,online:bool
         const q=a.quotas[units[unit]]
         const remaining=q?.remaining
         const exp=a.expiresAt && a.expiresAt*1000-Date.now()
-        return <button className="acrow" key={a.id} onClick={()=>setPicked(a.id)}>
+        return <button className="acrow" key={a.id} aria-current={wide&&account?.id===a.id||undefined}
+          onClick={()=>{if(account?.id!==a.id)setResult(false);setPicked(a.id)}}>
           <Avatar a={a}/><div className="grow"><div className="spread"><strong className="txt">{a.name}</strong>
             <strong style={{color:tone(remaining??0)}}>{remaining===undefined?'-':remaining+'%'}</strong></div>
             <div className="barSpace"><Track n={remaining??0}/></div>
@@ -55,30 +84,13 @@ export function AccountPage({users,online,showStats}:{users:UserData,online:bool
         </button>
       })}
     </div>
-    {account&&<Sheet title={account.current?'当前账号':'切换账号'} close={close}>
-      <div className="row"><Avatar a={account}/><div><b>{account.name}</b>
-        <div className="subtitle">{account.plan}{account.expiresAt?' · '+date(account.expiresAt)+' 到期':''}</div></div></div>
-      <div className="block">{units.map((id,j)=>{
-        const q=account.quotas[id]
-        return <div key={id}>
-          <div className="spread line"><span>{labels[j]}</span><div className="grow"><Track n={q?.remaining??0}/></div><b>{q?q.remaining+'%':'-'}</b></div>
-          {q?.resetAt&&<div className="tiny muted">{date(q.resetAt,true)} 重置</div>}
-        </div>
-      })}</div>
-      {users.error&&<Problem message={users.error}/>}
-      {(result||users.value?.busy)&&<div className="details" role="status">{users.value?.progress||users.value?.notice||'已提交至 Mac'}</div>}
-      {!account.current&&!account.authorized&&<div className="details">请在 Mac 上授权此账号</div>}
-      {!account.current&&account.authorized&&!result&&<>
-        <div className="details">切换将重开 ChatGPT，未发送的内容可能丢失。</div>
-        <div className="stack">
-          <button disabled={!allowed||!users.value?.resumeEnabled} className="primary" onClick={()=>change('resume')}>切换并继续任务</button>
-          {!users.value?.resumeEnabled&&<span className="tiny muted">在 Mac 的「设置 → 显示」开启「切换后继续任务」</span>}
-          <button disabled={!allowed} className="secondary" onClick={()=>change('wait')}>任务结束后切换</button>
-          <button disabled={!allowed} className="secondary" onClick={()=>change('now')}>仅切换账号</button>
-        </div>
-      </>}
-      <div className="cta"><button className="link" onClick={()=>showStats(account.id)}>查看用量</button></div>
-    </Sheet>}
+    </section>
+      {wide&&account&&<section key={account.id} className="scroll accountDetail" aria-label="账号详情">
+        <h2 className="sub">{account.current?'当前账号':'切换账号'}</h2>
+        {details}
+      </section>}
+    </div>
+    {!wide&&account&&<Sheet title={account.current?'当前账号':'切换账号'} close={close}>{details}</Sheet>}
   </>
 }
 

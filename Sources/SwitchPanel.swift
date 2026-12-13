@@ -117,6 +117,7 @@ struct SwitchPanel: View {
     var showUsage: () -> Void = {}
     var showSettings: () -> Void = {}
     @PanelState private var rate: Double?
+    @PanelState private var sampleStamp: Int64?
     @AppStorage("hideAccountAddresses") private var hideAccountAddresses = false
     @AppStorage("quotaPeriod") private var period = QuotaPeriod.automatic
     @AppStorage("showResetTime") private var showResetTime = true
@@ -202,7 +203,12 @@ struct SwitchPanel: View {
             Button(action: showUsage) {
                 HStack(spacing: 5) {
                     Image(systemName: "chart.bar").font(.system(size: 14, weight: .medium))
-                    Text(rate.map { $0.formatted(.number.precision(.fractionLength(1))) } ?? "–")
+                        .overlay(alignment: .topTrailing) {
+                            if let sampleStamp {
+                                SpeedSignal(sample: sampleStamp, active: true).scaleEffect(0.74).offset(x: 2, y: -3)
+                            }
+                        }
+                    SpeedReading(value: rate, placeholder: "–")
                         .font(.callout.weight(.semibold)).monospacedDigit()
                     Text("Token/s").font(.caption).foregroundStyle(Color(nsColor: .secondaryLabelColor))
                 }
@@ -215,11 +221,12 @@ struct SwitchPanel: View {
             .accessibilityValue(rate.map { String(format: "%.1f Token/s", $0) } ?? "暂无采样")
             .help("最近一段回复的生成速度 · 打开仪表盘")
             .task(id: model.panelVisible) {
-                guard model.panelVisible else { rate = nil; return }
+                guard model.panelVisible else { rate = nil; sampleStamp = nil; return }
                 while !Task.isCancelled {
                     let report = await model.makeUsageDashboard().sampleSpeed()
                     guard !Task.isCancelled else { return }
                     rate = report.latestRate()
+                    sampleStamp = report.mostRecent?.pulseStamp()
                     try? await Task.sleep(for: report.indexing ? .milliseconds(500) : .seconds(2))
                 }
             }

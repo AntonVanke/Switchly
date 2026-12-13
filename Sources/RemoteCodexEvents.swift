@@ -37,6 +37,8 @@ extension RemoteCodex {
         }
         guard let thread = p["threadId"] as? String else { return }
         switch method {
+        case "thread/queue/changed":
+            queueChanged(session, thread)
         case "thread/status/changed":
             guard let status = p["status"] as? Object else { return }
             switch status["type"] as? String {
@@ -66,6 +68,7 @@ extension RemoteCodex {
             clearTurn(thread, Content.state([:], latestTurn: turn))
         case "item/started", "item/completed":
             guard let item = p["item"] as? Object else { return }
+            if item["type"] as? String == "userMessage" { acknowledgeQueue(thread, items: [item]) }
             if method == "item/completed", let id = item["id"] as? String { partials[thread]?[id] = nil }
             if item["type"] as? String == "reasoning" {
                 publish(thread, state: method == "item/started" ? "thinking" : "running")

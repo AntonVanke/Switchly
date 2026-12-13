@@ -47,3 +47,48 @@ for(const history of [[card,reply],[card,...separate],[reply,card]]){
 }
 assert.equal(resolveQuestions([{...reply,text:'示例'+reply.text}])[0].kind,'user')
 console.log('Question replies across legacy, live and paginated history passed')
+
+const {joinImage}=await import('../Remote/web/src/imageTransfer.ts')
+const first={mime:'image/png',offset:0,total:5,transfer:'a',part:'AAEC'}
+const last={...first,offset:3,part:'AwQ='}
+assert.equal(await joinImage(first,async (id,offset)=>id==='a'&&offset===3?last:undefined),'data:image/png;base64,AAECAwQ=')
+for(const bad of [{...last,offset:1},{...last,transfer:'b'},{...last,part:''},{...last,mime:'image/svg+xml'},{...last,total:4}]){
+  await assert.rejects(()=>joinImage(first,async()=>bad))
+}
+console.log('Original image reconstruction and mixed or incomplete parts passed')
+
+const {joinHistory,insertHistory,joinIndex}=await import('../Remote/web/src/history.ts')
+const page=(ids,cursor)=>({items:ids.map(id=>({id:String(id),kind:'assistant',text:'m'+id})),state:'idle',cursor})
+const ids=p=>p.items.map(row=>+row.id)
+const oldPage=page([1,2,3,4])
+const newPage=page([8,9,10],'after7')
+const kept=joinHistory(oldPage,newPage)
+assert.deepEqual(ids(kept),[1,2,3,4,8,9,10])
+assert.equal(kept.gaps[0].before,'8')
+assert.equal(kept.gaps[0].cursor,'after7')
+const updated=joinHistory(kept,page([9,10,11],'after8'))
+assert.deepEqual(ids(updated),[1,2,3,4,8,9,10,11])
+assert.equal(updated.gaps.length,1)
+const middle=insertHistory(updated,page([5,6,7],'after4'),'after7')
+assert.deepEqual(ids(middle),[1,2,3,4,5,6,7,8,9,10,11])
+const closed=insertHistory(middle,page([1,2,3,4]),'after4')
+assert.deepEqual(ids(closed),[1,2,3,4,5,6,7,8,9,10,11])
+assert.ok(!closed.gaps?.length&&!closed.cursor)
+assert.deepEqual(ids(joinHistory(closed,page([]))),ids(closed))
+const clipped=joinHistory(closed,page([10,11,12]),true)
+assert.deepEqual(ids(clipped),[1,2,3,4,5,6,7,8,9,10,11,12])
+assert.deepEqual(ids(joinHistory(closed,page([2,3]))),[2,3])
+const fallback=joinHistory(closed,{...page([10,11,12]),partial:true})
+assert.deepEqual(ids(fallback),ids(clipped))
+const trimmed=joinHistory({items:[{id:'1',kind:'question',requestId:'stale',streaming:true,text:'a'},
+  {id:'2',kind:'assistant',text:'123456789',detail:'abcdef'}],state:'running'},
+  {items:[{id:'2',kind:'assistant',text:'123…',detail:'abc…'}],state:'idle'},true)
+assert.equal(trimmed.items[1].text,'123456789')
+assert.equal(trimmed.items[1].detail,'abcdef')
+assert.equal(trimmed.items[0].requestId,undefined)
+assert.equal(trimmed.items[0].streaming,undefined)
+const page1=joinHistory(page([2,3],'first'),page([3,4],'second'))
+assert.equal(page1.cursor,'first')
+assert.deepEqual(ids(insertHistory(page1,page([1]),'first')),[1,2,3,4])
+assert.deepEqual(joinIndex([{id:'one',title:'old',updatedAt:1},{id:'two',updatedAt:4}],[{id:'one',title:'new',updatedAt:7}]).map(t=>t.title||t.id),['new','two'])
+console.log('Saved threads, partial history, gaps, pagination and empty replies passed')

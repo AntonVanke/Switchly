@@ -1,5 +1,5 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
-import {ArrowUp,Check,ClipboardList,PanelLeftClose,PanelLeftOpen,ChevronDown,ChevronLeft,ChevronRight,Command,CornerDownRight,Ellipsis,Folder,Layers,ListChecks,Paperclip,Plus,Play,RefreshCw,Square,SquarePen,X,Zap} from 'lucide-react'
+import {ArrowUp,Clock3,CloudOff,ClipboardList,PanelLeftClose,PanelLeftOpen,ChevronDown,ChevronLeft,ChevronRight,Command,CornerDownRight,Ellipsis,Folder,Layers,ListChecks,Paperclip,Plus,Play,RefreshCw,Square,SquarePen,X,Zap} from 'lucide-react'
 import {ToolMenu,GoalMenu,ServerMenu,newSketch} from './ToolMenu'
 import {client} from './transport'
 import {type Draft,type Options,type HistoryCache,type Item,running,useHistory,useQuery} from './data'
@@ -58,13 +58,13 @@ function displayItems(items:Item[]){
   return groups
 }
 
-type Props={mode:SendMode,online:boolean, target:Selection, back:()=>void, draft:Draft, draftError?:string, change:(d:Draft,expected?:Draft)=>void, open:(s:Selection)=>void, refresh:()=>void,
+type Props={mode:SendMode,online:boolean,offline:boolean, target:Selection, back:()=>void, draft:Draft, draftError?:string, change:(d:Draft,expected?:Draft)=>void, open:(s:Selection)=>void, refresh:()=>void,
   usage:()=>void,sidebar?:boolean,toggleSidebar:()=>void,host:string, connection:string, device:()=>void, cache:HistoryCache, options:ReturnType<typeof useQuery<Options>>}
-export function Chat({mode,online,target,back,draft,draftError,change,open,refresh,cache,options,usage,sidebar,toggleSidebar,host,connection,device}:Props){
+export function Chat({mode,online,offline,target,back,draft,draftError,change,open,refresh,cache,options,usage,sidebar,toggleSidebar,host,connection,device}:Props){
   const {id:threadId,cwd}=target
   const history=useHistory(threadId,online,cache)
   const project=history.data?.project??target.project
-  const [sheet,setSheet]=useState<'more'|'activity'|'model'|'add'|'commands'|'goal'|'servers'|'photos'|''>('')
+  const [sheet,setSheet]=useState<'more'|'activity'|'model'|'add'|'commands'|'goal'|'servers'|'queue'|'photos'|''>('')
   const {id:shotId,shot,setShot}=useScreenshot()
   const [editor,setEditor]=useState<{file:File,replace?:number}>()
   const [activityId,setActivityId]=useState<string>()
@@ -72,7 +72,7 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
   const [progress,setProgress]=useState<number>()
   const sending=useRef<AbortController|undefined>(undefined)
   const [submitted,setSubmitted]=useState('')
-  const [receipt,setReceipt]=useState('')
+  const [shown,setShown]=useState(140)
   const [error,setError]=useState('')
   const feed=useRef<HTMLDivElement>(null)
   const footer=useRef<HTMLDivElement>(null)
@@ -90,35 +90,51 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
   const mounted=useRef(true)
   useEffect(()=>()=>{mounted.current=false;sending.current?.abort()},[])
   useEffect(()=>{
-    if(!receipt)return
-    const timer=setTimeout(()=>setReceipt(''),1800)
-    return ()=>clearTimeout(timer)
-  },[receipt])
+    if(!online||!error.includes('辅助功能'))return
+    let live=true,checking=false
+    const recheck=async()=>{
+      if(!live||document.hidden||checking)return
+      checking=true
+      try{
+        const status=await client.request('accessibility',{},4000)
+        if(live&&status.trusted)setError(current=>current===error?'':current)
+      }catch{/* An older Mac can still accept a manual retry. */}
+      finally{checking=false}
+    }
+    const timer=setInterval(recheck,5000)
+    window.addEventListener('focus',recheck)
+    document.addEventListener('visibilitychange',recheck)
+    void recheck()
+    return ()=>{live=false;clearInterval(timer);window.removeEventListener('focus',recheck);document.removeEventListener('visibilitychange',recheck)}
+  },[online,error])
   const close=()=>setSheet('')
   const showActivity=(id?:string)=>{setActivityId(id);setSheet('activity')}
   const items=resolveQuestions(history.data?.items||[])
-  const groups=displayItems(items)
+  const allGroups=displayItems(items)
+  const groups=allGroups.slice(-shown)
+  const hasLocal=groups.length<allGroups.length
+  const older=history.data?.gaps?.at(-1)?.cursor??history.data?.cursor
   const waiting=items.find(i=>i.requestId&&i.answered===undefined)
   const phase=waiting?'waiting':history.data?.state||'idle'
   const status=waiting?.kind==='approval'?'approval':phase
   const active=running(phase)
   const remoteTurn=active&&!history.data?.turnId
-  const queued=history.data?.queued??[]
+  const queued=online&&history.synced?history.data?.queued??[]:[]
   const route=routeSend(mode,active,!!history.data?.canQueue,!!history.data?.canSteer||!remoteTurn,!!queued.length)
   const enqueue=route==='enqueue'
   const blocked=phase==='waiting'||!!threadId&&!history.synced
-  const pendingQueue=!active&&queued.length>0&&phase==='idle'
   const ready=!!(draft.text.trim()||draft.files.length)
   const models=options.value?.models||[]
   const current=active||!draft.model?history.data:draft
   const chosen=current?.model?models.find(m=>m.id===current.model):models.find(m=>m.isDefault)||models[0]
   const modelName=chosen?.name||current?.model
-  const catalog=useQuery<Options>('options',online&&(sheet==='add'||sheet==='commands'||!!draft.tool),0,60000)
+  const catalog=useQuery<Options>('options',online&&(sheet==='add'||sheet==='commands'||sheet==='servers'||!!draft.tool),0,45000,threadId,cwd)
   const tool=catalog.value?.tools?.find(t=>t.id===draft.tool)?.name||draft.toolName||draft.tool?.replace(/^\w+:\/\//,'')
   const quick=()=>setSheet('commands')
   const patch=(d:Partial<Draft>)=>change({...draft,...d})
   const edit=(text:string)=>{
     if(text==='/'&&!draft.text){quick();return}
+    if(error)setError('')
     patch({text})
   }
   const scrollEnd=()=>{const el=feed.current;if(el){el.scrollTop=el.scrollHeight;follow.current=true;setJump(false)}}
@@ -166,7 +182,7 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
       const recent=el.querySelector('.feedLog')?.lastElementChild
       if(recent&&!recent.matches('.sent,.stream'))animate(recent,[{transform:'translateY(10px)',opacity:.1},{transform:'none',opacity:1}],315)
     }
-  },[history.data])
+  },[history.data,shown])
   useLayoutEffect(()=>{
     const el=feed.current!
     const bar=footer.current!
@@ -183,7 +199,7 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
 
   const run=async(method:string,params:Record<string,unknown>)=>{
     if(working)return
-    setWorking(true);setError('');setReceipt('')
+    setWorking(true);setError('')
     if(method==='send'){
       pending.current={top:text.current!.getBoundingClientRect().top,lastUser:items.findLast(i=>i.kind==='user')?.id}
       follow.current=true
@@ -198,8 +214,7 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
       }
       if(result.queued)pending.current=undefined
       if(method==='answer')setSubmitted(String(params.requestId))
-      setReceipt(result.queued||method==='enqueue'?'已加入队列':method==='queued'?(result.cancelled?'已撤回':'已请求启动'):
-        result.continued?'已继续执行':result.steered?'已引导当前任务':method==='send'?'Mac 已收到消息':method==='answer'?'已提交回答':'已请求停止')
+      if(method==='queued')close()
       if(method==='send'||method==='enqueue'){
         change({...draft,text:'',files:[],tool:undefined,toolName:undefined,plan:undefined},draft)
         if(!threadId&&mounted.current&&window.history.state?.chat){
@@ -263,11 +278,11 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
     <div className="spread chatHead">
       {sidebar===undefined?<IconButton icon={ChevronLeft} label="返回对话" onClick={back} kind=""/>:
         <IconButton icon={sidebar?PanelLeftClose:PanelLeftOpen} label={sidebar?'收起侧边栏':'展开侧边栏'} onClick={toggleSidebar} kind=""/>}
-      <button className="grow" onClick={()=>showActivity()}>
+      <button className="grow" onClick={()=>offline?device():showActivity()}>
         <span className="grow"><span className="chatTitle txt">{target.title}</span>
           <span className="crumb" aria-live="polite"><span className="txt">{project||'未归入项目'}</span>
-            {history.data&&<><span>·</span>{pendingQueue?<span>待执行</span>:<Status state={status}/>}
-              {(active||phase==='waiting')&&<Elapsed task={history.data} ticking={online&&!history.data.cachedAt}/>}</>}<ChevronDown/>
+            {history.data&&<><span>·</span><Status state={status}/>
+              {(active||phase==='waiting')&&<Elapsed task={history.data} ticking={online&&!history.data.cachedAt}/>}</>}{offline?<CloudOff className="offlineMark" aria-label={connection}/>:<ChevronDown/>}
           </span>
         </span>
       </button>
@@ -279,10 +294,12 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
         follow.current=el.scrollHeight-el.clientHeight-el.scrollTop<56
         setJump(!follow.current)
       }}>
-        {history.data?.cursor&&<button className="link wide" disabled={history.busy||!online} onClick={()=>{
+        {(hasLocal||older&&online)&&<button className="link wide" disabled={!hasLocal&&history.busy} onClick={()=>{
+          follow.current=false
           anchor.current=feed.current?.scrollHeight||0
-          void history.refresh(history.data?.cursor)
-        }}>载入更早的消息</button>}
+          if(hasLocal)setShown(n=>n+140)
+          else void history.refresh(older)
+        }}>{hasLocal?'查看更早的消息':history.data?.gaps?.length?'补齐中间的消息':'载入更早的消息'}</button>}
         {online&&history.error&&<Problem message={history.error} retry={()=>void history.refresh()} />}
         {threadId&&!history.data&&<div className="empty">{online?'正在同步…':'等待 Mac 同步'}</div>}
         {!threadId&&<div className="empty"><Folder/> {project||'未归入项目'}</div>}
@@ -312,28 +329,17 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
         {(phase==='paused'||phase==='failed')&&history.data?.resumeTurnId&&!queued.length&&
           <button className="secondary resumeTask" disabled={working||blocked||!online}
             onClick={()=>void run('continueTask',{expectedTurnId:history.data?.resumeTurnId})}><Play/>继续任务</button>}
-        {phase==='idle'&&!pendingQueue&&!!items.length&&<button className="activity" onClick={()=>showActivity()}><Status state={phase}/><Elapsed task={history.data} ticking={false}/><ChevronRight/></button>}
+        {phase==='idle'&&!!items.length&&<button className="activity" onClick={()=>showActivity()}><Status state={phase}/><Elapsed task={history.data} ticking={false}/><ChevronRight/></button>}
         </div>
       </div>
       <div className="composerWrap" ref={footer}>
         {shot&&!working&&!sheet&&!editor&&<Screenshot file={shot} edit={()=>{setEditor({file:shot});setShot(undefined)}} close={()=>setShot(undefined)}/>}
 
         {jump&&<IconButton kind="round jump" label="回到最新消息" icon={ChevronDown} onClick={()=>moveTo(feed.current!.scrollHeight)}/>}
-        {working&&(progress===undefined?<div role="status" className="notice live">等待 Mac 确认…</div>:
+        {working&&progress!==undefined&&
           <div role="status" className="notice live"><span>上传附件 {progress}%</span><progress max="100" value={progress}/>
-            <button className="link" onClick={()=>sending.current?.abort()}>取消</button></div>)}
-        {receipt&&!error&&<div role="status" className="notice live"><Check/>{receipt}</div>}
+            <button className="link" onClick={()=>sending.current?.abort()}>取消</button></div>}
         {(error||draftError)&&<Problem message={error||draftError!}/>}
-        {ready&&route==='unavailable'&&online&&history.synced&&<div role="status" className="notice">
-          正在核对当前任务{history.data?.canQueue&&<button className="link" disabled={blocked||working} onClick={()=>void send(true)}>改为跟随</button>}
-        </div>}
-        {!working&&!!queued.length&&<div className="notice live">
-          <span className="grow">待执行 · {queued.length} 条</span>
-          {!active&&<button className="link" disabled={blocked||!online}
-            onClick={()=>void run('queued',{action:'start',token:queued[0]})}>尝试启动</button>}
-          <button className="link" disabled={!online||!history.synced}
-            onClick={()=>void run('queued',{action:'cancel',token:queued.at(-1)})}>{queued.length>1?'撤回末条':'撤回'}</button>
-        </div>}
         <div className="composer">
           <input type="file" ref={fileInput} hidden multiple onChange={e=>addFiles(e.target.files)}/>
           {(draft.files.length>0||tool||draft.plan)&&<div className="picks">
@@ -350,16 +356,29 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
             onKeyDown={e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.nativeEvent.isComposing){e.preventDefault();void send()}}}/>
           <div className="tools">
             <IconButton icon={Plus} label="附件与插件" disabled={working} onClick={()=>setSheet('add')}/>
+            {!!queued.length&&<button className="queueCount" aria-label={'发送队列 '+queued.length+' 条'} onClick={()=>setSheet('queue')}>
+              <Clock3/>{queued.length}</button>}
             <div className="grow"/>
             <button className="model" onClick={()=>setSheet('model')} disabled={working} aria-label="模型、速度和思考深度">
               <span className="txt">{modelLabel(modelName||'模型')}</span>{current?.fast&&<Zap/>}{current?.depth&&<i>{normalizeDepth(current.depth)}</i>}<ChevronDown/>
             </button>
-            {active&&!ready&&!remoteTurn?<IconButton kind="circle stop" icon={Square} label="停止执行" disabled={working||!online||blocked} onClick={stop}/>
+            {ready&&route==='unavailable'&&online&&history.synced&&history.data?.canQueue?
+              <button className="link" disabled={blocked||working} onClick={()=>void send(true)}>改为跟随</button>:
+              active&&!ready&&!remoteTurn?<IconButton kind="circle stop" icon={Square} label="停止执行" disabled={working||!online||blocked} onClick={stop}/>
               :<IconButton kind="circle send" icon={working?RefreshCw:route==='steer'?CornerDownRight:ArrowUp} label={enqueue?'跟随发送':active?'发送引导':'发送'} onClick={()=>void send()} disabled={!online||!ready||working||blocked||route==='unavailable'}/>}
           </div>
         </div>
       </div>
     </div>
+    {sheet==='queue'&&<Sheet title="发送队列" close={close}>
+      <div className="details">{!online||!history.synced?'等待同步':queued.length?queued.length+' 条消息待发送':'队列已清空'}</div>
+      {!!queued.length&&<>
+        {!active&&<Row icon={Play} title="立即发送首条" disabled={working||blocked}
+          onClick={()=>void run('queued',{action:'start',token:queued[0]})}/>}
+        <Row icon={X} title={queued.length>1?'撤回末条':'撤回'} disabled={working}
+          onClick={()=>void run('queued',{action:'cancel',token:queued.at(-1)})}/>
+      </>}
+    </Sheet>}
     {sheet==='photos'&&<PhotoPicker close={close} add={addFiles} shot={shot}/>}
     {editor&&<PhotoEditor file={editor.file} label={editor.replace==null?'加入草稿':'完成'} close={()=>setEditor(undefined)}
       save={file=>{
@@ -376,7 +395,7 @@ export function Chat({mode,online,target,back,draft,draftError,change,open,refre
         else if(key==='fast'){patch({model:chosen?.id,fast:!current?.fast,depth:current?.depth});close()}
         else setSheet(key)
       }}/>}
-    {sheet==='servers'&&<ServerMenu close={close}/>}
+    {sheet==='servers'&&<ServerMenu close={close} catalog={catalog} choose={tool=>{patch({tool:tool.id,toolName:tool.name});close()}}/>}
     {sheet==='goal'&&<GoalMenu threadId={threadId} close={close}/>}
     {sheet==='model'&&<Sheet title="模型与思考" close={close}>
       {active&&<div className="details">当前任务结束后可更改模型</div>}

@@ -52,6 +52,7 @@ struct RemoteSettingsState: Codable, Sendable, Equatable {
     var devices = [RemoteDeviceState]()
     var desktopAnswersEnabled = false
     var desktopTasksEnabled = false
+    var accessibilityTrusted: Bool?
     var paired: Bool { !devices.isEmpty }
     var pairingURL: String?
 }

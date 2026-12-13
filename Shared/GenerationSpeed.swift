@@ -42,6 +42,11 @@ struct GenerationSpeed: Codable, Equatable, Sendable {
         var hours = Array(repeating: Totals(), count: 24)
         var baseline: Double?
         var slower = false
+
+        func pulseStamp(at date: Date = .now) -> Int64? {
+            guard latest != nil, (-1...8).contains(date.timeIntervalSince1970 - Double(lastAt) / 1000) else { return nil }
+            return lastAt
+        }
     }
 
     let hourStart: Int64
@@ -49,8 +54,10 @@ struct GenerationSpeed: Codable, Equatable, Sendable {
     let indexing: Bool
     let models: [Model]
 
+    var mostRecent: Model? { models.max(by: { $0.lastAt < $1.lastAt }) }
+
     func latestRate(now: Date = .now) -> Double? {
-        guard let model = models.max(by: { $0.lastAt < $1.lastAt }),
+        guard let model = mostRecent,
               (-1...60).contains(now.timeIntervalSince1970 - Double(model.lastAt) / 1000) else { return nil }
         return model.latest
     }

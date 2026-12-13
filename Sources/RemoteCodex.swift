@@ -43,10 +43,13 @@ final class RemoteCodex {
     private let instance = UUID().uuidString
     private var workspaces: [String: String] = [:]
     private var seen: Set<String> = []
-    private var tools: [String: RemoteTool] = [:]
+    private var directories = [String:String]()
+    private var catalogs = [String:(updated: Date, tools: [String:RemoteTool])]()
     private var models: [String: Object] = [:]
     private var sending: Set<String> = []
     private var queued = [String: [String]]()
+    private var queuedClients = [String: String]()
+    private var queueRefresh = [String: Task<Void, Never>]()
     private var attached: Set<String> = []
     private var releasing = [String: Task<Void, Never>]()
     var completedTurns = [String: String]()
@@ -132,10 +135,13 @@ final class RemoteCodex {
         clocks.removeAll()
         queueWorkers.values.forEach { $0.cancel() }
         queueWorkers.removeAll()
+        queueRefresh.values.forEach { $0.cancel() }
+        queueRefresh.removeAll()
         following.removeAll()
         configurations.removeAll()
         storedStatus.removeAll()
-        tools.removeAll()
+        catalogs.removeAll()
+        directories.removeAll()
         models.removeAll()
     }
 
@@ -182,13 +188,19 @@ final class RemoteCodex {
     }
 
     func handle(_ request: Object) async throws -> Object {
-        let params = request["params"] as? Object ?? [:]
+        var params = request["params"] as? Object ?? [:]
         if request["method"] as? String == "resource" { return try await resources.fetch(params) }
         let session = try await connect()
+        if let method = request["method"] as? String, method == "send" || method == "enqueue",
+           let tool = params["tool"] as? String, !tool.isEmpty {
+            let catalog = try await toolCatalog(session, params)
+            guard let selected = catalog[tool] else { throw RemoteCodexError.detail("此工具在当前项目不可用，请重新选择") }
+            params["selectedTool"] = selected
+        }
         switch request["method"] as? String {
         case "threads": return try await list(session, params)
         case "thread": return try await history(session, params)
-        case "options": return try await options(session, modelsOnly:params["modelsOnly"] as? Bool == true)
+        case "options": return try await options(session, params)
         case "servers": return ["servers":try await RemoteTool.servers(session)]
         case "goal":
             let id = try validatedID(params)
@@ -308,6 +320,7 @@ final class RemoteCodex {
             guard let id = thread["id"] as? String else { return nil }
             seen.insert(id)
             let dir = thread["cwd"] as? String ?? ""
+            if !dir.isEmpty { directories[id] = dir }
             let project = projects.project(id, id: thread["projectId"] as? String, directory: dir)
             let preview = Content.clip(Content.messageText(thread["preview"] as? String ?? "").body, 150)
             let title = Content.clip(Content.messageText(thread["name"] as? String ?? "").body, 160)
@@ -440,15 +453,18 @@ final class RemoteCodex {
         guard seen.contains(id) else { throw RemoteCodexError.detail("请刷新对话") }
         let timeline = observed[id]
         var raw = timeline?.items ?? []
+        var cursor: String?
         if raw.count < 60 {
             let result = try await session.call("thread/items/list",
                 ["threadId":id, "limit":60, "sortDirection":"desc"], timeout:.seconds(8))
             let items = (result["data"] as? [Object] ?? []).reversed().compactMap { $0["item"] as? Object }
+            cursor = result["nextCursor"] as? String
             raw = Content.mergingDesktop(raw, into:items)
         }
         guard session === connection else { throw RemoteCodexError.disconnected }
         let rows = Content.transcript(Array(raw.suffix(100)), thread:id, resources:resources)
         var page: Object = ["items":rows,"state":state(for:["id":id])]
+        page["cursor"] = cursor
         addClock(to:&page, thread:id)
         return page
     }
@@ -482,6 +498,7 @@ final class RemoteCodex {
                 throw RemoteCodexError.detail("对话已不可用")
             }
             thread = value
+            if let dir = value["cwd"] as? String, !dir.isEmpty { directories[id] = dir }
             if first {
                 var options = configurations[id] ?? [:]
                 if let model = value["model"] as? String { options["model"] = model }
@@ -512,6 +529,7 @@ final class RemoteCodex {
                 let response = try await session.call("thread/read", ["threadId": id, "includeTurns": true])
                 let turns = (response["thread"] as? Object)?["turns"] as? [Object] ?? []
                 latest = turns.last
+                if turns.count > 25 { page["partial"] = true }
                 raw = turns.suffix(25).flatMap { $0["items"] as? [Object] ?? [] }
             }
             if let project = projects.project(id, id: thread["projectId"] as? String, directory: thread["cwd"] as? String ?? "") {
@@ -521,10 +539,11 @@ final class RemoteCodex {
         if timeline != nil {
             raw = Content.mergingDesktop(tail, into: raw)
             if firstPages.count >= 6 { firstPages.removeAll() }
-            if raw.count < 180 && !raw.contains(where: { $0["type"] as? String == "imageGeneration" }) {
+            if page["partial"] == nil && raw.count < 180 && !raw.contains(where: { $0["type"] as? String == "imageGeneration" }) {
                 firstPages[id] = (raw, page["cursor"] as? String)
             } else { firstPages[id] = nil }
         }
+        if first, queued[id] != nil { acknowledgeQueue(id, items: raw) }
         if first, let latest, turns[id] == nil || latest["id"] as? String == turns[id] {
             clocks[id] = RemoteTaskClock(latest, prior: clocks[id])
         }
@@ -619,7 +638,33 @@ final class RemoteCodex {
         return page
     }
 
-    private func options(_ session: RemoteCodexSession, modelsOnly: Bool) async throws -> Object {
+    private func toolCatalog(_ session: RemoteCodexSession, _ params: Object) async throws -> [String:RemoteTool] {
+        let cwd: String
+        if params["threadId"] != nil {
+            let id = try validatedID(params)
+            if directories[id] == nil {
+                let response = try await session.call("thread/read", ["threadId":id, "includeTurns":false])
+                guard let thread = response["thread"] as? Object, thread["id"] as? String == id else {
+                    throw RemoteCodexError.detail("对话已不可用")
+                }
+                directories[id] = thread["cwd"] as? String
+            }
+            cwd = directories[id] ?? nonProject.path
+        } else if let project = params["cwd"] as? String, !project.isEmpty {
+            guard workspaces[project] != nil else { throw RemoteCodexError.detail("请重新选择项目") }
+            cwd = project
+        } else {
+            cwd = nonProject.path
+        }
+        if let cached = catalogs[cwd], Date().timeIntervalSince(cached.updated) < 45 { return cached.tools }
+        let tools = try await RemoteTool.installed(session, cwd:cwd)
+        guard session === connection else { throw RemoteCodexError.disconnected }
+        catalogs = catalogs.filter { Date().timeIntervalSince($0.value.updated) < 45 }
+        catalogs[cwd] = (Date(), tools)
+        return tools
+    }
+
+    private func options(_ session: RemoteCodexSession, _ params: Object) async throws -> Object {
         let result = try await session.call("model/list", ["limit": 100])
         var available: [Object] = []
         for entry in result["data"] as? [Object] ?? [] {
@@ -634,10 +679,8 @@ final class RemoteCodex {
             models[model] = mapped
             available.append(mapped)
         }
-        if modelsOnly { return ["models":available] }
-        let catalog = await RemoteTool.installed(session,home:home)
-        guard session === connection else { throw RemoteCodexError.disconnected }
-        tools = catalog
+        if params["modelsOnly"] as? Bool == true { return ["models":available] }
+        let catalog = try await toolCatalog(session, params)
         let modes = try? await session.call("collaborationMode/list",[:],timeout:.seconds(2))
         let plan = (modes?["data"] as? [Object])?.contains { $0["mode"] as? String == "plan" } == true
         let listed = catalog.values.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
@@ -649,8 +692,10 @@ final class RemoteCodex {
         var inputs: [Object] = []
         if !text.isEmpty { inputs.append(["type": "text", "text": text, "text_elements": [String]()]) }
         if let tool = params["tool"] as? String, !tool.isEmpty {
-            guard let choice = tools[tool] else { throw RemoteCodexError.detail("请重新选择工具") }
-            inputs.append(choice.input)
+            guard let choice = params["selectedTool"] as? RemoteTool, choice.id == tool else {
+                throw RemoteCodexError.detail("请重新选择工具")
+            }
+            inputs += choice.inputs
         }
         inputs += (params["preparedFiles"] as? [RemoteUpload] ?? []).map(\.input)
         inputs += try Content.attachmentInputs(params["files"] as? [Object] ?? [], root: uploads)
@@ -750,6 +795,7 @@ final class RemoteCodex {
                 throw RemoteCodexError.detail("新建对话失败")
             }
             id = created
+            directories[id] = raw["cwd"] as? String ?? args["cwd"] as? String
             writtenID = id
             sending.insert(id)
             seen.insert(id)
@@ -775,19 +821,55 @@ final class RemoteCodex {
 extension RemoteCodex {
     private func updateQueue(_ id: String, _ ids: [String]) {
         guard (queued[id] ?? []) != ids else { return }
-        for token in queued[id] ?? [] where !ids.contains(token) { following.remove(token) }
+        for token in queued[id] ?? [] where !ids.contains(token) {
+            following.remove(token)
+            queuedClients[token] = nil
+        }
         queued[id] = ids.isEmpty ? nil : ids
         changed(id)
-        emit(["event": "thread", "threadId": id, "refresh": true])
+        emit(["event": "thread", "threadId": id, "refresh": true, "queued": ids])
+    }
+
+    func acknowledgeQueue(_ id: String, items: [Object]) {
+        guard let ids = queued[id] else { return }
+        let delivered = Set(items.compactMap { item -> String? in
+            guard item["type"] as? String == "userMessage" else { return nil }
+            return item["clientId"] as? String ?? item["clientUserMessageId"] as? String
+        })
+        guard !delivered.isEmpty else { return }
+        updateQueue(id, ids.filter { token in
+            guard let client = queuedClients[token] else { return true }
+            return !delivered.contains(client)
+        })
+    }
+
+    func queueChanged(_ session: RemoteCodexSession, _ id: String) {
+        guard queued[id] != nil, connection === session else { return }
+        queueRefresh[id]?.cancel()
+        queueRefresh[id] = Task { [weak self, weak session] in
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            guard let self, let session, self.connection === session else { return }
+            self.queueRefresh[id] = nil
+            if self.queued[id] != nil { _ = try? await self.pendingQueue(session, id) }
+        }
     }
 
     private func pendingQueue(_ session: RemoteCodexSession, _ id: String) async throws -> [String] {
         let previous = queued[id] ?? []
-        let result = try await session.call("thread/queue/list", ["threadId": id, "limit": 5], timeout: .seconds(5))
-        guard let rows = result["data"] as? [Object], session === connection else { throw RemoteCodexError.disconnected }
-        let pending = rows.compactMap { $0["id"] as? String }
-        if result["nextCursor"] as? String == nil, queued[id] == previous {
-            updateQueue(id, previous.filter(pending.contains))
+        var pending = [String]()
+        var cursors = Set<String>()
+        var args: Object = ["threadId": id, "limit": 100]
+        while true {
+            let result = try await session.call("thread/queue/list", args, timeout: .seconds(5))
+            guard let rows = result["data"] as? [Object], session === connection else { throw RemoteCodexError.disconnected }
+            pending.append(contentsOf: rows.compactMap { $0["id"] as? String })
+            guard let cursor = result["nextCursor"] as? String, !cursor.isEmpty else { break }
+            guard cursors.insert(cursor).inserted else { throw RemoteCodexError.detail("请刷新发送队列") }
+            args["cursor"] = cursor
+        }
+        if queued[id] == previous {
+            let owned = Set(previous)
+            updateQueue(id, pending.filter(owned.contains))
         }
         return pending
     }
@@ -920,6 +1002,7 @@ extension RemoteCodex {
               let token = item["id"] as? String else {
             throw RemoteCodexError.detail("请在 Mac 核对队列后再发送")
         }
+        queuedClients[token] = messageID
         updateQueue(id, (queued[id] ?? []) + [token])
         if params["mode"] as? String == "follow" {
             following.insert(token)
@@ -978,7 +1061,7 @@ extension RemoteCodex {
         // Resume can dequeue the message before the first turn/started event arrives.
         if turns[id] == nil, completedTurns[id] == completed {
             let remaining = try await pendingQueue(session, id)
-            if remaining.first == token, turns[id] == nil, completedTurns[id] == completed {
+            if remaining.first == token, queued[id]?.first == token, turns[id] == nil, completedTurns[id] == completed {
                 do { _ = try await startTurn(session, id: id, args: args, queued: true) }
                 catch RemoteCodexError.rpc(let code) {
                     if try await pendingQueue(session, id).contains(token) { throw RemoteCodexError.rpc(code) }

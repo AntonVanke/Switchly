@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Combine
 import Foundation
 import LocalAuthentication
@@ -152,6 +153,13 @@ final class RemoteControl {
         model.objectWillChange.debounce(for: .milliseconds(140), scheduler: RunLoop.main).sink { [weak self] _ in
             self?.broadcast(["event": "accounts"])
         }.store(in: &listeners)
+    }
+
+    // The workspace runs in a helper. Only the process that presses controls can report its access.
+    func settingsState(trusted: () -> Bool = { AXIsProcessTrusted() }) -> RemoteSettingsState {
+        var current = state
+        current.accessibilityTrusted = trusted()
+        return current
     }
 
     func setDesktopTasks(_ enabled: Bool) {
@@ -434,6 +442,7 @@ final class RemoteControl {
             guard let key = args["upload"] as? String, let offset = args["offset"] as? Int,
                   let data = args["data"] as? String else { throw RemoteFailure.invalid }
             return ["offset": try await uploads.append(key, device: device, offset: offset, data: data)]
+        case "accessibility": return ["trusted": AXIsProcessTrusted()]
         case "accounts": return accounts()
         case "settings":
             guard let automatic = args["autoSwitch"] as? Bool else { throw RemoteFailure.invalid }

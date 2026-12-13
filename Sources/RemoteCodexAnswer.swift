@@ -37,10 +37,14 @@ enum DesktopQuestionControl {
         return nil
     }
 
-    static func desktop(home: URL, thread: String) throws -> NSRunningApplication {
+    private static func checkAccess() throws {
         guard AXIsProcessTrusted() else {
-            throw RemoteCodexError.detail("请在 Mac 的「辅助功能」中允许 Switchly")
+            throw RemoteCodexError.detail("Switchly 辅助功能未生效。若开关已开，请移除旧条目并重新添加当前应用。")
         }
+    }
+
+    static func desktop(home: URL, thread: String) throws -> NSRunningApplication {
+        try checkAccess()
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
         guard apps.count == 1, let app = apps.first, DesktopProjects.selected(home: home) == thread else {
             throw RemoteCodexError.detail("请在 ChatGPT 打开原对话，可留在后台")
@@ -184,7 +188,7 @@ enum DesktopQuestionControl {
 
     static func submit(home: URL, thread: String, replies: [Reply], validate: () async throws -> Void) async throws {
         let unavailable = RemoteCodexError.detail("请在 Mac 上打开原对话并显示提问卡片")
-        guard AXIsProcessTrusted() else { throw RemoteCodexError.detail("请在 Mac 的辅助功能中允许 Switchly 操作提问卡片") }
+        try checkAccess()
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
         guard let application = apps.first(where: \.isActive) else { throw unavailable }
         let app = AXUIElementCreateApplication(application.processIdentifier)

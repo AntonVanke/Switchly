@@ -13,15 +13,16 @@
 .toolRow .txt,.toolRow small,.serverEntry small{font-size:12px;font-weight:400;color:var(--mid)}
 .toolRow .lucide-chevron-right{width:14px;color:var(--dim)}
 .kinds{display:flex;gap:5px;padding:13px 0 9px;position:sticky;top:0;background:var(--pop);z-index:1}
-.kinds button{padding:7px 14px;border-radius:18px;color:var(--mid);font-size:13px}
+.kinds button{padding:7px 3px;flex:1;white-space:nowrap;border-radius:18px;color:var(--mid);font-size:13px}
 .kinds [aria-pressed=true],.toolRow[aria-pressed=true]{color:var(--jade);background:var(--mint)}
-.toolLine{display:flex;align-items:center;gap:6px;border-bottom:1px solid var(--line)}
+.toolLine{content-visibility:auto;contain-intrinsic-size:auto 60px;display:flex;align-items:center;gap:6px;border-bottom:1px solid var(--line)}
 .toolLine .toolRow{min-height:59px;min-width:0;flex:1;overflow-wrap:anywhere}
-.toolLine .toolRow small{display:block;margin-top:2px;line-height:1.5}
+.serverEntry .toolRow small,.toolLine .toolRow small{display:block;margin-top:2px;line-height:1.5}
 .toolLine:not(.expanded) small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .toolLine .explain{min-height:44px;width:34px;color:var(--dim);--is:16px}
 .toolLine .explain[aria-expanded=true]{color:var(--jade)}
 .serverEntry{padding:6px 0;border-bottom:1px solid var(--line)}
-.serverEntry summary{display:flex;gap:10px}
+.serverEntry .toolRow{padding-inline:16px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.serverEntry summary{min-height:42px;align-items:center;display:flex;gap:10px}
 .serverEntry div{font:13px/1.5 ui-monospace,monospace;overflow-wrap:anywhere;padding:5px 0 5px 28px;color:var(--mid)}
 .objective{width:100%;resize:none;background:var(--soft);margin:14px 0;border-radius:16px;border:0;padding:14px;font-size:16px}

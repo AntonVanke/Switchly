@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import SQLite3
 
 @main
@@ -75,6 +76,16 @@ struct RemoteCodexChecks {
                 queued.removeAll { $0["id"] as? String == p["queuedSubmissionId"] as? String }
                 result = ["deleted":queued.count < before]
             case "thread/queue/list":
+                if let flag = try? String(contentsOfFile: "queue-state", encoding: .utf8), flag.hasPrefix("paged") {
+                    if p["cursor"] == nil {
+                        result = ["data":[["id":"from-desktop"]],"nextCursor":"pending"]
+                    } else {
+                        precondition(p["cursor"] as? String == "pending")
+                        if flag == "paged-gone" { queued.removeAll() }
+                        result = ["data":queued]
+                    }
+                    break
+                }
                 if subscribed, !queued.isEmpty {
                     precondition(!queueStarted)
                     queueStarted = true
@@ -99,11 +110,16 @@ struct RemoteCodexChecks {
             case "thread/turns/list":
                 result = ["data": [["id": fixture ? turn : "old", "status": open() ? "inProgress" : "completed"]]]
             case "thread/items/list":
-                let rows: [Object] = [
+                var rows: [Object] = [
                     ["type": "agentMessage", "id": "1", "text": "示例回答", "memoryCitation": "hidden"],
                     ["type": "reasoning", "id": "2", "content": ["hidden"], "summary": ["hidden"]],
                     ["type": "userMessage", "id": "3", "content": [["type": "text", "text": "示例提问"]]]
                 ]
+                if let flag = try? String(contentsOfFile: "queue-state", encoding: .utf8), flag == "delivered",
+                   let clientID = queued.first?["clientUserMessageId"] as? String {
+                    rows.insert(["type":"userMessage", "id":"delivered", "clientId":clientID, "content":[["type":"text", "text":"示例提问"]]], at:0)
+                    queued.removeAll()
+                }
                 result = ["data": rows.map { ["item": $0] }, "nextCursor": "previous"]
             case "model/list":
                 let model: Object = ["model": "sample", "displayName": "示例模型",
@@ -112,13 +128,24 @@ struct RemoteCodexChecks {
             case "plugin/installed":
                 let plugin: Object = ["id": "demo", "name": "demo", "installed": true, "enabled": true]
                 result = ["marketplaces": [["plugins": [plugin]]]]
-            case "app/installed": break
+            case "app/installed":
+                result = ["apps":[["id":"app1","runtimeName":"app","callable":true] as Object,
+                                  ["id":"app2","runtimeName":"disabled","callable":false] as Object]]
             case "skills/list":
                 precondition((p["cwds"] as? [String])?.count == 1)
                 let skill: Object = ["name":"create","description":"创建表格","enabled":true,"path":"/private/fixture"]
-                result = ["data":[["skills":[skill]]]]
+                var skills = [skill]
+                if p["cwds"] as? [String] == ["/sample"] {
+                    skills.append(["name":"only-this-repo","path":"/sample/.agents/skills/local/SKILL.md","enabled":true])
+                }
+                result = ["data":[["skills":skills]]]
             case "collaborationMode/list": result = ["data":[["mode":"plan"]]]
-            case "mcpServerStatus/list": result = ["data":[["name":"demo","tools":["calendar":["description":"测试"]]] as Object]]
+            case "mcpServerStatus/list":
+                let tools: [String:Object] = [
+                    "calendar":["description":"测试", "_meta":["connector_id":"app1","connector_name":"日历","connector_description":"日程"]],
+                    "offline":["_meta":["connector_id":"app2"]], "sum":["description":"求和"]
+                ]
+                result = ["data":[["name":"demo","tools":tools] as Object]]
             case "turn/start" where local && !fixture:
                 precondition(subscribed)
                 if resume { precondition((p["input"] as? [Object])?.isEmpty == true) }
@@ -210,6 +237,21 @@ struct RemoteCodexChecks {
         let entries = menu["tools"] as! [[String:String]]
         let skill = entries.first { $0["category"] == "skill" }!
         precondition(skill["description"] == "创建表格" && !String(describing:menu).contains("/private/fixture"))
+        precondition(!entries.contains { $0["name"] == "only-this-repo" || $0["name"] == "offline" })
+        precondition(entries.contains { $0["category"] == "app" && $0["name"] == "日历" && $0["description"] == "日程" })
+        precondition(entries.contains { $0["category"] == "mcp" && $0["name"] == "sum" && $0["server"] == "demo" })
+        let scoped = try await call("options", ["threadId":thread])
+        let scopedEntries = scoped["tools"] as! [[String:String]]
+        let projectTool = scopedEntries.first { $0["name"] == "only-this-repo" }!
+        precondition(!String(describing:scoped).contains("/sample/.agents"))
+        do {
+            _ = try await call("options", ["cwd":"/sample/../other"])
+            preconditionFailure("Do not accept a phone-supplied directory outside the workspace list")
+        } catch RemoteCodexError.detail {}
+        do {
+            _ = try await call("send", ["tool":projectTool["id"]!, "text":"wrong scope"])
+            preconditionFailure("Project-only skills must not leak into new non-project threads")
+        } catch RemoteCodexError.detail {}
         let servers = try await call("servers")
         precondition((servers["servers"] as? [Object])?.count == 1)
         let started = try await call("send", [
@@ -361,6 +403,19 @@ struct RemoteCodexChecks {
         } catch RemoteCodexError.detail {}
         let cancelled = try await call("queued", ["token":token, "action":"cancel"])
         precondition(cancelled["cancelled"] as? Bool == true)
+        let state = folder.appendingPathComponent("queue-state")
+        let next = try await call("enqueue", ["text":"示例提问"])["queued"] as! String
+        try Data("paged".utf8).write(to: state)
+        let second = try await call("thread")
+        precondition(second["queued"] as? [String] == [next], "Keep an identical message on a later queue page")
+        try Data("paged-gone".utf8).write(to: state)
+        let gone = try await call("thread")
+        precondition(gone["queued"] == nil, "Drop a message when all queue pages exclude it")
+        _ = try await call("enqueue", ["text":"示例提问"])
+        try Data("delivered".utf8).write(to: state)
+        let delivered = try await call("thread")
+        precondition(delivered["queued"] == nil, "A delivered clientId wins over an old queue snapshot")
+        try FileManager.default.removeItem(at: state)
         let pending = try await call("enqueue", ["text":"执行"])["queued"] as! String
         try FileManager.default.removeItem(at: writer)
         _ = try await call("queued", ["token":pending,"action":"start"])
@@ -442,6 +497,22 @@ struct RemoteCodexChecks {
             print("FAIL: original screenshot disappeared after macOS cleaned up the temporary file")
             exit(1)
         }
+        let localCopy = home.appendingPathComponent("deleted.png")
+        let higher = try Data(contentsOf: URL(fileURLWithPath:"Remote/web/public/icon-512.png"))
+        try higher.write(to: localCopy)
+        let recovered = try await res.fetch(["threadId":thread,"key":key,"full":true,"imageParts":true])
+        precondition(recovered["src"] as? String == "data:image/png;base64," + higher.base64EncodedString(),
+                     "Prefer the matching local original over a lower-resolution saved preview")
+        let white = CGContext(data:nil, width:512, height:512, bitsPerComponent:8, bytesPerRow:2048,
+                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
+        white.setFillColor(gray:1,alpha:1)
+        white.fill(CGRect(x:0,y:0,width:512,height:512))
+        let replaced = CGImageDestinationCreateWithURL(localCopy as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(replaced,white.makeImage()!,nil)
+        precondition(CGImageDestinationFinalize(replaced))
+        let originalOnly = try await res.fetch(["threadId":thread,"key":key,"full":true,"imageParts":true])
+        precondition(originalOnly["src"] as? String == uri, "A different image at the same location must not replace the archive")
+        try FileManager.default.removeItem(at:localCopy)
         let unrelated = try? await res.fetch(["threadId":UUID().uuidString,"key":key])
         let wrong = try? await res.fetch(["threadId":thread,"key":token("unrelated")])
         precondition(unrelated == nil && wrong == nil)
@@ -576,6 +647,43 @@ struct RemoteCodexChecks {
         precondition(store.preview(html.path, thread: UUID().uuidString) == nil)
         let picture = URL(fileURLWithPath: "Remote/web/public/icon-192.png")
         let data = try Data(contentsOf: picture)
+        var pixels = Data(count: 720 * 3200 * 4)
+        pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            arc4random_buf(bytes.baseAddress!, bytes.count)
+        }
+        let image = CGImage(width:720, height:3200, bitsPerComponent:8, bitsPerPixel:32, bytesPerRow:720*4,
+                            space:CGColorSpaceCreateDeviceRGB(), bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue),
+                            provider:CGDataProvider(data:pixels as CFData)!, decode:nil, shouldInterpolate:false, intent:.defaultIntent)!
+        let original = NSMutableData()
+        let writer = CGImageDestinationCreateWithData(original, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(writer, image, nil)
+        precondition(CGImageDestinationFinalize(writer) && original.length > 1 << 20)
+        let longShot = directory.appendingPathComponent("LongShot.png")
+        try (original as Data).write(to:longShot)
+        let keyHD = store.image(["path":longShot.path],thread:thread)!
+        let large = try await store.fetch(["threadId":thread, "key":keyHD, "full":true])
+        precondition(large["src"] as? String == "data:image/png;base64," + (original as Data).base64EncodedString(), "full size PNG must keep its bytes")
+        let begin: Object = ["threadId":thread,"key":keyHD,"full":true,"imageParts":true]
+        var piece = try await store.fetch(begin)
+        precondition(piece["imageVersion"] as? Int == 2, "legacy and full resolution cache must be distinct")
+        guard let transfer = piece["transfer"] as? String else {preconditionFailure("original image must use bounded frames")}
+        var received = Data()
+        while let part = piece["part"] as? String {
+            precondition(part.count < 2 << 20 && piece["offset"] as? Int == received.count)
+            received.append(Data(base64Encoded:part)!)
+            if received.count == original.length { break }
+            piece = try await store.fetch(["threadId":thread,"key":keyHD,"transfer":transfer,"offset":received.count])
+        }
+        precondition(received == original as Data)
+        do {
+            _ = try await store.fetch(["key":keyHD,"threadId":thread,"transfer":transfer,"offset":1])
+            preconditionFailure("finished image transfer reused")
+        } catch RemoteCodexError.detail {}
+        let previewHD = try await store.fetch(["threadId":thread,"key":keyHD])
+        let previewData = Data(base64Encoded: (previewHD["src"] as! String).split(separator:",").last!.description)!
+        let sourceHD = CGImageSourceCreateWithData(previewData as CFData,nil)!
+        let propertiesHD = CGImageSourceCopyPropertiesAtIndex(sourceHD,0,nil) as! [CFString:Any]
+        precondition((propertiesHD[kCGImagePropertyPixelHeight] as! Int) >= 960, "preview is too small for a high density phone")
         let encoded = "data:image/png;base64," + data.base64EncodedString()
         let documents = root.appendingPathComponent("Documents")
         try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)

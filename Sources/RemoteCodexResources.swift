@@ -20,6 +20,19 @@ final class RemoteCodexResources {
         let thread: String
         let source: Source
     }
+    private struct Raster: Sendable {
+        let mime: String
+        let data: Data
+        var uri: String { "data:" + mime + ";base64," + data.base64EncodedString() }
+    }
+    private struct Download {
+        let key: String
+        let image: Raster
+        var offset: Int
+        var touched = Date()
+    }
+    private var downloads = [String:Download]()
+    private let partSize = 768 << 10
     private var tokens: [Entry: String] = [:]
     private var entries: [String: Entry] = [:]
     private var order = [String]()
@@ -36,6 +49,7 @@ final class RemoteCodexResources {
     }
 
     func clear() {
+        downloads.removeAll()
         tokens.removeAll()
         entries.removeAll()
         order.removeAll()
@@ -129,52 +143,86 @@ final class RemoteCodexResources {
               let entry = entries[token], entry.thread == thread else {
             throw RemoteCodexError.detail("请刷新对话后重试")
         }
+        downloads = downloads.filter { $0.value.touched.timeIntervalSinceNow > -90 && entries[$0.value.key] != nil }
+        if let transfer = params["transfer"] as? String {
+            guard let stream = downloads[transfer], stream.key == token,
+                  params["offset"] as? Int == stream.offset else { throw RemoteCodexError.detail("请重新加载图片") }
+            return part(stream, transfer)
+        }
         let full = params["full"] as? Bool == true
+        let segmented = full && params["imageParts"] as? Bool == true
         let source: Source
+        var original: String?
         if case .attachment(let message, let position, let path) = entry.source {
             if let data = await archive.read(thread: thread, message: message, position: position) {
                 source = .recovered(data)
+                original = path
             } else if let path {
                 source = .file(path)
             } else {
                 throw RemoteCodexError.detail("图片已不可用")
             }
         } else if case .displayed(let id, let path) = entry.source {
-            if let data = await archive.displayed(thread: thread, item: id) { source = .recovered(data) }
+            if let data = await archive.displayed(thread: thread, item: id) {
+                source = .recovered(data)
+                original = path
+            }
             else if let path { source = .file(path) }
             else { throw RemoteCodexError.detail("图片已不可用") }
         } else {
             source = entry.source
         }
-        if case .file(let path) = source, isDocument(path) {
-            if params["automatic"] as? Bool == true { return ["tap": true] }
-            let pair = try await Task.detached(priority: .userInitiated) {
-                let url = URL(fileURLWithPath: path, isDirectory: false)
-                let data = try Self.read(url, limit: 40 << 20, document: true)
-                return (try Self.render(data, full: full), full ? try? Self.render(data, full: false) : nil)
-            }.value
-            guard entries[token] != nil else { throw RemoteCodexError.disconnected }
-            var response: Object = ["src": pair.0]
-            response["thumbnail"] = pair.1
-            return response
-        }
-        let result = try await Task.detached(priority: full ? .userInitiated : .utility) {
-            switch source {
-            case .attachment, .displayed: throw RemoteCodexError.detail("图片已不可用")
-            case .recovered(let data): return ("src", try Self.render(data, full: full))
-            case .text(let value): return ("text", value)
-            case .preview(let url):
+        let document: Bool
+        if case .file(let path) = source { document = isDocument(path) }
+        else { document = false }
+        if document, params["automatic"] as? Bool == true { return ["tap":true] }
+        if case .text(let text) = source { return ["text":text] }
+        if case .preview(let url) = source {
+            let html = try await Task.detached(priority: .userInitiated) {
                 guard url.resolvingSymlinksInPath().path == url.path,
                       let data = try Self.read(url, limit: 1_048_576), let html = String(data: data, encoding: .utf8) else {
                     throw RemoteCodexError.detail("预览文件已不可用")
                 }
-                return ("html", html)
-            case .file(let path): return ("src", try Self.render(Self.read(URL(fileURLWithPath: path, isDirectory: false), limit: 40 << 20), full: full))
-            case .encoded(let value): return ("src", try Self.render(Data(base64Encoded: value), full: full))
+                return html
+            }.value
+            guard entries[token] != nil else { throw RemoteCodexError.disconnected }
+            return ["html":html]
+        }
+        let candidate = full ? original.flatMap { isDocument($0) ? nil : $0 } : nil
+        let (image, thumbnail) = try await Task.detached(priority: full ? .userInitiated : .utility) {
+            let data: Data?
+            switch source {
+            case .recovered(let bytes):
+                data = candidate.flatMap { Self.higherResolution($0, matching:bytes) } ?? bytes
+            case .file(let path):
+                data = try Self.read(URL(fileURLWithPath:path,isDirectory:false), limit:40 << 20, document:document)
+            case .encoded(let value): data = Data(base64Encoded:value)
+            default: throw RemoteCodexError.detail("图片已不可用")
             }
+            let image = try Self.render(data, full:full, segmented:segmented)
+            let thumb = document && full ? try? Self.render(data, full:false).uri : nil
+            return (image,thumb)
         }.value
         guard entries[token] != nil else { throw RemoteCodexError.disconnected }
-        return [result.0: result.1]
+        var result: Object
+        if segmented, image.data.count > partSize {
+            while downloads.count >= 4 || downloads.values.reduce(image.data.count, { $0 + $1.image.data.count }) > 80 << 20 {
+                guard let first = downloads.min(by:{ $0.value.touched < $1.value.touched }) else { break }
+                downloads[first.key] = nil
+            }
+            result = part(Download(key:token, image:image, offset:0), UUID().uuidString)
+        } else { result = ["src":image.uri] }
+        result["imageVersion"] = 2
+        result["thumbnail"] = thumbnail
+        return result
+    }
+
+    private func part(_ stream: Download, _ id: String) -> Object {
+        let start = stream.offset, data = stream.image.data
+        let end = min(start + partSize, data.count)
+        downloads[id] = end < data.count ? Download(key:stream.key, image:stream.image, offset:end) : nil
+        return ["transfer":id, "offset":start, "total":data.count, "mime":stream.image.mime,
+                "part":data[start..<end].base64EncodedString()]
     }
 
     private func isDocument(_ path: String) -> Bool {
@@ -197,7 +245,42 @@ final class RemoteCodexResources {
         return try? handle.read(upToCount: Int(info.st_size))
     }
 
-    private static func render(_ data: Data?, full: Bool) throws -> String {
+    // A file path can be reused after a chat was recorded. Compare visible pixels before preferring it.
+    private static func higherResolution(_ path: String, matching saved: Data) -> Data? {
+        let file = URL(fileURLWithPath:path,isDirectory:false).standardizedFileURL
+        guard file.resolvingSymlinksInPath() == file,
+              let current = try? read(file, limit:40 << 20), current != saved,
+              let original = CGImageSourceCreateWithData(current as CFData, nil),
+              let archive = CGImageSourceCreateWithData(saved as CFData, nil) else { return nil }
+
+        func size(_ source: CGImageSource) -> (width: Int, height: Int)? {
+            guard let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString:Any],
+                  let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int,
+                  w > 0, h > 0, w <= 80_000_000 / h else { return nil }
+            return (max(w,h),min(w,h))
+        }
+        guard let full = size(original), let small = size(archive), full.width > small.width,
+              abs(Double(full.height)*Double(small.width)/Double(full.width) - Double(small.height)) <= 2 else { return nil }
+
+        func pixels(_ source: CGImageSource) -> [UInt8]? {
+            let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+                                           kCGImageSourceCreateThumbnailWithTransform:true,
+                                           kCGImageSourceThumbnailMaxPixelSize:96]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary),
+                  let buffer = CGContext(data:nil, width:32, height:32, bitsPerComponent:8, bytesPerRow:128,
+                                         space:CGColorSpaceCreateDeviceRGB(), bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let raw = buffer.data else { return nil }
+            buffer.interpolationQuality = .high
+            buffer.draw(image, in:CGRect(x:0, y:0, width:32, height:32))
+            return Array(UnsafeBufferPointer(start:raw.assumingMemoryBound(to:UInt8.self),count:4096))
+        }
+        guard let a = pixels(original), let b = pixels(archive) else { return nil }
+        var difference = 0
+        for i in a.indices { difference += abs(Int(a[i]) - Int(b[i])) }
+        return difference <= 6 * a.count ? current : nil
+    }
+
+    private static func render(_ data: Data?, full: Bool, segmented: Bool = false) throws -> Raster {
         let unavailable = RemoteCodexError.detail("图片已不可用")
         guard let data, let source = CGImageSourceCreateWithData(data as CFData, nil),
               let raw = CGImageSourceGetType(source), let type = UTType(raw as String),
@@ -205,19 +288,20 @@ final class RemoteCodexResources {
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = properties[kCGImagePropertyPixelWidth] as? Int, let h = properties[kCGImagePropertyPixelHeight] as? Int,
               w > 0, h > 0, w <= 80_000_000 / h else { throw unavailable }
-        if full, data.count <= (type == .gif ? 6 << 20 : 768 << 10), [.png, .jpeg, .gif, .webP].contains(type), let mime = type.preferredMIMEType {
-            return "data:\(mime);base64," + data.base64EncodedString()
+        if full, segmented || data.count <= 10 << 20, [.png, .jpeg, .gif, .webP].contains(type), let mime = type.preferredMIMEType {
+            return Raster(mime:mime, data:data)
         }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                         kCGImageSourceCreateThumbnailWithTransform: true,
-                                        kCGImageSourceThumbnailMaxPixelSize: full ? 2400 : 384]
+                                        kCGImageSourceThumbnailMaxPixelSize: min(max(w,h), full ? (segmented ? 8192 : 3840) : 1080)]
         let output = NSMutableData()
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
               let writer = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else {
             throw unavailable
         }
-        CGImageDestinationAddImage(writer, image, [kCGImageDestinationLossyCompressionQuality: full ? 0.86 : 0.79] as CFDictionary)
+        CGImageDestinationAddImage(writer, image, [kCGImageDestinationLossyCompressionQuality: full ? 0.95 : 0.91] as CFDictionary)
         guard CGImageDestinationFinalize(writer) else { throw unavailable }
-        return "data:image/jpeg;base64," + (output as Data).base64EncodedString()
+        guard output.length <= (segmented ? 64 : 11) << 20 else { throw unavailable }
+        return Raster(mime:"image/jpeg", data:output as Data)
     }
 }

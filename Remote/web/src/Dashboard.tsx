@@ -132,6 +132,12 @@ function Plot({model:m,labels,index,select}:{model:Model,labels?:string[],index?
   </svg>
 }
 
+function SpeedDigits({value,animate}:{value?:number,animate:boolean}){
+  const text=fixed(value)
+  return <strong aria-label={text}>{Array.from(text,(char,i)=>
+    <span key={String(text.length-i)+char} className={animate&&char!=='.'?'speedDigit':''} aria-hidden="true">{char}</span>)}</strong>
+}
+
 function Speed({online}:{online:boolean}){
   const {report,error,reload}=useSpeed(online)
   const [chosen,setChosen]=useState<string>()
@@ -150,13 +156,15 @@ function Speed({online}:{online:boolean}){
   const select=(i:number)=>setStamp(i===23?undefined:report.hourStart+i*3600)
   const hour=m.hours[index],value=rate(hour)
   const time=report.labels[index]
+  const age=Date.now()-m.lastAt
+  const pulse=online&&m.latest!==undefined&&age>=-1000&&age<8000&&!error
   const slow=value!==undefined&&!!m.baseline&&value<m.baseline*.8
   return <div className="scroll speed">
     {error&&<Problem message={error} retry={reload}/>}
     <section className="speedMain">
-      <div className="spread muted tiny"><span className="row"><i className={'sampleDot'+(online&&now-m.lastAt<900000?' fresh':'')}/>最近一段 · {since(m.lastAt,now)}</span>
+      <div className="spread muted tiny"><span className="row"><i key={m.lastAt} className={'sampleDot'+(online&&age<900000?' fresh':'')+(pulse?' pulse':'')}/>最近一段 · {since(m.lastAt,now)}</span>
         {report.indexing&&<span>统计中…</span>}<IconButton icon={Info} label="统计口径" kind="plain" onClick={()=>setInfo(true)}/></div>
-      <div className="speedNow"><strong>{fixed(m.latest)}</strong><span className="muted">Token/s</span>{m.slower&&online&&<b className="slowTag">近期偏慢</b>}</div>
+      <div className="speedNow"><SpeedDigits value={m.latest} animate={pulse}/><span className="muted">Token/s</span>{m.slower&&online&&<b className="slowTag">近期偏慢</b>}</div>
       <div className="spread"><strong className="txt" title={m.id}>{name(m.id)}</strong><span className="tiny muted">{sources[m.source]}</span></div>
       <div className="speedMetrics">
         <div>24 小时均速<b>{fixed(rate(m.day))}</b></div><div>7 天基线<b>{fixed(m.baseline)}</b></div><div>较基线<b>{difference(m.latest,m.baseline)}</b></div>
@@ -165,7 +173,7 @@ function Speed({online}:{online:boolean}){
       {report.models.map(row=><button className="speedModel" key={row.id} aria-pressed={row.id===m.id}
         onClick={()=>{setChosen(row.id);setStamp(undefined)}}>
         <span className="txt" title={row.id}><b>{name(row.id)}</b><small>{since(row.lastAt,now)}</small></span>
-        <Plot model={row}/><b>{fixed(row.latest)}</b><b className={row.slower?'speedSlow':''}>{difference(row.latest,row.baseline)}</b>
+        <Plot model={row}/><b key={fixed(row.latest)} className={online&&Date.now()-row.lastAt<8000?'speedDigit':''}>{fixed(row.latest)}</b><b className={row.slower?'speedSlow':''}>{difference(row.latest,row.baseline)}</b>
       </button>)}
     </section>
     <section className="speedTrend">

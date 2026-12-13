@@ -85,11 +85,18 @@ struct RemoteSettingsView: View {
                    isOn: Binding(get: { model.remote.desktopTasksEnabled }, set: { model.setDesktopTasks($0) }))
             Toggle("允许手机操作桌面提问卡片",
                    isOn: Binding(get: { model.remote.desktopAnswersEnabled }, set: { model.setDesktopAnswers($0) }))
-            HStack {
-                Text("引导和继续需在 Mac 打开原对话，回答提问需前台显示第一题。")
+            if remote.desktopAnswersEnabled || remote.desktopTasksEnabled {
+                let allowed = remote.accessibilityTrusted == true
+                HStack {
+                    Label(allowed ? "辅助功能已生效" : "当前版本未获得辅助功能权限",
+                          systemImage: allowed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(allowed ? Color.green : Color.orange)
+                    Spacer()
+                    if !allowed { Button("辅助功能设置…", action: model.showAccessibility) }
+                }
+                Text(allowed ? "引导和继续需在 Mac 打开原对话，回答提问需前台显示第一题。"
+                             : "若开关已开启，请在辅助功能列表移除旧的 Switchly，重新添加「应用程序」中的 Switchly 并开启。")
                     .font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                if remote.desktopAnswersEnabled || remote.desktopTasksEnabled { Button("辅助功能设置…", action: model.showAccessibility) }
             }
         }
     }

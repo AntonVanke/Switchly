@@ -1,4 +1,5 @@
 import {useCallback, useEffect, useRef, useState} from 'react'
+import {joinHistory,insertHistory,joinIndex} from './history'
 import {cachedHistory,client} from './transport'
 import {errorText} from './ui'
 
@@ -14,10 +15,10 @@ export type Item = {
   title?:string, detail?:string, src?:string, requestId?:string, answered?:string, answers?:Record<string,string>, replyTo?:string, questions?:Question[], decisions?:string[]
 }
 export type History = TaskTime & {
-  items:Item[], state:Phase, turnId?:string, cursor?:string, project?:string, revision?:string,
+  items:Item[], partial?:boolean, gaps?:{before:string,cursor:string}[], state:Phase, turnId?:string, cursor?:string, project?:string, revision?:string,
   model?:string, fast?:boolean, depth?:string, canQueue?:boolean, canSteer?:boolean, steerTurnId?:string, resumeTurnId?:string, queued?:string[]
 }
-export type Tool = {id:string,name:string,description?:string,category?:'app'|'skill'|'plugin'}
+export type Tool = {id:string,name:string,description?:string,category?:'app'|'skill'|'plugin'|'mcp',server?:string,action?:string}
 export type Options = {plan?:boolean,models:{id:string, name:string, depths:string[], fast:boolean, isDefault?:boolean}[], tools?:Tool[]}
 export type Unit = '5h'|'7d'|'month'
 export type Account = {
@@ -30,7 +31,7 @@ export type Draft = {text:string, model?:string, depth?:string, fast?:boolean, t
 
 export const running = (s:Phase) => ['running','thinking','reconnecting'].includes(s)
 
-export function useQuery<T>(method:string, enabled:boolean, period = 0, cacheMs = 0, threadId?:string) {
+export function useQuery<T>(method:string, enabled:boolean, period = 0, cacheMs = 0, threadId?:string, cwd?:string) {
   const [value, setValue] = useState<T>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -40,13 +41,14 @@ export function useQuery<T>(method:string, enabled:boolean, period = 0, cacheMs 
     const seq = ++serial.current
     setBusy(true)
     try {
-      const data:T = await (name==='models'?client.request('options',{modelsOnly:true}):client.request(name,threadId?{...params,threadId}:params))
+      const data:T = await (name==='models'?client.request('options',{modelsOnly:true}):client.request(name,threadId?{...params,threadId}:cwd?{...params,cwd}:params))
       if(seq === serial.current){ setValue(data); fetched.current=Date.now(); setError('') }
       return data
     } catch(e) {
       if(seq === serial.current) setError(errorText(e))
     } finally { if(seq === serial.current) setBusy(false) }
-  }, [method,threadId])
+  }, [method,threadId,cwd])
+  useEffect(()=>{fetched.current=0;setValue(undefined);setError('')},[method,threadId,cwd])
   useEffect(() => {
     if(!enabled){setBusy(false);return}
     const listener=()=>{if (!document.hidden && Date.now()-fetched.current>=cacheMs) void run()}
@@ -66,7 +68,7 @@ function merge<T extends {id:string}>(prior:T[], next:T[]) {
   return Array.from(new Map([...prior, ...next].map(x=>[x.id,x])).values())
 }
 
-type ThreadEvent = TaskTime & {threadId:string, state?:Phase, turnId?:string, item?:Item, resolved?:string, refresh?:boolean}
+type ThreadEvent = TaskTime & {threadId:string, queued?:string[], state?:Phase, turnId?:string, item?:Item, resolved?:string, refresh?:boolean}
 type Page<T> = (T & {unchanged?:false,revision?:string}) | {unchanged:true,revision:string,state?:Phase,turnId?:string}
 
 function clock(prev:TaskTime,e:ThreadEvent):TaskTime{
@@ -128,12 +130,12 @@ function useWarmHistory(rows:Thread[],online:boolean,selected?:string) {
     if(!online||!local)return
     let stopped=false,timer:number
     const saved=new Map<string,number>()
+    const retryAt=new Map<string,number>()
     async function step(){
       if(stopped||!local)return
       const now=Date.now()
-      const row=!document.hidden&&latest.current.slice(0,24).find(t=>
-        t.id!==selected&&!t.cachedAt&&t.updatedAt*1000>now-7*86400_000&&
-        !running(t.state)&&(saved.get(t.id)??0)<t.updatedAt)
+      const row=!document.hidden&&latest.current.slice(0,60).find(t=>
+        t.id!==selected&&!t.cachedAt&&now>=(retryAt.get(t.id)??0)&&(saved.get(t.id)??-1)<t.updatedAt)
       if(row){
         saved.set(row.id,row.updatedAt)
         try{
@@ -145,9 +147,10 @@ function useWarmHistory(rows:Thread[],online:boolean,selected?:string) {
               await local.remember(row.id,value,now,true)
             }
           }
-        }catch{}
+          retryAt.delete(row.id)
+        }catch{saved.delete(row.id);retryAt.set(row.id,Date.now()+60000)}
       }
-      if(!stopped)timer=window.setTimeout(step,row?950:10000)
+      if(!stopped)timer=window.setTimeout(step,row?1200:10000)
     }
     timer=window.setTimeout(step,1700)
     return ()=>{stopped=true;clearTimeout(timer)}
@@ -158,7 +161,7 @@ export function useThreads(online:boolean,selected?:string) {
   const [rows,setRows]=useState<Thread[]>(()=>client.recent?.threads||[])
   const [warm,setWarm]=useState(false)
   useWarmHistory(rows,online&&warm,selected)
-  useLocalHistory('@threads',rows.length&&!rows[0].cachedAt?rows:undefined)
+  useLocalHistory('@threads',rows.some(t=>!t.cachedAt)?rows:undefined)
   useEffect(()=>client.subscribe(e=>{
     if(e.event==='recent')setRows(prev=>prev.some(t=>!t.cachedAt)?prev:client.recent?.threads||[])
   }),[])
@@ -185,7 +188,7 @@ export function useThreads(online:boolean,selected?:string) {
         if(!paged.current)known.current.clear()
         for(const row of page.threads)known.current.add(row.id)
         setRows(prev=>{
-          let next=paged.current?merge(prev,page.threads):[...page.threads]
+          let next=paged.current||page.cursor||!page.threads.length?joinIndex(prev,page.threads):[...page.threads]
           for(const e of updates.values())next=updateList(next,e)
           return next.sort(byTime)
         })
@@ -223,7 +226,7 @@ export function useThreads(online:boolean,selected?:string) {
 
 function updateHistory(prev:History,e:ThreadEvent):History {
   const items=e.resolved?prev.items.filter(i=>i.requestId!==e.resolved):prev.items
-  return {...prev,...clock(prev,e),revision:e.refresh&&!e.item&&!e.resolved?prev.revision:undefined,items:e.item?merge(items,[e.item]):items,
+  return {...prev,...clock(prev,e),queued:e.queued??prev.queued,revision:e.refresh&&!e.item&&!e.resolved?prev.revision:undefined,items:e.item?merge(items,[e.item]):items,
     state:e.state??prev.state,turnId:e.turnId??(e.refresh?prev.turnId:undefined)}
 }
 
@@ -262,7 +265,6 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   const [synced,setSynced]=useState(false)
-  const paged=useRef(false)
   const latest=useRef(data)
   useLocalHistory(threadId,synced&&!data?.cachedAt?data:undefined)
   const local=client.local
@@ -271,12 +273,10 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
     let live=true
     const restore=(page?:History)=>{
       const prior=latest.current
-      if(!live||!page?.cachedAt||prior&&!prior.cachedAt)return
-      if(prior?.cachedAt){
-        const [newer,older]=prior.cachedAt>page.cachedAt?[prior,page]:[page,prior]
-        const overlap=older.items.findIndex(row=>row.id===newer.items[0]?.id)
-        if(overlap>0)page={...newer,items:merge(older.items.slice(0,overlap),newer.items)}
-        else if(newer===prior)return
+      if(!live||!page?.cachedAt)return
+      if(prior){
+        if(!prior.cachedAt||prior.cachedAt>=page.cachedAt)page=joinHistory(page,prior,!!prior.cachedAt)
+        else page=joinHistory(prior,page,true)
       }
       latest.current=page
       setData(page)
@@ -293,7 +293,7 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
   const apply=useCallback((next:History)=>{
     latest.current=next
     setData(next)
-    if(!paged.current&&!next.cachedAt)cache.put(threadId,next)
+    if(!next.cachedAt)cache.put(threadId,next)
   },[cache,threadId])
   const refresh=useCallback(async(cursor?:string,check=false)=>{
     if(!threadId||!online)return
@@ -302,7 +302,7 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
     loading.current=updates
     setBusy(true)
     try{
-      const base=check&&!cursor&&!paged.current?latest.current:undefined
+      const base=check&&!cursor?latest.current:undefined
       const reply:HistoryPage=await client.request('thread',{threadId,cursor,revision:base?.revision})
       if(loading.current!==updates)return
       let page=materialize(reply,base)
@@ -317,18 +317,9 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
           apply({...prev,state:page.state,turnId:page.turnId})
         }
       }else if(cursor&&prev){
-        paged.current=true
-        apply({...prev,cursor:page.cursor,revision:undefined,items:merge(page.items,prev.items)})
+        apply(insertHistory(prev,page,cursor))
       }else{
-        let next=page as History
-        if(prev&&(paged.current||prev.cachedAt&&page.cursor)){
-          const overlap=prev.items.findIndex(i=>i.id===page.items[0]?.id)
-          if(overlap>0){
-            paged.current=true
-            next={...page,cursor:prev.cachedAt?page.cursor:prev.cursor,revision:undefined,items:merge(prev.items.slice(0,overlap),page.items)}
-          }
-          else paged.current=false
-        }
+        const next=joinHistory(prev,page)
         apply(updates.reduce(updateHistory,next))
       }
       setSynced(true)
@@ -372,5 +363,16 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
       loading.current=undefined;refetch.current=''
     }
   },[online,threadId,refresh,apply])
+  const backfill=useRef(0)
+  const edge=data?.gaps?.at(-1)?.cursor??data?.cursor
+  useEffect(()=>{
+    if(!online||!synced||busy||error||!edge||backfill.current>=4||document.hidden)return
+    const timer=setTimeout(()=>{
+      if(document.hidden||loading.current)return
+      backfill.current++
+      void refresh(edge)
+    },2200)
+    return ()=>clearTimeout(timer)
+  },[online,synced,busy,error,edge,refresh])
   return {data,error,busy,synced,refresh}
 }

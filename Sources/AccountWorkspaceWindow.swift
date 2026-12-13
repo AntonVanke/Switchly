@@ -57,9 +57,15 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }) {
         let key = "requestedDesktopAccessibility"
-        guard !defaults.bool(forKey: key) else { return }
-        defaults.set(true, forKey: key)
-        if !trusted() { prompt() }
+        let enabled = defaults.bool(forKey: "remoteDesktopAnswers") || defaults.bool(forKey: "remoteDesktopTasks")
+        let requested = defaults.bool(forKey: key)
+        guard !requested || enabled else { return }
+        let granted = trusted()
+        if enabled { NSLog("Switchly desktop controls: %@", granted ? "available" : "needs authorization") }
+        if !requested {
+            defaults.set(true, forKey: key)
+            if !granted { prompt() }
+        }
     }
 
     func showSettings() throws { try present(WorkspaceDisplayCommand(kind: "settings")) }
@@ -139,6 +145,12 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
                 .receive(on: RunLoop.main).sink { [weak self] _ in self?.updateAccounts() }.store(in: &observers)
             model.$busy.combineLatest(model.$removalNotice, model.updater.$state)
                 .receive(on: RunLoop.main).sink { [weak self] _ in self?.updateSettings() }.store(in: &observers)
+            Timer.publish(every: 3, tolerance: 0.5, on: .main, in: .common).autoconnect()
+                .sink { [weak self] _ in
+                    guard let self, let remote = lastSettings?.remote,
+                          remote.desktopTasksEnabled || remote.desktopAnswersEnabled else { return }
+                    if remote.accessibilityTrusted != AXIsProcessTrusted() { updateSettings() }
+                }.store(in: &observers)
             NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
                 .receive(on: RunLoop.main).sink { [weak self] _ in
                     self?.updateSettings()
@@ -264,10 +276,11 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
     }
 
     private func updateSettings() {
+        guard let connection else { return }
         let state = SettingsState(preferences: WorkspaceSettingsPreferences(defaults: defaults),
                                   busy: model.busy, removalNotice: model.removalNotice, update: model.updater.state,
-                                  remote: model.remote.state)
-        guard state != lastSettings, let connection else { return }
+                                  remote: model.remote.settingsState())
+        guard state != lastSettings else { return }
         connection.send(WorkspaceDisplayCommand(kind: "settingsState", preferences: state.preferences,
                                                settingsBusy: state.busy, removalNotice: state.removalNotice,
                                                update: state.update, remote: state.remote))

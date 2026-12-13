@@ -92,6 +92,12 @@ function Pair(){
 
 function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof useTheme>){
   const online=status==='online'
+  const [disconnected,setDisconnected]=useState(false)
+  useEffect(()=>{
+    if(online){setDisconnected(false);return}
+    const timer=setTimeout(()=>setDisconnected(true),2600)
+    return ()=>clearTimeout(timer)
+  },[online])
   const {latest,alerts}=useAndroidUpdate()
   const [tab,setTab]=useState(0)
   const [show,setShow]=useState<''|'device'|'confirm'|'new'>('')
@@ -218,19 +224,19 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
   }
   const projects=Array.from(new Map(threads.rows.filter(t=>t.project&&t.cwd).map(t=>[t.cwd!,t.project])).entries())
   return <main className="base">
-    {!online&&<button className="notice" onClick={device}><CloudOff/>{connection[status]}{cachedAt&&' · 缓存于 '+new Date(cachedAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})}</button>}
-    <div className={'deck'+(target?leaving?' leaving':' inChat':'')+(split?' split'+(sidebar||!target?'':' collapsed'):'')}>
+    <div className={'deck'+(wide&&(tab===1||tab===3)?' expanded':'')+(target?leaving?' leaving':' inChat':'')+(split?' split'+(sidebar||!target?'':' collapsed'):'')}>
       <div className="base homeScreen" inert={!!target&&!leaving&&(!split||!sidebar)}>
         <div className="spread top">
-          <button className="device" onClick={device}><span className="machine"><Monitor/><span className={online?'light':'light warn'}/></span><span className="txt">{host}</span><span className="down"><ChevronDown/></span></button>
+          <button className="device" onClick={device}><span className="machine"><Monitor/><span className={disconnected?'light warn':'light'}/></span><span className="txt">{host}</span><span className="down"><ChevronDown/></span></button>
           {account&&<button className="quick" aria-label={'切换账号 '+account.name} onClick={()=>go(1)}><Avatar a={account}/>{remaining===undefined?'-':remaining+'%'}<ArrowLeftRight/></button>}
         </div>
         {tab===0&&<Conversations current={target?.id} list={threads} open={open} create={()=>setShow('new')} online={online}/>}
-        {tab===1&&<AccountPage users={users} online={online} showStats={id=>{setScope(id);setTab(2)}}/>}
+        {tab===1&&<AccountPage users={users} online={online} wide={wide} showStats={id=>{setScope(id);setTab(2)}}/>}
         {tab===2&&<Dashboard users={users} online={online} initial={scope}/>}
         {tab===3&&<>
           <div className="heading"><h1 className="pageTitle">设置</h1></div>
           <div className="scroll pad settings">
+            <section className="settingsColumn">
             <h2 className="sub">设备</h2><Row icon={Monitor} title={host} desc={'云端中继 · '+connection[status]} onClick={device}/>
             <h2 className="sub">账号</h2>
             <Row icon={ArrowLeftRight} title="额度耗尽后切换并继续" desc="仅在执行中的任务因额度中断时" checked={users.value?.autoSwitch??false} disabled={!online||!users.value||users.busy}
@@ -243,6 +249,8 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
               localStorage.setItem('switchly:sendMode',next)
             }}/>
             <div className="details modeHint">{mode==='follow'?'当前任务结束后发送':'立即补充当前任务的指令'}</div>
+            </section>
+            <section className="settingsColumn">
             <h2 className="sub">显示</h2>
             <Row icon={dark?Moon:Sun} title="深色模式" checked={dark} onClick={toggleTheme}/>
             <Row icon={ImageMinus} title="清理图片缓存" desc={imageStatus} onClick={clearImages}/>
@@ -255,6 +263,7 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
             </>}
             <h2 className="sub">配对</h2>
             <Row icon={Unlink} title="解除配对" onClick={()=>setShow('confirm')}/>
+            </section>
           </div>
         </>}
         <nav className="tabs">{tabs.map(([name,Icon],i)=><button key={name} onClick={()=>go(i)} className={tab===i?'sel':''} aria-current={tab===i?'page':undefined}>
@@ -267,13 +276,14 @@ function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof u
       {target&&drafts.has(draftsKey)&&<div className="base chatScreen" inert={leaving}>
         <Chat key={draftsKey} mode={mode} target={selected?{...selected,sentFrom:target.sentFrom}:target} cache={cache} options={options} online={online} back={back} open={open} refresh={()=>void threads.refresh()}
           usage={()=>go(2)} sidebar={split?sidebar:undefined} toggleSidebar={toggleSidebar}
-          host={host} connection={connection[status]} device={device}
+          host={host} connection={connection[status]} offline={disconnected&&!online} device={device}
           draft={drafts.get(draftsKey)!} change={changeDraft} draftError={draftIssues.get(draftsKey)}/>
       </div>}
     </div>
     {show==='device'&&<Sheet title="设备与连接" close={close}>
       <div className="step"><Wifi/>云端中继<span className="grow"/>{location.hostname}</div>
       <div className="step"><Monitor/><span className="txt">{host}</span><span className="grow"/>{connection[status]}</div>
+      {!online&&cachedAt&&<div className="step muted"><CloudOff/>上次同步 {new Date(cachedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})}</div>}
       {!online&&<Row icon={RefreshCw} title="重新连接" onClick={()=>{close();void client.connect()}}/>}
       <Row icon={Unlink} title="解除配对" onClick={()=>setShow('confirm')}/>
     </Sheet>}

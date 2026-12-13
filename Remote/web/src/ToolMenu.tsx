@@ -9,9 +9,9 @@ type Action='commands'|'photos'|'files'|'draw'|'model'|'activity'|'usage'|'serve
 type Props={commands:boolean,draft:Draft,patch:(d:Partial<Draft>)=>void,close:()=>void,action:(k:Action)=>void,
   catalog:ReturnType<typeof useQuery<Options>>,active:boolean,threadId:string,model?:string,fast?:boolean,canFast?:boolean}
 type CommandRow={icon:LucideIcon,name:string,desc?:string,checked?:boolean,run:()=>void}
-const categories=['全部','插件','技能','应用']
-const icons=[Command,Blocks,BookOpen,Cuboid]
-const groups=['','plugin','skill','app']
+const categories=['全部','插件','技能','应用','MCP']
+const icons=[Command,Blocks,BookOpen,Cuboid,Server]
+const groups=['','plugin','skill','app','mcp']
 function group(t:Tool){return Math.max(1,groups.indexOf(t.category||'plugin'))}
 
 export function ToolMenu({commands,draft,patch,close,action,catalog,active,threadId,model,fast,canFast}:Props){
@@ -20,7 +20,8 @@ export function ToolMenu({commands,draft,patch,close,action,catalog,active,threa
   const [detail,setDetail]=useState('')
   const query=search.trim().toLowerCase()
   const all=catalog.value?.tools||[]
-  const tools=all.filter(t=>(!filter||filter===group(t))&&[t.name,t.description].join(' ').toLowerCase().includes(query))
+  const tools=all.filter(t=>(!filter||filter===group(t))&&[t.name,t.description,t.action,t.server].join(' ').toLowerCase().includes(query))
+    .sort((a,b)=>group(a)-group(b))
   const options:CommandRow[]=[]
   const add=(icon:LucideIcon,name:string,key:Action,desc?:string)=>options.push({icon,name,desc,run:()=>action(key)})
   if(!commands){
@@ -33,7 +34,7 @@ export function ToolMenu({commands,draft,patch,close,action,catalog,active,threa
     if(!active&&canFast)add(Zap,'快速模式','fast',fast?'切换至标准速度':'提高生成速度')
     if(threadId)add(ListChecks,'活动详情','activity','查看任务状态和执行记录')
     add(ChartNoAxesColumn,'用量统计','usage','查看各账号用量')
-    add(Server,'MCP','servers','查看服务器与可用工具')
+    add(Server,'MCP','servers','按服务器选择工具')
   }
   if(threadId&&!active)add(Target,'目标','goal','设置这段对话的持续目标')
   if(catalog.value?.plan&&!active)options.push({icon:ClipboardList,name:'计划模式',desc:'先讨论方案和执行步骤',
@@ -58,23 +59,29 @@ export function ToolMenu({commands,draft,patch,close,action,catalog,active,threa
         const open=detail===t.id
         return <div className={'toolLine'+(open?' expanded':'')} key={t.id}>
           <button className="toolRow" aria-pressed={t.id===draft.tool} onClick={()=>pick(t)}>
-            <Icon/><span className="grow"><b>{t.name}</b>{t.description&&<small>{t.description}</small>}</span>
+            <Icon/><span className="grow"><b>{t.name}</b>{(t.server||t.description)&&<small>{[t.server,t.action!==t.name?t.action:'',t.description].filter(Boolean).join(' · ')}</small>}</span>
             {t.id===draft.tool&&<Check className="plus"/>}
           </button>
-          {t.description&&<button className="explain" aria-label={t.name+' 说明'} aria-expanded={open} onClick={()=>setDetail(open?'':t.id)}><Info/></button>}
+          {(t.description||t.server)&&<button className="explain" aria-label={t.name+' 说明'} aria-expanded={open} onClick={()=>setDetail(open?'':t.id)}><Info/></button>}
         </div>
       })}
     </div>
   </Sheet>
 }
 
-export function ServerMenu({close}:{close:()=>void}){
+export function ServerMenu({close,catalog,choose}:{close:()=>void,catalog:Props['catalog'],choose:(tool:Tool)=>void}){
+  const byServer=new Map((catalog.value?.tools??[]).filter(t=>t.server).map(t=>[JSON.stringify([t.server,t.action]),t]))
   const query=useQuery<{servers:{name:string,tools:string[],resources:number}[]}>('servers',true)
   return <Sheet title="MCP 服务器" close={close}>
     {query.error?<Problem message={query.error} retry={()=>void query.run()}/>:query.busy?<div className="details">正在读取…</div>:
       !query.value?.servers.length?<div className="details">暂无服务器</div>:query.value.servers.map(s=>
         <details className="serverEntry" key={s.name}><summary><Server/><span className="txt grow">{s.name}</span><small>{s.tools.length} 个工具</small></summary>
-          {s.tools.map(name=><div key={name}>{name}</div>)}{s.resources>0&&<div>{s.resources} 个资源</div>}
+          {s.tools.map(name=>{
+            const tool=byServer.get(JSON.stringify([s.name,name]))
+            return tool?<button className="toolRow" key={name} onClick={()=>choose(tool)}>
+              <span className="grow"><b>{tool.name}</b>{tool.description&&<small>{tool.description}</small>}</span><ChevronRight/>
+            </button>:<div key={name}>{name} · {catalog.busy?'读取中':'暂不可用'}</div>
+          })}{s.resources>0&&<div>{s.resources} 个资源</div>}
         </details>)}
   </Sheet>
 }

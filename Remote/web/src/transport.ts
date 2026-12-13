@@ -1,3 +1,4 @@
+import {joinIndex,archivedItem} from './history.ts'
 import {DeviceStorage} from './storage.ts'
 import type {History,Thread} from './data.ts'
 
@@ -62,11 +63,10 @@ class Session {
 
 type Recent={savedAt:number,threads:Thread[],pages:Record<string,History>}
 const snapshotLifetime=30*60*1000
-export const localLifetime=7*86400_000
 export function cachedHistory(page:History,cachedAt:number):History{
-  const {state,project,model,depth,fast,startedAt,durationMs}=page
-  const items=page.items.map(({requestId,decisions,streaming,...item})=>item)
-  return {items,state,project,model,depth,fast,startedAt,durationMs,cachedAt}
+  const {state,project,model,depth,fast,startedAt,durationMs,cursor,gaps}=page
+  const items=page.items.map(archivedItem)
+  return {items,state,project,model,depth,fast,startedAt,durationMs,cachedAt,cursor,gaps}
 }
 
 export async function openRecent(secret:CryptoKey,channel:string,data:string):Promise<Recent|undefined>{
@@ -91,16 +91,13 @@ class RemoteClient {
   status:Status='unpaired'
   local?:DeviceStorage
   recent?:Recent
-  private expire?:number
   private readonly resumeID=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('')
   noteLocalIndex(rows:Thread[],savedAt:number,local:DeviceStorage){
     if(this.local!==local||(this.recent?.savedAt??0)>=savedAt)return
     this.updateRecent({savedAt,pages:{},threads:rows.map(t=>({...t,cachedAt:savedAt}))})
   }
   private updateRecent(recent?:Recent){
-    clearTimeout(this.expire)
     this.recent=recent
-    if(recent)this.expire=window.setTimeout(()=>this.updateRecent(),recent.savedAt+localLifetime-Date.now())
     this.emit({event:'recent'})
   }
   private ws?:WebSocket
@@ -189,10 +186,11 @@ class RemoteClient {
       const local=await DeviceStorage.create(secret)
       if(epoch!==this.generation)return
       if(this.local?.id!==local.id){this.updateRecent();this.local=local}
-      if(!this.recent)void this.local.recentThreads().then(saved=>{
-        if(!saved||epoch!==this.generation||this.status==='online'||(this.recent?.savedAt??0)>=saved.savedAt)return
-        this.updateRecent({savedAt:saved.savedAt,pages:{},threads:saved.value.map(t=>({...t,cachedAt:saved.savedAt}))})
-      }).catch(()=>{})
+      if(!this.recent){
+        const saved=await this.local.recentThreads().catch(()=>undefined)
+        if(epoch!==this.generation)return
+        if(saved)this.updateRecent({savedAt:saved.savedAt,pages:{},threads:saved.value.map(t=>({...t,cachedAt:t.cachedAt||saved.savedAt}))})
+      }
       const channel=Array.from(new Uint8Array(await sign(secret,0)),x=>x.toString(16).padStart(2,'0')).join('')
       if(epoch!==this.generation)return
       const socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws')
@@ -208,8 +206,10 @@ class RemoteClient {
           if(msg.type==='snapshot'){
             const page=await openRecent(secret,channel,msg.data).catch(()=>undefined)
             if(page&&valid()&&this.status!=='online'){
-              if(page.savedAt>(this.recent?.savedAt??0))this.updateRecent(page)
-              void this.local?.remember('@threads',page.threads,page.savedAt).catch(()=>{})
+              if(page.savedAt>(this.recent?.savedAt??0)){
+                this.updateRecent({...page,threads:joinIndex(this.recent?.threads??[],page.threads)})
+              }
+              void this.local?.remember('@threads',page.threads,page.savedAt,true).catch(()=>{})
               for(const [id,value] of Object.entries(page.pages)){
                 void this.local?.remember(id,value,page.savedAt,true).catch(()=>{})
               }

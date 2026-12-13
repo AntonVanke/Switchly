@@ -28,6 +28,10 @@
 
 ![模型生成速度](generation-speed.png)
 
+### 新样本到达时的菜单栏与仪表盘读数
+
+![用示例速度演示数字切换和采样点动效](token-speed.gif)
+
 ### 用量趋势与账号对比
 
 ![用量趋势与账号对比](usage.png)
@@ -69,6 +73,10 @@
 | ![切换账号](mobile-accounts.png) | ![生成速度](mobile-speed.png) | ![用量统计](mobile-usage.png) |
 
 ## 折叠屏内屏
+
+| 账号列表与切换 | 设置分栏 |
+| --- | --- |
+| ![左右分栏的账号列表和切换操作](fold-accounts.png) | ![内屏设置](fold-settings.png) |
 
 | 左右分栏答题 | 收起侧栏 |
 | --- | --- |

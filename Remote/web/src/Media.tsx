@@ -1,11 +1,12 @@
 import {createContext,useContext,useEffect,useMemo,useRef,useState,type ReactNode} from 'react'
 import {ChevronRight,FileText,Image,ImageOff,PanelsTopLeft,RefreshCw} from 'lucide-react'
+import {joinImage, type ImagePart} from './imageTransfer'
 import {ZoomImage} from './ZoomImage'
 import {client} from './transport'
 import type {Attachment,Item} from './data'
 import {errorText,Problem,Sheet} from './ui'
 
-type Resource={src?:string,thumbnail?:string,tap?:boolean,text?:string,html?:string}
+type Resource={src?:string,imageVersion?:number,legacy?:boolean,thumbnail?:string,tap?:boolean,text?:string,html?:string}
 function resources(threadId:string){
   const tasks=new Map<string,Promise<Resource>>()
   const queue:{start:()=>void,cancel:()=>void}[]=[]
@@ -18,24 +19,38 @@ function resources(threadId:string){
     const hit=tasks.get(id)
     if(hit)return hit
     const local=client.local
-    const thumbnail=JSON.stringify([threadId,picture])
+    const legacy=JSON.stringify([threadId,picture])
+    const thumbnail='hd/'+legacy
+    const oldKey=legacy+(full?':full':'')
     const cacheKey=thumbnail+(full?':full':'')
     async function load():Promise<Resource>{
       if(picture){
         const src=await local?.image(cacheKey).catch(()=>undefined)
         if(src&&raster.test(src))return {src}
+        if(client.status!=='online'){
+          const old=await local?.image(oldKey).catch(()=>undefined)
+          if(old&&raster.test(old))return {src:old,legacy:true}
+        }
       }else{
         const text=await local?.detail(threadId,key).catch(()=>undefined)
         if(text)return {text}
       }
       if(disposed)throw Error('对话已关闭')
-      const value:Resource=await client.request('resource',{threadId,key,full,automatic:!!picture&&!full},picture?(full?14000:17000):45000)
+      const value:Resource&Partial<ImagePart>=await client.request('resource',
+        {threadId,key,full,automatic:!!picture&&!full,imageParts:!!picture&&full},picture?(full?30000:17000):45000)
+      if(value.transfer&&full&&picture){
+        value.src=await joinImage(value as ImagePart,(transfer,offset)=>{
+          if(disposed||client.local!==local)throw Error('对话已关闭')
+          return client.request('resource',{threadId,key,transfer,offset,full:true,imageParts:true},30000)
+        })
+      }
+      const hd=value?.imageVersion===2||!!value?.transfer
       if(value?.thumbnail&&raster.test(value.thumbnail)){
         tasks.set(key,Promise.resolve({src:value.thumbnail}))
-        void local?.cacheImage(thumbnail,value.thumbnail).catch(()=>{})
+        void local?.cacheImage(hd?thumbnail:legacy,value.thumbnail).catch(()=>{})
       }
       if(!picture&&value?.text)void local?.rememberDetail(threadId,key,value.text).catch(()=>{})
-      if(picture&&value?.src&&raster.test(value.src))void local?.cacheImage(cacheKey,value.src).catch(()=>{})
+      if(picture&&value?.src&&raster.test(value.src))void local?.cacheImage(hd?cacheKey:oldKey,value.src).catch(()=>{})
       return value
     }
     const task=new Promise<Resource>((resolve,reject)=>{
@@ -43,7 +58,7 @@ function resources(threadId:string){
         active++
         load().then(value=>{
           if(!value?.src&&!value?.text&&!value?.html&&!value?.tap)throw Error('内容已不可用')
-          if(!value.src||full)tasks.delete(id)
+          if(!value.src||full||value.legacy)tasks.delete(id)
           resolve(value)
         }).catch(e=>{tasks.delete(id);reject(e)}).finally(()=>{active--;advance()})
       }
@@ -108,7 +123,10 @@ export function useResource(key?:string,full=false,picture?:string){
   },[store,key,full,picture,attempt])
   const retry=()=>setAttempt(a=>a+1)
   useEffect(()=>{
-    if(result?.error)return client.subscribe(event=>{if(event.event==='connection'&&client.status==='online')retry()})
+    if(result?.error||result?.value?.legacy){
+      if(result.value?.legacy&&client.status==='online'){retry();return}
+      return client.subscribe(event=>{if(event.event==='connection'&&client.status==='online')retry()})
+    }
   },[result])
   return {...(result?.key===key?result:undefined),retry}
 }

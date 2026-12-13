@@ -1,9 +1,10 @@
 import type {Draft,History,Thread} from './data'
+import {joinHistory,joinIndex} from './history.ts'
 import type {Selection} from './Conversations'
 
 const enc=new TextEncoder(),dec=new TextDecoder()
-const lifetime=7*86400_000
-const maxSize=192*1024*1024
+const historyLimit=128*1024*1024
+const maxSize=384*1024*1024
 const chunkSize=1024*1024
 type Manifest={revision:string,parts:number[]}
 type CacheRecord<T>={value:T,savedAt:number}
@@ -196,10 +197,16 @@ export class DeviceStorage{
     })
     if(!data)return
     const entry:CacheRecord<T>=JSON.parse(dec.decode(await this.unseal(id,data)))
-    if(Date.now()-entry.savedAt<=lifetime)return entry
+    return entry
   }
-  recentThreads(){return this.readRecent<Thread[]>('@threads')}
-  recentPage(id:string){return this.readRecent<History>(id)}
+  async recentThreads(){
+    await this.writers.get('recent/@threads')
+    return this.readRecent<Thread[]>('@threads')
+  }
+  async recentPage(id:string){
+    await this.writers.get('recent/'+id)
+    return this.readRecent<History>(id)
+  }
   async detail(thread:string,key:string){
     return (await this.readRecent<string>('detail/'+thread+'/'+key))?.value
   }
@@ -209,30 +216,33 @@ export class DeviceStorage{
   remember(name:string,value:History|Thread[]|string,savedAt=Date.now(),partial=false){
     const key='recent/'+name
     const task=(this.writers.get(key)??Promise.resolve()).catch(()=>{}).then(async()=>{
-      if(this.writers.get(key)!==task)return
       const id=await this.draftID(key)
-      if(partial&&typeof value!=='string'&&!Array.isArray(value)){
-        const old=await this.recentPage(name).catch(()=>undefined)
-        if(old&&old.savedAt>=savedAt)return
-        if(old&&value.items.length){
-          const first=value.items[0].id
-          const index=old.value.items.findIndex(i=>i.id===first)
-          if(index>0)value={...value,items:[...old.value.items.slice(0,index),...value.items]}
+      if(partial&&typeof value!=='string'){
+        if(Array.isArray(value)){
+          const prior=await this.readRecent<Thread[]>(name)
+          if(prior&&prior.savedAt>=savedAt)return
+          if(prior)value=joinIndex(prior.value,value)
+        }else{
+          const prior=await this.readRecent<History>(name)
+          if(prior&&prior.savedAt>=savedAt)return
+          if(prior)value=joinHistory(prior.value,value,true)
         }
       }
       const bytes=enc.encode(JSON.stringify({savedAt,value}))
       const payload=await this.seal(id,bytes)
       const size=payload.bytes.byteLength
+      if(size>historyLimit)return
+      const index=await this.draftID('recent/@threads')
       await transaction(await this.open(),['recent','activity'],'readwrite',tx=>{
         const activity=tx.objectStore('activity'),pages=tx.objectStore('recent')
         const rows=activity.getAll()
         rows.onsuccess=()=>{
           const entries=rows.result as ImageInfo[]
           if(entries.some(e=>e.id===id&&e.used>savedAt))return
-          let total=size
+          let total=size+(id===index?0:entries.find(e=>e.id===index)?.size??0)
           for(const item of entries.sort((a,b)=>b.used-a.used)){
-            if(item.id===id)continue
-            if(Date.now()-item.used>lifetime||total+item.size>64*1024*1024){
+            if(item.id===id||item.id===index)continue
+            if(total+item.size>historyLimit){
               activity.delete(item.id);pages.delete(item.id)
             }else total+=item.size
           }
@@ -254,7 +264,6 @@ export class DeviceStorage{
       info.onsuccess=()=>{
         if(!info.result)return
         const now=Date.now()
-        if(now-info.result.used>lifetime){usage.delete(id);images.delete(id);return}
         image=images.get(id)
         usage.put({...info.result,used:now},id)
       }
@@ -276,7 +285,7 @@ export class DeviceStorage{
         let total=size,count=1
         for(const item of (rows.result as ImageInfo[]).sort((a,b)=>b.used-a.used)){
           if(item.id===id)continue
-          if(now-item.used>lifetime||total+item.size>maxSize||count>=2048){
+          if(total+item.size>maxSize||count>=2048){
             usage.delete(item.id);images.delete(item.id)
           }else{total+=item.size;count++}
         }

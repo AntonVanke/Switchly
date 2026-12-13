@@ -584,6 +584,11 @@ private func checkDownloadRetries(in directory: URL) async throws {
         workspace.requestInitialAccess(trusted: { true }, prompt: { prompts += 1 })
         workspace.requestInitialAccess(trusted: { false }, prompt: { prompts += 1 })
         try check(prompts == 1, "Honor an existing grant and later revocation")
+        let pending = model.remote.settingsState(trusted: { false })
+        let granted = model.remote.settingsState(trusted: { true })
+        try check(pending.accessibilityTrusted == false && granted.accessibilityTrusted == true &&
+                  pending.desktopTasksEnabled == granted.desktopTasksEnabled && prompts == 1,
+                  "Settings must check the calling app without prompting or changing the phone permission")
         try await accountAuthenticator(in: temp.appendingPathComponent("Authenticator"), accounts: accounts, home: home)
         try await LoginLinkChecks.run(in: temp.appendingPathComponent("LoginLinks"),
                                       executable: URL(fileURLWithPath: CommandLine.arguments[0]), candidate: candidate)

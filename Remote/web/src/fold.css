@@ -41,3 +41,47 @@
 @media(prefers-reduced-motion:reduce){
   .split :is(.chatScreen,.homeScreen),.foldStart{transition:none}
 }
+
+.accountLayout{display:flex;flex:1;min-height:0}
+.accountList,.settingsColumn{min-width:0}
+.accountHeading b{overflow-wrap:anywhere}
+.accountList>.seg{flex:none}
+#root:has(.deck.expanded){width:min(100%,1120px)}
+.expanded{--left:47%;--gutter:1px;--space:clamp(18px,2.5vw,32px)}
+.expanded .tabs{padding-inline:4%;padding-block:4px}
+.expanded .tabs button{font-size:13px;flex-direction:row;gap:8px}
+.expanded .heading{padding-inline:var(--space);padding-bottom:17px}
+.expanded :is(.accountLayout,.settings){display:grid;grid-template-columns:var(--left) minmax(0,1fr);gap:var(--gutter);padding:0;align-items:stretch;grid-template-rows:minmax(0,1fr)}
+.expanded :is(.accountDetail,.settingsColumn){padding:0 var(--space) 22px;min-width:0}
+.expanded .accountList,.expanded .settingsColumn:first-child{border-right:1px solid var(--line)}
+.expanded .accountList>.seg{margin-inline:var(--space)}
+.expanded .accountList .pad{padding:10px calc(var(--space) - 10px) 16px}
+.expanded .acrow{padding:12px 10px;gap:10px;min-height:78px;border:1px solid transparent;border-radius:16px;transition:background-color .16s,border-color .16s}
+.expanded .acrow[aria-current]{background:var(--mint);border-color:color-mix(in srgb,var(--teal) 26%,transparent)}
+.expanded .acrow[aria-current] .faint{color:var(--jade)}
+.expanded .acrow .spread.tiny{flex-wrap:wrap;row-gap:2px}
+.expanded .accountDetail .sub{margin-top:6px;margin-bottom:15px}
+.expanded .accountHeading{gap:14px;margin:0 0 18px}
+.expanded .accountHeading .avatar{width:44px;height:44px;font-size:16px}
+.expanded .accountDetail .block{margin:12px 0 16px;border-radius:18px;padding:8px 17px 14px;background:var(--soft)}
+.expanded .accountDetail .block>div+div{border-top:1px solid var(--line);margin-top:12px;padding-top:4px}
+.expanded .accountDetail .line{gap:18px}
+.expanded .accountDetail .line>span{min-width:52px}
+.expanded .accountDetail .line b{min-width:44px;text-align:right;font-variant-numeric:tabular-nums}
+.expanded .settings{--left:50%;overflow:hidden}
+.expanded .settingsColumn{overflow:auto;scrollbar-width:none;overscroll-behavior:contain}
+.expanded .settingsColumn .sub{margin:25px 2px 9px}
+.expanded .settingsColumn .sub:first-child{margin-top:6px}
+.expanded .settingsColumn .cardrow{padding:12px 14px;min-height:56px;border-radius:15px;background:var(--soft)}
+.expanded .settingsColumn .cardrow:has(+.cardrow){border-bottom-left-radius:0;border-bottom-right-radius:0}
+.expanded .settingsColumn .cardrow+.cardrow{border-top-left-radius:0;border-top-right-radius:0}
+.expanded .settingsColumn .seg{min-height:43px}
+.expanded .settingsColumn .seg button{min-height:37px}
+@media(horizontal-viewport-segments:2){
+  #root:has(.deck.expanded){width:100%}
+  .expanded :is(.accountLayout,.settings){--left:calc(env(viewport-segment-width 0 0,50%) - env(safe-area-inset-left,0px));--gutter:calc(env(viewport-segment-left 1 0,50%) - env(viewport-segment-right 0 0,50%))}
+}
+@media(prefers-reduced-motion:no-preference){
+  .accountDetail{animation:accountIn .2s ease-out}
+  @keyframes accountIn{from{opacity:.45;transform:translateY(5px)}}
+}

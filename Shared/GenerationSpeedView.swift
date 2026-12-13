@@ -39,6 +39,52 @@ private func recency(_ milliseconds: Int64, _ now: Date) -> String {
     return "\(seconds / 86400) 天前"
 }
 
+struct SpeedReading: View {
+    let value: Double?
+    var placeholder = "-"
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack(alignment: value == nil ? .center : .trailing) {
+            Text("000.0").hidden().accessibilityHidden(true)
+            Text(value == nil ? placeholder : rateText(value))
+                .contentTransition(reduceMotion ? .identity : .numericText(value: value ?? 0))
+                .animation(reduceMotion || value == nil ? nil : .easeOut(duration: 0.34), value: value)
+        }
+        .monospacedDigit()
+        .lineLimit(1)
+    }
+}
+
+struct SpeedSignal: View {
+    let sample: Int64?
+    let active: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @SpeedState private var expanded = false
+
+    var body: some View {
+        Circle().fill(active ? speedTint : Color.secondary)
+            .frame(width: 7, height: 7)
+            .overlay {
+                if sample != nil, !reduceMotion {
+                    Circle().stroke(speedTint, lineWidth: 1.2)
+                        .scaleEffect(expanded ? 2.3 : 1)
+                        .opacity(expanded ? 0 : 0.6)
+                }
+            }
+            .accessibilityHidden(true)
+            .task(id: sample) {
+                guard sample != nil, !reduceMotion else { return }
+                for _ in 0..<2 {
+                    expanded = false
+                    do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+                    withAnimation(.easeOut(duration: 0.82)) { expanded = true }
+                    do { try await Task.sleep(for: .milliseconds(860)) } catch { return }
+                }
+            }
+    }
+}
+
 struct GenerationSpeedView: View {
     let report: GenerationSpeed?
     @SpeedState private var modelID: String?
@@ -78,7 +124,7 @@ struct GenerationSpeedView: View {
         TimelineView(.periodic(from: .now, by: 15)) { time in
             VStack(alignment: .leading, spacing: 15) {
                 HStack(spacing: 8) {
-                    Circle().fill(time.date.timeIntervalSince1970 - Double(model.lastAt)/1000 < 900 ? speedTint : Color.secondary).frame(width: 7, height: 7)
+                    SpeedSignal(sample: model.pulseStamp(), active: time.date.timeIntervalSince1970 - Double(model.lastAt)/1000 < 900)
                     Text("最近一段 · " + recency(model.lastAt, time.date))
                     Spacer()
                     Button { info.toggle() } label: { Image(systemName: "info.circle") }
@@ -90,7 +136,7 @@ struct GenerationSpeedView: View {
                 }
                 .font(.callout).foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(rateText(model.latest)).font(.system(size: 42, weight: .bold)).minimumScaleFactor(0.62)
+                    SpeedReading(value: model.latest).font(.system(size: 42, weight: .bold)).minimumScaleFactor(0.62)
                     Text("Token/s").foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                     if model.slower {
@@ -130,7 +176,7 @@ struct GenerationSpeedView: View {
                                     Text(recency(row.lastAt, time.date)).font(.caption).foregroundStyle(.secondary)
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                                 SpeedPlot(values: row.hours.map(\.rate)).frame(width: 51, height: 24)
-                                Text(rateText(row.latest)).frame(width: 40, alignment: .trailing)
+                                SpeedReading(value: row.latest).frame(width: 40, alignment: .trailing)
                                 Text(speedDifference(row.latest, row.baseline))
                                     .foregroundStyle(row.slower ? speedWarning : Color.primary)
                                     .frame(width: 58, alignment: .trailing)
