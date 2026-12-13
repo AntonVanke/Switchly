@@ -1,7 +1,7 @@
 import {memo, useState} from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import {ArrowRight, Check, Copy, MessageCircleQuestion, ShieldCheck, Terminal} from 'lucide-react'
+import {ArrowRight, Check, Copy, MessageCircleQuestion, ShieldCheck} from 'lucide-react'
 import type {Item,Question} from './data'
 import {Problem,Sheet} from './ui'
 
@@ -115,10 +115,6 @@ export const Message=memo(function Message({item}:{item:Item}){
   if(item.kind==='user')return <div className="bubble">{item.text}</div>
   if(item.kind==='error')return <Problem message={item.text||item.title||'执行失败'}/>
   if(item.kind==='image')return <ImageItem src={item.src} alt={item.title||item.text} />
-  if(item.kind==='activity')return <details className="operation">
-    <summary><span className="row"><Terminal/><span className="txt">{item.title||item.text||'执行记录'}</span></span></summary>
-    {(item.detail||item.text)&&<pre className="code">{item.detail||item.text}</pre>}
-  </details>
   return <div className="response">
     <Markdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={s=>/^https?:\/\//i.test(s)||/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(s)?s:''} components={{
       a:({href,children})=>href&&/^https?:\/\//i.test(href)?<a href={href} target="_blank" rel="noreferrer noopener">{children}</a>:<span>{children}</span>,

@@ -3,13 +3,12 @@ import {ArrowUp,Box,Check,ChevronDown,ChevronLeft,ChevronRight,Command,CornerDow
 import {client} from './transport'
 import {type Draft,type Options,type HistoryCache,type Item,running,useHistory,useQuery} from './data'
 import {Status,type Selection, newSelection} from './Conversations'
+import {Activity,activityTitle,normalizeDepth} from './Activity'
 import {Message, Prompt} from './Items'
 import {IconButton, Problem, Row, Segments, Sheet, errorText} from './ui'
 
 const photoTypes = 'image/png,image/jpeg,image/gif,image/webp'
 const supported = photoTypes + ',.pdf,.txt,.csv,.json,.md,.markdown'
-const levels:Record<string,string>={low:'低', medium:'中', high:'高', xhigh:'极高', ultra:'超高', minimal:'最低', none:'关闭'}
-const normalizeDepth=(d:string)=>levels[d]||d
 function encode(file:File){
   return new Promise<{name:string,mime:string,data:string}>((resolve,reject)=>{
     const reader = new FileReader()
@@ -59,17 +58,19 @@ function displayItems(items:Item[]){
 }
 
 type Props={online:boolean, target:Selection, back:()=>void, draft:Draft, change:(d:Draft)=>void, open:(s:Selection)=>void, refresh:()=>void,
-  cache:HistoryCache, options:ReturnType<typeof useQuery<Options>>}
-export function Chat({online,target,back,draft,change,open,refresh,cache,options}:Props){
+  host:string, connection:string, device:()=>void, cache:HistoryCache, options:ReturnType<typeof useQuery<Options>>}
+export function Chat({online,target,back,draft,change,open,refresh,cache,options,host,connection,device}:Props){
   const {id:threadId,cwd}=target
   const history=useHistory(threadId,online,cache)
   const project=history.data?.project??target.project
   const [sheet,setSheet]=useState<'more'|'activity'|'model'|'add'|''>('')
+  const [activityId,setActivityId]=useState<string>()
   const [working,setWorking]=useState(false)
   const [submitted,setSubmitted]=useState('')
   const [receipt,setReceipt]=useState('')
   const [error,setError]=useState('')
   const feed=useRef<HTMLDivElement>(null)
+  const footer=useRef<HTMLDivElement>(null)
   const text=useRef<HTMLTextAreaElement>(null)
   const fileInput=useRef<HTMLInputElement>(null)
   const follow=useRef(true)
@@ -83,36 +84,46 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
     return ()=>clearTimeout(timer)
   },[receipt])
   const close=()=>setSheet('')
+  const showActivity=(id?:string)=>{setActivityId(id);setSheet('activity')}
   const items=history.data?.items||[]
+  const groups=displayItems(items)
   const waiting=items.find(i=>i.requestId&&i.answered===undefined)
   const phase=waiting?'waiting':history.data?.state||'idle'
+  const status=waiting?.kind==='approval'?'approval':phase
   const active=running(phase)
   const remoteTurn=active&&!history.data?.turnId
   const blocked=remoteTurn||phase==='waiting'||!!threadId&&!history.synced
   const ready=!!(draft.text.trim()||draft.files.length)
   const models=options.value?.models||[]
-  const chosen=models.find(m=>m.id===draft.model)||models.find(m=>m.isDefault)||models[0]
+  const current=active||!draft.model?history.data:draft
+  const chosen=current?.model?models.find(m=>m.id===current.model):models.find(m=>m.isDefault)||models[0]
+  const modelName=chosen?.name||current?.model
   const tools=options.value?.tools||[]
   const tool=tools.find(t=>t.id===draft.tool)
   const patch=(d:Partial<Draft>)=>change({...draft,...d})
   const scrollEnd=()=>{const el=feed.current;if(el){el.scrollTop=el.scrollHeight;follow.current=true;setJump(false)}}
   useLayoutEffect(()=>{
-    const ta=text.current
-    if(ta){ta.style.height='38px';ta.style.height=Math.max(ta.scrollHeight,38)+'px'}
-    if(follow.current)scrollEnd()
-  },[draft.text,draft.files])
+    const ta=text.current!
+    ta.style.height='auto'
+    ta.style.height=ta.scrollHeight+'px'
+  },[draft.text])
   useLayoutEffect(()=>{
     const el=feed.current
     if(!el)return
     if(anchor.current){el.scrollTop+=el.scrollHeight-anchor.current;anchor.current=0}
     else if(follow.current)scrollEnd()
   },[history.data])
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     const el=feed.current!
-    const observer=new ResizeObserver(()=>{
+    const bar=footer.current!
+    const resize=()=>{
+      el.style.setProperty('--footer-height',bar.offsetHeight+'px')
       if(follow.current&&!el.contains(document.activeElement))scrollEnd()
-    })
-    observer.observe(el)
+    }
+    resize()
+    const observer=new ResizeObserver(resize)
+    observer.observe(el,{box:'border-box'})
+    observer.observe(bar,{box:'border-box'})
     return ()=>observer.disconnect()
   },[])
 
@@ -166,67 +177,76 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
   }
   const logs=items.filter(i=>i.kind==='activity'||i.kind==='error')
   const last=logs.at(-1)
+  const stop=()=>void run('stop',{turnId:history.data?.turnId})
+  const reply=()=>{
+    const el=feed.current!
+    const prompt=el.querySelector<HTMLElement>('.question:not(.previous)')
+    if(prompt)el.scrollTop+=prompt.getBoundingClientRect().top-el.getBoundingClientRect().top-12
+    else scrollEnd()
+  }
   return <>
     <div className="spread chatHead">
       <IconButton icon={ChevronLeft} label="返回对话" onClick={back} kind=""/>
-      <button className="grow" onClick={()=>setSheet('activity')}>
+      <button className="grow" onClick={()=>showActivity()}>
         <span className="grow"><span className="chatTitle txt">{target.title}</span>
           <span className="crumb" aria-live="polite"><span className="txt">{project||'未归入项目'}</span>
-            {history.data&&<><span>·</span><Status state={waiting?.kind==='approval'?'approval':phase}/></>}<ChevronDown/>
+            {history.data&&<><span>·</span><Status state={status}/></>}<ChevronDown/>
           </span>
         </span>
       </button>
       <IconButton icon={Ellipsis} label="对话选项" onClick={()=>setSheet('more')} kind=""/>
     </div>
-    <div className="scroll feed" ref={feed} onScroll={e=>{
-      const el=e.currentTarget
-      follow.current=el.scrollHeight-el.clientHeight-el.scrollTop<56
-      setJump(!follow.current)
-    }}>
-      {history.data?.cursor&&<button className="link wide" disabled={history.busy||!online} onClick={()=>{
-        anchor.current=feed.current?.scrollHeight||0
-        void history.refresh(history.data?.cursor)
-      }}>载入更早的消息</button>}
-      {history.error&&<Problem message={history.error} retry={()=>void history.refresh()} />}
-      {threadId&&!history.data&&history.busy&&<div className="empty">正在同步…</div>}
-      {!threadId&&<div className="empty"><Folder/> {project||'未归入项目'}</div>}
-      {displayItems(items).map(group=>{
-        const i=group[0]
-        if(i.kind==='activity')return <button key={i.id} className="activity" onClick={()=>setSheet('activity')}>
-          <ListChecks/><span className="txt">{group.length>1?group.length+' 条活动记录':i.title||i.text||'活动记录'}</span><ChevronRight/>
-        </button>
-        if(i.kind==='question'||i.kind==='approval')return <Prompt item={i} key={i.requestId||i.id} disabled={!online||working||!history.synced||i.requestId===submitted}
-          answer={a=>void run('answer',{requestId:i.requestId,...a})}/>
-        return <Message item={i} key={i.id}/>
-      })}
-      {active&&<div className="block">
-        <button className="activity status" onClick={()=>setSheet('activity')}><Status state={phase}/>{last?.title&&<span className="txt">· {last.title}</span>}<ChevronRight/></button>
-        {phase==='running'&&last?.kind==='activity'&&(last.detail||last.text)&&<pre className="code latest">{last.detail||last.text}</pre>}
-      </div>}
-      {phase==='idle'&&!!items.length&&<button className="activity" onClick={()=>setSheet('activity')}><Status state={phase}/><ChevronRight/></button>}
-    </div>
-    {working&&<div role="status" className="notice live">等待 Mac 确认…</div>}
-    {receipt&&!error&&<div role="status" className="notice live"><Check/>{receipt}</div>}
-    {error&&<Problem message={error}/>}
-    <div className="composerWrap">
-      {jump&&<IconButton kind="round jump" label="回到最新消息" icon={ChevronDown} onClick={scrollEnd}/>}
-      <div className="composer">
-        <input type="file" ref={fileInput} hidden multiple onChange={e=>addFiles(e.target.files)}/>
-        {(draft.files.length>0||tool)&&<div className="picks">
-          {draft.files.map((f,k)=><Attachment file={f} key={k} remove={()=>patch({files:draft.files.filter((_,i)=>i!==k)})}/>)}
-          {tool&&<button className="toolChip" onClick={()=>patch({tool:undefined})}><Command/><span className="txt">{tool.name}</span><X/></button>}
-        </div>}
-        <textarea ref={text} rows={1} value={draft.text} disabled={working} aria-label="消息" onChange={e=>patch({text:e.target.value})}
-          placeholder={!online||remoteTurn?'写下草稿…':phase==='waiting'?'补充消息…':active?'引导当前任务…':'和 ChatGPT 对话…'}
-          onKeyDown={e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.nativeEvent.isComposing){e.preventDefault();void send()}}}/>
-        <div className="tools">
-          <IconButton icon={Plus} label="附件与插件" disabled={working} onClick={()=>setSheet('add')}/>
-          <div className="grow"/>
-          <button className="model" onClick={()=>setSheet('model')} disabled={working} aria-label="模型、速度和思考深度">
-            <span className="txt">{chosen?.name||'模型'}</span>{draft.fast&&<Zap/>}{draft.depth&&<i>{normalizeDepth(draft.depth)}</i>}<ChevronDown/>
+    <div className="chatBody">
+      <div className="scroll feed" ref={feed} onScroll={e=>{
+        const el=e.currentTarget
+        follow.current=el.scrollHeight-el.clientHeight-el.scrollTop<56
+        setJump(!follow.current)
+      }}>
+        {history.data?.cursor&&<button className="link wide" disabled={history.busy||!online} onClick={()=>{
+          anchor.current=feed.current?.scrollHeight||0
+          void history.refresh(history.data?.cursor)
+        }}>载入更早的消息</button>}
+        {history.error&&<Problem message={history.error} retry={()=>void history.refresh()} />}
+        {threadId&&!history.data&&history.busy&&<div className="empty">正在同步…</div>}
+        {!threadId&&<div className="empty"><Folder/> {project||'未归入项目'}</div>}
+        {groups.map(group=>{
+          const i=group[0]
+          if(i.kind==='activity')return <button key={i.id} className="activity" onClick={()=>showActivity(i.id)}>
+            <ListChecks/><span className="txt">{activityTitle(group)}</span><ChevronRight/>
           </button>
-          {active&&!ready&&!remoteTurn?<IconButton kind="circle stop" icon={Square} label="停止执行" disabled={working||!online||blocked} onClick={()=>run('stop',{turnId:history.data?.turnId})}/>
-            :<IconButton kind="circle send" icon={working?RefreshCw:active?CornerDownRight:ArrowUp} label={active?'发送引导':'发送'} onClick={send} disabled={!online||!ready||working||blocked}/>}
+          if(i.kind==='question'||i.kind==='approval')return <Prompt item={i} key={i.requestId||i.id} disabled={!online||working||!history.synced||i.requestId===submitted}
+            answer={a=>void run('answer',{requestId:i.requestId,...a})}/>
+          return <Message item={i} key={i.id}/>
+        })}
+        {active&&<div className="block">
+          <button className="activity status" onClick={()=>showActivity()}><Status state={phase}/>{last?.title&&<span className="txt">· {last.title}</span>}<ChevronRight/></button>
+          {phase==='running'&&last?.kind==='activity'&&(last.detail||last.text)&&<pre className="code latest">{last.detail||last.text}</pre>}
+        </div>}
+        {phase==='idle'&&!!items.length&&<button className="activity" onClick={()=>showActivity()}><Status state={phase}/><ChevronRight/></button>}
+      </div>
+      <div className="composerWrap" ref={footer}>
+        {jump&&<IconButton kind="round jump" label="回到最新消息" icon={ChevronDown} onClick={scrollEnd}/>}
+        {working&&<div role="status" className="notice live">等待 Mac 确认…</div>}
+        {receipt&&!error&&<div role="status" className="notice live"><Check/>{receipt}</div>}
+        {error&&<Problem message={error}/>}
+        <div className="composer">
+          <input type="file" ref={fileInput} hidden multiple onChange={e=>addFiles(e.target.files)}/>
+          {(draft.files.length>0||tool)&&<div className="picks">
+            {draft.files.map((f,k)=><Attachment file={f} key={k} remove={()=>patch({files:draft.files.filter((_,i)=>i!==k)})}/>)}
+            {tool&&<button className="toolChip" onClick={()=>patch({tool:undefined})}><Command/><span className="txt">{tool.name}</span><X/></button>}
+          </div>}
+          <textarea ref={text} rows={1} value={draft.text} disabled={working} aria-label="消息" onChange={e=>patch({text:e.target.value})}
+            placeholder={!online||remoteTurn?'写下草稿…':phase==='waiting'?'补充消息…':active?'引导当前任务…':'和 ChatGPT 对话…'}
+            onKeyDown={e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.nativeEvent.isComposing){e.preventDefault();void send()}}}/>
+          <div className="tools">
+            <IconButton icon={Plus} label="附件与插件" disabled={working} onClick={()=>setSheet('add')}/>
+            <div className="grow"/>
+            <button className="model" onClick={()=>setSheet('model')} disabled={working} aria-label="模型、速度和思考深度">
+              <span className="txt">{modelName||'模型'}</span>{current?.fast&&<Zap/>}{current?.depth&&<i>{normalizeDepth(current.depth)}</i>}<ChevronDown/>
+            </button>
+            {active&&!ready&&!remoteTurn?<IconButton kind="circle stop" icon={Square} label="停止执行" disabled={working||!online||blocked} onClick={stop}/>
+              :<IconButton kind="circle send" icon={working?RefreshCw:active?CornerDownRight:ArrowUp} label={active?'发送引导':'发送'} onClick={send} disabled={!online||!ready||working||blocked}/>}
+          </div>
         </div>
       </div>
     </div>
@@ -244,20 +264,20 @@ export function Chat({online,target,back,draft,change,open,refresh,cache,options
       {!models.length&&!options.error&&<div className="details">{options.busy?'正在读取…':'使用 Mac 当前设置'}</div>}
       {models.map(m=><Row key={m.id} disabled={active} icon={Box} title={m.name} checked={m===chosen}
         onClick={()=>patch({model:m.id,depth:undefined,fast:undefined})}/>)}
-      {!active&&chosen?.fast&&<><h4>速度</h4><Segments options={['标准','快速']} current={draft.fast?1:0} select={n=>patch({model:chosen.id,fast:n===1})}/></>}
+      {!active&&chosen?.fast&&<><h4>速度</h4><Segments options={['标准','快速']} current={current?.fast?1:0} select={n=>patch({model:chosen.id,fast:n===1,depth:current?.depth})}/></>}
       {!active&&!!chosen?.depths.length&&<><h4>思考深度</h4>
-        <Segments options={chosen.depths.map(normalizeDepth)} current={chosen.depths.indexOf(draft.depth||'')} select={n=>patch({model:chosen.id,depth:chosen.depths[n]})}/></>}
+        <Segments options={chosen.depths.map(normalizeDepth)} current={chosen.depths.indexOf(current?.depth||'')} select={n=>patch({model:chosen.id,depth:chosen.depths[n],fast:current?.fast})}/></>}
       <div className="cta"><button className="primary" onClick={close}><Check/>完成</button></div>
     </Sheet>}
     {sheet==='more'&&<Sheet title={target.title} close={close}>
-      <Row icon={ListChecks} title="活动详情" onClick={()=>setSheet('activity')}/>
-      <Row icon={Layers} title="模型与推理" desc={chosen?.name} onClick={()=>setSheet('model')}/>
+      <Row icon={ListChecks} title="活动详情" onClick={()=>showActivity()}/>
+      <Row icon={Layers} title="模型与推理" desc={modelName} onClick={()=>setSheet('model')}/>
       <Row icon={SquarePen} title="新建对话" desc={project||'未归入项目'} onClick={()=>{close();open(newSelection(project,cwd))}}/>
       {threadId&&<Row icon={RefreshCw} title="同步最新消息" onClick={()=>{close();void history.refresh()}}/>}
     </Sheet>}
-    {sheet==='activity'&&<Sheet title="活动详情" close={close}>
-      {history.data&&<Status state={phase}/>}
-      {logs.length?logs.slice().reverse().map(i=><Message key={i.id} item={i}/>):<div className="details">暂无活动记录</div>}
-    </Sheet>}
+    {sheet==='activity'&&<Activity state={status} target={target} history={history.data} models={models}
+      logs={activityId?groups.find(group=>group.some(item=>item.id===activityId))??logs:logs}
+      host={host} connection={connection} device={device} close={close}
+      stop={active&&!working&&online&&!blocked?stop:undefined} reply={phase==='waiting'?reply:undefined}/>}
   </>
 }

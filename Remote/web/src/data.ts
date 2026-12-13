@@ -7,9 +7,13 @@ export type Thread = {id:string, title:string, project:string, cwd?:string, stat
 export type Question = {id:string, question:string, header?:string, multi?:boolean, options?:{label:string, description?:string}[]}
 export type Item = {
   id:string, kind:'user'|'assistant'|'activity'|'question'|'approval'|'error'|'image', text:string,
+  category?:'read'|'command'|'change', files?:string[],
   title?:string, detail?:string, src?:string, requestId?:string, answered?:string, questions?:Question[], decisions?:string[]
 }
-export type History = {items:Item[], state:Phase, turnId?:string, cursor?:string, project?:string, revision?:string}
+export type History = {
+  items:Item[], state:Phase, turnId?:string, cursor?:string, project?:string, revision?:string,
+  model?:string, fast?:boolean, depth?:string
+}
 export type Options = {models:{id:string, name:string, depths:string[], fast:boolean, isDefault?:boolean}[], tools:{id:string, name:string}[]}
 export type Unit = '5h'|'7d'|'month'
 export type Account = {

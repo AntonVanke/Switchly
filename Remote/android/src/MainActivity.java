@@ -14,6 +14,7 @@ import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.ValueCallback;
@@ -29,6 +30,7 @@ import java.util.ArrayList;
 public final class MainActivity extends Activity {
     private static final int SCAN = 1, FILES = 2;
     private WebView page;
+    private Boolean pageDark;
     private ValueCallback<Uri[]> files;
     private final ConnectivityManager.NetworkCallback network = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network n) { runOnUiThread(MainActivity.this::resumeConnection); }
@@ -65,7 +67,6 @@ public final class MainActivity extends Activity {
         });
         root.addView(page);
         setContentView(root);
-        updateBars(getResources().getConfiguration());
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
@@ -73,22 +74,37 @@ public final class MainActivity extends Activity {
         open(getPreferences(MODE_PRIVATE).getString("relay", "switchly.invalid"), "");
     }
 
-    private void updateBars(Configuration config) {
-        boolean dark = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        getWindow().getDecorView().setBackgroundColor(dark ? 0xff191a1b : 0xffffffff);
+    void updateBars(Boolean preference) {
+        pageDark = preference;
+        int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        boolean dark = preference != null ? preference : mode == Configuration.UI_MODE_NIGHT_YES;
+        int color = dark ? 0xff191a1b : 0xffffffff;
+        View decor = getWindow().getDecorView();
+        decor.setBackgroundColor(color);
+        page.setBackgroundColor(color);
+        if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+        if (Build.VERSION.SDK_INT < 35) {
+            getWindow().setStatusBarColor(color);
+            getWindow().setNavigationBarColor(color);
+        }
         if (Build.VERSION.SDK_INT >= 30) {
             int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                     | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             getWindow().getInsetsController().setSystemBarsAppearance(dark ? 0 : light, light);
+        } else {
+            int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            int flags = decor.getSystemUiVisibility();
+            decor.setSystemUiVisibility(dark ? flags & ~light : flags | light);
         }
     }
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
-        updateBars(config);
+        updateBars(pageDark);
     }
 
     private void open(String relay, String fragment) {
+        updateBars(null);
         page.setWebViewClient(new LocalPage(this, relay));
         page.loadUrl("https://" + relay + "/" + fragment);
     }

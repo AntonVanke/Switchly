@@ -9,12 +9,25 @@ enum RemoteCodexContent {
         return s.utf8.count <= limit ? s : String(decoding: s.utf8.prefix(limit), as: UTF8.self) + "…"
     }
 
+    private static func filenames(_ entries: [Object]) -> [String] {
+        var seen = Set<String>()
+        return entries.compactMap { entry in
+            guard let path = entry["path"] as? String ?? entry["name"] as? String,
+                  !path.isEmpty, seen.insert(path).inserted else { return nil }
+            return clip((path as NSString).lastPathComponent, 256)
+        }
+    }
+
     static func item(_ source: Object) -> [Object] {
         guard let type = source["type"] as? String, let id = source["id"] as? String else { return [] }
         let status = source["status"] as? String
         let label = ["inProgress": "执行中", "completed": "已完成", "failed": "失败", "declined": "已拒绝"]
-        func activity(_ title: String, _ detail: String = "") -> [Object] {
-            [["id": id, "kind": "activity", "title": title, "text": label[status ?? ""] ?? title, "detail": detail]]
+        func activity(_ title: String, _ detail: String = "", category: String? = nil, files: [String] = []) -> [Object] {
+            var row: Object = ["id": id, "kind": "activity", "title": title, "text": label[status ?? ""] ?? title,
+                               "detail": detail]
+            row["category"] = category
+            if !files.isEmpty { row["files"] = files }
+            return [row]
         }
         switch type {
         case "userMessage":
@@ -41,12 +54,20 @@ enum RemoteCodexContent {
             return questionItems(source, id: id)
         case "plan": return activity("计划", clip(source["text"]))
         case "commandExecution":
-            return activity("运行命令", [clip(source["command"], 4096), clip(source["aggregatedOutput"], 12_000)]
-                .filter { !$0.isEmpty }.joined(separator: "\n\n"))
+            let detail = [clip(source["command"], 4096), clip(source["aggregatedOutput"], 12_000)]
+                .filter { !$0.isEmpty }.joined(separator: "\n\n")
+            if let actions = source["commandActions"] as? [Object], !actions.isEmpty,
+               actions.allSatisfy({ $0["type"] as? String == "read" }) {
+                let files = filenames(actions)
+                let title = files.isEmpty ? "读取文件" : "读取 \(files.count) 个文件"
+                return activity(title, detail, category: "read", files: files)
+            }
+            return activity("运行命令", detail, category: "command")
         case "fileChange":
             let files = source["changes"] as? [Object] ?? []
             let diff = files.prefix(15).map { clip($0["path"], 512) + "\n" + clip($0["diff"], 4096) }
-            return activity("修改 \(files.count) 个文件", clip(diff.joined(separator: "\n\n")))
+            return activity("修改 \(files.count) 个文件", clip(diff.joined(separator: "\n\n")),
+                            category: "change", files: filenames(files))
         case "mcpToolCall", "dynamicToolCall":
             return activity("调用工具", [source["server"], source["tool"]].compactMap { $0 as? String }.joined(separator: " · "))
         case "collabAgentToolCall", "subAgentActivity": return activity("子智能体", clip(source["tool"] ?? source["kind"]))

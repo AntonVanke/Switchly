@@ -107,6 +107,9 @@ struct DesktopTimeline: Sendable {
     typealias Object = [String: Any]
     var turn: String?
     var state: String?
+    private(set) var model: String?
+    private(set) var depth: String?
+    private(set) var fast: Bool?
     var open = false
     var revision: UInt64 = 0
     private var rows: [(String, Data)] = []
@@ -117,10 +120,22 @@ struct DesktopTimeline: Sendable {
     }
 
     mutating func consume(_ line: Data, end: UInt64) {
-        guard line.range(of: Data("event_msg".utf8)) != nil,
+        guard line.range(of: Data("\"event_msg\"".utf8)) != nil || line.range(of: Data("\"turn_context\"".utf8)) != nil,
               let record = (try? JSONSerialization.jsonObject(with: line)) as? Object,
-              record["type"] as? String == "event_msg", let event = record["payload"] as? Object,
-              let type = event["type"] as? String else { return }
+              let event = record["payload"] as? Object else { return }
+        if record["type"] as? String == "turn_context" {
+            let settings = (event["collaboration_mode"] as? Object)?["settings"] as? Object
+            model = event["model"] as? String ?? settings?["model"] as? String
+            depth = event["effort"] as? String ?? event["reasoning_effort"] as? String ?? settings?["reasoning_effort"] as? String
+            switch event["service_tier_for_turn"] as? String ?? event["service_tier"] as? String {
+            case "fast", "priority": fast = true
+            case "default", "standard": fast = false
+            default: fast = nil
+            }
+            revision = end
+            return
+        }
+        guard record["type"] as? String == "event_msg", let type = event["type"] as? String else { return }
         let tid = event["turn_id"] as? String
         switch type {
         case "task_started":
@@ -162,11 +177,26 @@ struct DesktopTimeline: Sendable {
                 }
             case "CommandExecution":
                 row["type"] = "commandExecution"
-                row["command"] = RemoteCodexContent.clip(item["command"], 4096)
+                let command = (item["command"] as? [String])?.joined(separator: " ") ?? item["command"] as? String
+                row["command"] = RemoteCodexContent.clip(command, 4096)
                 row["aggregatedOutput"] = RemoteCodexContent.clip(item["aggregated_output"], 12_000)
+                let actions = item["parsed_cmd"] as? [Object] ?? item["command_actions"] as? [Object]
+                row["commandActions"] = actions?.map { action -> Object in
+                    var entry: Object = [:]
+                    entry["type"] = (action["type"] as? String)?.lowercased()
+                    entry["path"] = action["path"] as? String ?? action["name"] as? String
+                    return entry
+                }
             case "FileChange":
                 row["type"] = "fileChange"
-                row["changes"] = item["changes"]
+                if let changes = item["changes"] as? [String: Object] {
+                    row["changes"] = changes.keys.sorted().map { path -> Object in
+                        let change = changes[path]
+                        return ["path": path, "diff": RemoteCodexContent.clip(change?["unified_diff"] ?? change?["content"], 4096)]
+                    }
+                } else {
+                    row["changes"] = item["changes"]
+                }
             case "McpToolCall", "CollabAgentToolCall", "SubAgentActivity", "ContextCompaction", "ImageView":
                 row["type"] = kind.prefix(1).lowercased() + kind.dropFirst()
                 for key in ["tool","server","kind"] { row[key] = item[key] as? String }

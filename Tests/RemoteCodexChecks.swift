@@ -13,6 +13,9 @@ struct RemoteCodexChecks {
         }
         let t: Object = ["id": thread, "name": "示例会话", "cwd": "/sample", "projectId": "example",
                          "status": ["type": "idle"], "updatedAt": 1_780_000_000]
+        let local = FileManager.default.fileExists(atPath: "standalone")
+        if local, CommandLine.arguments.contains("proxy") { return }
+        var subscribed = false
         var sent = false
         let fixture = FileManager.default.fileExists(atPath: "state_5.sqlite")
         func open() -> Bool { FileManager.default.fileExists(atPath: "active-fixture") }
@@ -40,10 +43,22 @@ struct RemoteCodexChecks {
             case "initialize": break
             case "project/list": result = ["data": [["id": "example", "name": "测试项目"]]]
             case "thread/list": result = ["data": [t], "nextCursor": "more"]
-            case "thread/read", "thread/resume":
+            case "thread/start", "thread/read", "thread/resume":
+                if method != "thread/read", local {
+                    precondition((p["config"] as? [String: Int])?["thread_unload_delay_secs"] == 0)
+                    precondition(!subscribed)
+                    subscribed = true
+                }
                 var copy = t
                 if open() { copy["status"] = ["type": "active"] }
                 result = ["thread": copy]
+            case "thread/unsubscribe":
+                precondition(local && subscribed && p["threadId"] as? String == thread)
+                subscribed = false
+                try write(["id": id, "result": ["status": "unsubscribed"]])
+                try write(["method": "thread/closed", "params": ["threadId": thread]])
+                try Data().write(to: URL(fileURLWithPath: "released"))
+                continue
             case "thread/turns/list":
                 result = ["data": [["id": fixture ? turn : "old", "status": open() ? "inProgress" : "completed"]]]
             case "thread/items/list":
@@ -61,6 +76,21 @@ struct RemoteCodexChecks {
                 let plugin: Object = ["id": "demo", "name": "demo", "installed": true, "enabled": true]
                 result = ["marketplaces": [["plugins": [plugin]]]]
             case "app/installed": break
+            case "turn/start" where local && !fixture:
+                precondition(subscribed)
+                if !sent {
+                    sent = true
+                    try write(["id":id, "result":["turn":["id":turn]]])
+                    try write(["method":"turn/started","params":["threadId":thread,"turn":["id":turn]]])
+                } else {
+                    try write(["id": id, "error": ["code": -32600, "message": "fixture"]])
+                }
+                continue
+            case "turn/interrupt" where local:
+                precondition(subscribed && sent)
+                try write(["id":id,"result":Object()])
+                try write(["method":"turn/completed","params":["threadId":thread,"turn":["id":turn,"status":"interrupted"]]])
+                continue
             case "turn/start" where fixture, "turn/steer" where fixture:
                 if fixture {
                     let input = (p["input"] as! [Object])[0]
@@ -68,6 +98,10 @@ struct RemoteCodexChecks {
                     precondition(!sent && replies?.first?.call == "call_fixture" && replies?.first?.text == "手机")
                     precondition(open() ? method == "turn/steer" && p["expectedTurnId"] as? String == turn : method == "turn/start")
                     sent = true
+                    if local {
+                        precondition(subscribed)
+                        try write(["method":"turn/completed","params":["threadId":thread,"turn":["id":turn,"status":"completed"]]])
+                    }
                     try write(["id":id, "result":["turn":["id":turn]]])
                     continue
                 }
@@ -148,16 +182,50 @@ struct RemoteCodexChecks {
         precondition(url.deletingLastPathComponent().deletingLastPathComponent().path == scratch.path)
         let bytes = try Data(contentsOf: url)
         precondition(bytes == Data("test".utf8))
+        try activityMetadata()
+        try await releaseFixture(scratch)
         try await desktopFixture(scratch, active: false)
         try await desktopFixture(scratch, active: true)
         print("RemoteCodex synthetic checks passed")
+    }
+
+    @MainActor private static func waitForRelease(in folder: URL) async throws {
+        let marker = folder.appendingPathComponent("released")
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: marker.path) {
+                try FileManager.default.removeItem(at: marker)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw RemoteCodexError.timeout
+    }
+
+    @MainActor private static func releaseFixture(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("release")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appendingPathComponent("standalone"))
+        let bridge = RemoteCodex(program: URL(fileURLWithPath: CommandLine.arguments[0]), home: folder) { _ in }
+        defer { bridge.stop() }
+        _ = try await bridge.handle(["method":"send", "params":["text":"first"]])
+        precondition(!bridge.sharedDaemon && bridge.hasStandaloneWork)
+        _ = try await bridge.handle(["method":"thread", "params":["threadId":thread]])
+        precondition(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("released").path))
+        _ = try await bridge.handle(["method":"stop", "params":["threadId":thread,"turnId":turn]])
+        try await waitForRelease(in: folder)
+        precondition(!bridge.hasStandaloneWork)
+        do {
+            _ = try await bridge.handle(["method":"send", "params":["threadId":thread, "text":"second"]])
+            preconditionFailure()
+        } catch RemoteCodexError.rpc(-32600) {}
+        try await waitForRelease(in: folder)
     }
 
     @MainActor static func desktopFixture(_ root: URL, active: Bool) async throws {
         let folder = root.appendingPathComponent(active ? "active" : "completed")
         let sessions = folder.appendingPathComponent("sessions")
         try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
-        if active { try Data().write(to: folder.appendingPathComponent("active-fixture")) }
+        try Data().write(to: folder.appendingPathComponent(active ? "active-fixture" : "standalone"))
         let file = sessions.appendingPathComponent("rollout-test-\(thread).jsonl")
         func database(_ name: String, _ sql: String) {
             var db: OpaquePointer?
@@ -223,6 +291,10 @@ struct RemoteCodexChecks {
         precondition(!String(describing: items).contains("- 手机") && !String(describing: items).contains("hidden"))
         let args: Object = ["requestId":cards[0]["requestId"]!, "answers":["0":["手机"]]]
         _ = try await call("answer",args)
+        if !active {
+            try await waitForRelease(in: folder)
+            precondition(!bridge.hasStandaloneWork)
+        }
         do { _ = try await call("answer",args); preconditionFailure() } catch RemoteCodexError.detail {}
         let reply = try RemoteCodexContent.replyText(call:"call_fixture",questions:[q],answers:["0":["手机"]])
         let history = RemoteCodexContent.transcript([
@@ -230,5 +302,80 @@ struct RemoteCodexChecks {
             ["id":"u","type":"userMessage","content":[["type":"text","text":reply]]]
         ])
         precondition(history.count == 1 && history.first?["answered"] as? String == "手机")
+    }
+
+    static func activityMetadata() throws {
+        var timeline = DesktopTimeline()
+        var end: UInt64 = 0
+        func feed(_ kind: String, _ payload: Object) throws {
+            let data = try JSONSerialization.data(withJSONObject: ["type": kind, "payload": payload])
+            end += UInt64(data.count) + 1
+            timeline.consume(data, end: end)
+        }
+        func complete(_ item: Object) throws {
+            try feed("event_msg", ["type": "item_completed", "item": item, "turn_id": "sample"])
+        }
+        func activity(_ raw: Object, category: String, files: [String]? = nil) -> Object {
+            let items = RemoteCodexContent.item(raw)
+            precondition(items.count == 1)
+            let first = items[0]
+            precondition(first["category"] as? String == category)
+            precondition(first["files"] as? [String] == files)
+            precondition(first["kind"] as? String == "activity")
+            precondition(first["text"] as? String == "已完成")
+            return first
+        }
+        let actions = [
+            ["type": "read", "name": "README.md", "path": "package/README.md", "command": "cat package/README.md"],
+            ["type": "read", "name": "README.md", "path": "package/README.md", "command": "head package/README.md"],
+            ["type": "read", "name": "笔记.txt", "path": "/work/笔记.txt", "command": "cat /work/笔记.txt"]]
+        var command: Object = ["type": "commandExecution", "id": "test", "status": "completed",
+                               "command": "cat package/README.md /work/笔记.txt", "commandActions": actions,
+                               "aggregatedOutput": "OK"]
+        let directRead = activity(command, category: "read", files: ["README.md","笔记.txt"])
+        precondition(directRead["detail"] as? String == "cat package/README.md /work/笔记.txt\n\nOK")
+        for actionList in [[], [["type":"search"]], [["type":"listFiles"]], actions + [["type":"unknown"]]] {
+            command["commandActions"] = actionList
+            _ = activity(command, category: "command")
+        }
+        command.removeValue(forKey: "commandActions")
+        _ = activity(command, category: "command")
+        let change: Object = ["id": "patch", "type": "fileChange", "status": "completed",
+                              "changes": [["path": "Sources/A.swift", "diff": "+x"],["path": "Tests/A.swift", "diff": "-y"]]]
+        _ = activity(change, category: "change", files: ["A.swift","A.swift"])
+        let nested: Object = ["model": "custom", "reasoning_effort": "low", "developer_instructions": "private"]
+        let context: Object = ["model": "example", "effort": "high", "service_tier": "priority",
+                               "collaboration_mode": ["settings": nested]]
+        try feed("response_item", ["type": "turn_context", "model": "private"])
+        precondition(timeline.model == nil && timeline.revision == 0)
+        try feed("event_msg", ["type":"task_started", "turn_id": "sample"])
+        try feed("turn_context", context)
+        precondition(timeline.open && timeline.turn == "sample" && timeline.state == "running")
+        precondition(timeline.model == "example" && timeline.depth == "high" && timeline.fast == true)
+        precondition(timeline.revision == end && timeline.items.isEmpty)
+        try feed("turn_context", ["collaboration_mode": ["settings": nested], "service_tier": "fast", "service_tier_for_turn": "default"])
+        precondition(timeline.model == "custom" && timeline.depth == "low" && timeline.fast == false)
+        try feed("turn_context", ["model": "new"])
+        precondition(timeline.model == "new" && timeline.depth == nil && timeline.fast == nil)
+        try complete(["type": "Reasoning", "id":"secret", "raw_content": "private", "model":"private"])
+        precondition(timeline.items.isEmpty && timeline.model == "new")
+        try complete(["type":"CommandExecution", "id": "test", "command": ["cat", "package/README.md", "/work/笔记.txt"],
+                      "status":"Completed", "parsed_cmd": actions.map { ["type":"read","path":$0["path"]!, "cmd":"private"] },
+                      "aggregated_output":"OK"])
+        let desktop = activity(timeline.items[0], category: "read", files: ["README.md", "笔记.txt"])
+        precondition((desktop as NSDictionary).isEqual(to: directRead))
+        try complete(["type":"CommandExecution", "id":"second", "command":"ls", "status":"Completed", "parsed_cmd":[["type":"list_files"]]])
+        _ = activity(timeline.items[1], category:"command")
+        try complete(["type":"FileChange", "id":"patch", "status":"Completed", "changes":change["changes"]!])
+        _ = activity(timeline.items[2], category:"change", files:["A.swift","A.swift"])
+        try complete(["type":"FileChange", "id":"patch", "status":"Completed",
+                      "changes":["Sources/B.swift":["type":"update", "unified_diff":"+ok"],"Sources/C.swift":["type":"add", "content":"ok"]]])
+        let patch = activity(timeline.items[2], category:"change", files:["B.swift","C.swift"])
+        precondition((patch["detail"] as! String).contains("+ok"))
+        let json = try JSONSerialization.data(withJSONObject:timeline.items)
+        precondition(!String(decoding:json,as:UTF8.self).contains("private"))
+        try feed("event_msg", ["type":"task_complete", "turn_id":"sample"])
+        precondition(timeline.state == "idle" && timeline.revision == end && timeline.model == "new")
+        print("Synthetic activity metadata checks passed")
     }
 }

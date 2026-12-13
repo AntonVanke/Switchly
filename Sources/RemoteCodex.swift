@@ -45,6 +45,9 @@ final class RemoteCodex {
     private var models: [String: Object] = [:]
     private var sending: Set<String> = []
     private var attached: Set<String> = []
+    private var releasing = [String: Task<Void, Never>]()
+    var completedTurns = [String: String]()
+    private var configurations = [String: Object]()
     private var storedStatus: [String: (updated: Int, state: String)] = [:]
     private var nonProject: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -114,6 +117,10 @@ final class RemoteCodex {
         workspaces.removeAll()
         seen.removeAll()
         attached.removeAll()
+        for task in releasing.values { task.cancel() }
+        releasing.removeAll()
+        completedTurns.removeAll()
+        configurations.removeAll()
         storedStatus.removeAll()
         tools.removeAll()
         models.removeAll()
@@ -304,9 +311,18 @@ final class RemoteCodex {
         return liveState[id] ?? Content.state(thread, latestTurn: latest)
     }
 
+    private func subscription(_ args: Object) -> Object {
+        guard !sharedDaemon else { return args }
+        var local = args
+        local["config"] = ["thread_unload_delay_secs": 0]
+        return local
+    }
+
     private func attach(_ session: RemoteCodexSession, _ id: String) async throws {
+        if let task = releasing[id] { await task.value }
+        guard session === connection else { throw RemoteCodexError.disconnected }
         guard !attached.contains(id) else { return }
-        let response = try await session.call("thread/resume", ["threadId": id, "excludeTurns": true])
+        let response = try await session.call("thread/resume", subscription(["threadId": id, "excludeTurns": true]))
         guard (response["thread"] as? Object)?["id"] as? String == id else {
             throw RemoteCodexError.detail("无法连接原会话")
         }
@@ -314,6 +330,46 @@ final class RemoteCodex {
     }
 
     func detach(_ id: String) { attached.remove(id) }
+
+    func releaseIfIdle(_ id: String) {
+        guard !sharedDaemon, let session = connection, attached.contains(id), releasing[id] == nil,
+              !sending.contains(id), turns[id] == nil,
+              !prompts.values.contains(where: { $0.thread == id }) else { return }
+        // Leave other devices and other running threads on the same connection.
+        releasing[id] = Task { [weak self, weak session] in
+            guard let self, let session, session === self.connection, !Task.isCancelled else { return }
+            defer { if session === self.connection { self.releasing[id] = nil } }
+            guard self.turns[id] == nil else { return }
+            do {
+                let result = try await session.call("thread/unsubscribe", ["threadId": id], timeout: .seconds(4))
+                guard session === self.connection else { return }
+                if result["status"] as? String == "unsubscribed" {
+                    for _ in 0..<30 where self.attached.contains(id) {
+                        try await Task.sleep(for: .milliseconds(30))
+                    }
+                }
+                self.detach(id)
+            } catch {
+                guard session === self.connection, !Task.isCancelled else { return }
+                self.detach(id)
+                if !self.hasStandaloneWork && self.releasing.count == 1 && self.attached.isEmpty {
+                    session.close()
+                }
+            }
+        }
+    }
+
+    private func startTurn(_ session: RemoteCodexSession, id: String, args: Object) async throws -> String {
+        let response = try await session.call("turn/start", args)
+        guard session === connection, let turn = (response["turn"] as? Object)?["id"] as? String else {
+            throw RemoteCodexError.detail("请刷新对话，核对任务是否已开始")
+        }
+        if completedTurns[id] != turn {
+            turns[id] = turn
+            liveState[id] = "running"
+        }
+        return turn
+    }
 
     private func latestTurn(_ session: RemoteCodexSession, _ id: String, timeout: Duration = .seconds(22)) async throws -> Object? {
         let result = try await session.call("thread/turns/list", [
@@ -346,6 +402,12 @@ final class RemoteCodex {
                 throw RemoteCodexError.detail("对话已不可用")
             }
             thread = value
+            if first {
+                var options = configurations[id] ?? [:]
+                if let model = value["model"] as? String { options["model"] = model }
+                if let depth = value["reasoningEffort"] as? String { options["depth"] = depth }
+                configurations[id] = options
+            }
             if sharedDaemon, (thread["status"] as? Object)?["type"] as? String == "active" {
                 try? await attach(session, id)
             }
@@ -384,8 +446,8 @@ final class RemoteCodex {
             } else { firstPages[id] = nil }
         }
         var current = state(for: thread, latest: latest)
-        if attached.contains(id), latest?["status"] as? String == "inProgress",
-           let turn = latest?["id"] as? String, turns[id] == nil { turns[id] = turn }
+        if attached.contains(id), releasing[id] == nil, latest?["status"] as? String == "inProgress",
+           let turn = latest?["id"] as? String, completedTurns[id] != turn, turns[id] == nil { turns[id] = turn }
         var items = Content.transcript(raw)
         if first {
             for index in items.indices where items[index]["kind"] as? String == "question" {
@@ -435,6 +497,12 @@ final class RemoteCodex {
         }
         page["state"] = current
         page["turnId"] = turns[id]
+        if first {
+            let options = configurations[id]
+            page["model"] = timeline?.model ?? options?["model"] as? String
+            page["fast"] = timeline?.fast ?? options?["fast"] as? Bool
+            page["depth"] = timeline?.depth ?? options?["depth"] as? String
+        }
         if first, timeline != nil {
             let order = items.compactMap { $0["id"] as? String }
             if order.count == items.count, Set(order).count == order.count {
@@ -496,7 +564,14 @@ final class RemoteCodex {
         let existingID = params["threadId"] as? String
         let key = existingID ?? "new"
         guard sending.insert(key).inserted else { throw RemoteCodexError.detail("正在发送") }
-        defer { sending.remove(key) }
+        var writtenID = existingID
+        defer {
+            sending.remove(key)
+            if let id = writtenID {
+                if key != id { sending.remove(id) }
+                releaseIfIdle(id)
+            }
+        }
         let text = (params["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var inputs: [Object] = []
         if !text.isEmpty { inputs.append(["type": "text", "text": text, "text_elements": [String]()]) }
@@ -528,6 +603,7 @@ final class RemoteCodex {
                 guard sharedDaemon else { throw RemoteCodexError.detail("任务正在桌面执行，可在提问卡片中回答") }
                 try await attachRunning(session, id, expected: timeline.turn)
             }
+            if let task = releasing[id] { await task.value }
             if !attached.contains(id) {
                 let latest = try await latestTurn(session, id)
                 if latest?["status"] as? String == "inProgress", !sharedDaemon {
@@ -548,11 +624,13 @@ final class RemoteCodex {
                                                         attributes: [.posixPermissions: 0o700])
                 args["cwd"] = nonProject.path
             }
-            let started = try await session.call("thread/start", args)
+            let started = try await session.call("thread/start", subscription(args))
             guard let raw = started["thread"] as? Object, let created = raw["id"] as? String else {
                 throw RemoteCodexError.detail("新建对话失败")
             }
             id = created
+            writtenID = id
+            sending.insert(id)
             seen.insert(id)
             attached.insert(id)
         }
@@ -562,15 +640,13 @@ final class RemoteCodex {
         }
         options["threadId"] = id
         options["input"] = inputs
-        let started = try await session.call("turn/start", options)
-        let turn = (started["turn"] as? Object)?["id"] as? String
-        var response: Object = ["threadId": id]
-        if let turn {
-            turns[id] = turn
-            liveState[id] = "running"
-            response["turnId"] = turn
-        }
-        return response
+        let turn = try await startTurn(session, id: id, args: options)
+        var info: Object = [:]
+        info["model"] = options["model"]
+        info["depth"] = options["effort"]
+        if let tier = options["serviceTierForTurn"] as? String { info["fast"] = tier == "fast" }
+        configurations[id] = info
+        return ["threadId": id, "turnId": turn]
     }
 }
 
@@ -592,7 +668,10 @@ extension RemoteCodex {
         guard let card = cards[key], let id = params["threadId"] as? String, card.thread == id,
               let answers = params["answers"] as? [String: [String]], submitted[key] == nil,
               sending.insert(id).inserted else { throw stale }
-        defer { sending.remove(id) }
+        defer {
+            sending.remove(id)
+            releaseIfIdle(id)
+        }
         let text = try Content.replyText(call: card.call, questions: card.questions, answers: answers)
         let answer = card.questions.indices.map { answers[String($0)]?.joined(separator: "\n") ?? "" }.joined(separator: "\n")
         func current() async throws -> DesktopTimeline {
@@ -616,9 +695,7 @@ extension RemoteCodex {
                     try await attach(session, id)
                     guard cards[key] != nil, turns[id] == nil, connection === session,
                           try await latestTurn(session, id)?["id"] as? String == expected else { throw stale }
-                    let response = try await session.call("turn/start", ["threadId": id, "input": input])
-                    guard let turn = (response["turn"] as? Object)?["id"] as? String else { throw stale }
-                    turns[id] = turn
+                    _ = try await startTurn(session, id: id, args: ["threadId": id, "input": input])
                 }
             }
             return finishAnswer(id, key, answer)
@@ -655,9 +732,7 @@ extension RemoteCodex {
             guard last?["status"] as? String != "inProgress", last?["id"] as? String == card.turn else { throw stale }
             try await attach(session, id)
             guard try await !current().open, turns[id] == nil else { throw stale }
-            let response = try await session.call("turn/start", ["threadId": id, "input": input])
-            guard let turn = (response["turn"] as? Object)?["id"] as? String else { throw stale }
-            turns[id] = turn
+            _ = try await startTurn(session, id: id, args: ["threadId": id, "input": input])
         }
         return finishAnswer(id, key, answer)
     }
@@ -666,10 +741,10 @@ extension RemoteCodex {
         submitted[key] = answer
         cards[key] = nil
         changed(id)
-        liveState[id] = "running"
-        var event: Object = ["event": "thread", "threadId": id, "resolved": key, "state": "running", "refresh": true]
+        let state = turns[id] == nil ? (liveState[id] ?? "idle") : "running"
+        var event: Object = ["event": "thread", "threadId": id, "resolved": key, "state": state, "refresh": true]
         event["turnId"] = turns[id]
         emit(event)
-        return ["state": "running"]
+        return ["state": state]
     }
 }

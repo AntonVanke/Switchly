@@ -22,6 +22,7 @@ extension RemoteCodex {
             publish(thread, state: state, resolved: key)
         }
         publish(thread, state: state)
+        releaseIfIdle(thread)
     }
 
     func receive(_ message: Object, session: RemoteCodexSession) {
@@ -44,7 +45,10 @@ extension RemoteCodex {
                 if liveState[thread] != "paused", liveState[thread] != "failed" { clearTurn(thread, "idle") }
             default: break
             }
-        case "thread/closed", "thread/deleted", "thread/archived":
+        case "thread/closed":
+            detach(thread)
+            if turns[thread] != nil { clearTurn(thread, "idle") }
+        case "thread/deleted", "thread/archived":
             detach(thread)
             clearTurn(thread, "idle")
         case "turn/started":
@@ -55,6 +59,7 @@ extension RemoteCodex {
         case "turn/completed":
             guard let turn = p["turn"] as? Object else { return }
             if let active = turns[thread], turn["id"] as? String != active { return }
+            completedTurns[thread] = turn["id"] as? String
             clearTurn(thread, Content.state([:], latestTurn: turn))
         case "item/started", "item/completed":
             guard let item = p["item"] as? Object else { return }

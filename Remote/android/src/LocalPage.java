@@ -25,6 +25,10 @@ final class LocalPage extends WebViewClient {
     @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
         if (!request.isForMainFrame()) return true;
         Uri uri = request.getUrl();
+        if ("switchly://theme/dark".equals(uri.toString()) || "switchly://theme/light".equals(uri.toString())) {
+            app.updateBars("/dark".equals(uri.getPath()));
+            return true;
+        }
         if ("switchly://unpaired".equals(uri.toString())) {
             app.forget();
             return true;

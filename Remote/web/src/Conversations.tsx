@@ -8,7 +8,7 @@ export const phases = {
   waiting:['等待回答',CircleHelp,'amber'], reconnecting:['网络重连',RefreshCw,'bad'], failed:['执行异常',CircleAlert,'bad'],
   paused:['已暂停',Pause,'mid'], approval:['等待确认',ShieldCheck,'amber']
 } as const
-export type Selection = Pick<Thread,'id'|'title'|'project'|'cwd'>
+export type Selection = Pick<Thread,'id'|'title'|'project'|'cwd'> & Partial<Pick<Thread,'snippet'|'updatedAt'>>
 export const newSelection = (project = '', cwd?:string):Selection => ({id:'',title:'新对话',project,cwd})
 export function Status({state}: {state:Phase|'approval'}) {
   const [text,Icon,tone]=phases[state] || phases.idle

@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react'
+import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {ArrowLeftRight,ChartNoAxesColumn,ChevronDown,CloudOff,Folder,MessagesSquare,Monitor,Moon,RefreshCw,ScanLine,Settings2,Sun,Unlink,Wifi} from 'lucide-react'
 import {client} from './transport'
@@ -14,6 +14,33 @@ const connection={unpaired:'未配对',connecting:'正在连接',waiting:'等待
 const tabs=[['对话',MessagesSquare],['账号',ArrowLeftRight],['用量',ChartNoAxesColumn],['设置',Settings2]] as const
 const agent=navigator.userAgent
 const androidApp=agent.includes('SwitchlyAndroid/')
+const themeKey='switchly.theme'
+const systemDark=matchMedia('(prefers-color-scheme:dark)')
+
+function useTheme(){
+  const [preference,setPreference]=useState(()=>localStorage.getItem(themeKey))
+  const [system,setSystem]=useState(systemDark.matches)
+  const dark=preference?preference==='dark':system
+  useEffect(()=>{
+    const update=()=>setSystem(systemDark.matches)
+    systemDark.addEventListener('change',update)
+    return ()=>systemDark.removeEventListener('change',update)
+  },[])
+  useLayoutEffect(()=>{
+    const root=document.documentElement
+    root.dataset.theme=dark?'dark':'light'
+    const color=getComputedStyle(root).getPropertyValue('--paper').trim()
+    document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach(meta=>{meta.content=color})
+    if(androidApp&&preference)location.assign('switchly://theme/'+root.dataset.theme)
+  },[dark,preference])
+  const toggleTheme=()=>{
+    const theme=dark?'light':'dark'
+    setPreference(theme)
+    localStorage.setItem(themeKey,theme)
+  }
+  return {dark,toggleTheme}
+}
+
 function deviceName(){
   if(androidApp)return 'Android · Switchly'
   const os=/Android/.test(agent)?'Android':/iPhone/.test(agent)?'iPhone':/iPad/.test(agent)||navigator.maxTouchPoints>1&&/Macintosh/.test(agent)?'iPad':
@@ -51,7 +78,7 @@ function Pair(){
   </main>
 }
 
-function Workspace({status}:{status:Status}){
+function Workspace({status,dark,toggleTheme}:{status:Status}&ReturnType<typeof useTheme>){
   const online=status==='online'
   const [tab,setTab]=useState(0)
   const [show,setShow]=useState<''|'device'|'confirm'|'new'>('')
@@ -59,7 +86,6 @@ function Workspace({status}:{status:Status}){
   const [scope,setScope]=useState<number>()
   const [drafts,setDrafts]=useState<Record<string,Draft>>({})
   const [cache]=useState(()=>new HistoryCache())
-  const [dark,setDark]=useState(()=>matchMedia('(prefers-color-scheme:dark)').matches)
   const [issue,setIssue]=useState('')
   const [unlinking,setUnlinking]=useState(false)
   const draftsKey=target?.id||'new:'+(target?.cwd||'')
@@ -105,6 +131,7 @@ function Workspace({status}:{status:Status}){
     </div>}
     {!online&&<button className="notice" onClick={device}><CloudOff/>{connection[status]}</button>}
     {target?<Chat key={draftsKey} target={selected??target} cache={cache} options={options} online={online} back={back} open={open} refresh={()=>void threads.refresh()}
+      host={host} connection={connection[status]} device={device}
       draft={drafts[draftsKey]||{text:'',files:[]}} change={d=>setDrafts(prev=>({...prev,[draftsKey]:d}))}/>
       : <>
         {tab===0&&<Conversations list={threads} open={open} create={()=>setShow('new')} online={online}/>}
@@ -119,10 +146,7 @@ function Workspace({status}:{status:Status}){
               onClick={()=>users.run('settings',{autoSwitch:!users.value?.autoSwitch})}/>
             {users.error&&<Problem message={users.error} retry={()=>void users.run()}/>}
             <h2 className="sub">显示</h2>
-            <Row icon={dark?Moon:Sun} title="深色模式" checked={dark} onClick={()=>{
-              document.documentElement.style.colorScheme=dark?'light':'dark'
-              setDark(!dark)
-            }}/>
+            <Row icon={dark?Moon:Sun} title="深色模式" checked={dark} onClick={toggleTheme}/>
             <h2 className="sub">配对</h2>
             <Row icon={Unlink} title="解除配对" onClick={()=>setShow('confirm')}/>
           </div>
@@ -152,8 +176,9 @@ function Workspace({status}:{status:Status}){
 }
 
 function App(){
+  const theme=useTheme()
   const [status,setStatus]=useState<Status>()
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     const viewport=window.visualViewport
     if(!viewport)return
     const root=document.getElementById('root')!
@@ -161,13 +186,16 @@ function App(){
       if(!viewport || viewport.scale!==1)return
       root.style.height=viewport.height+'px'
       root.style.top=viewport.offsetTop+'px'
+      root.classList.toggle('keyboard',window.innerHeight-viewport.height>100)
     }
     adjust()
     viewport.addEventListener('resize',adjust)
     viewport.addEventListener('scroll',adjust)
+    window.addEventListener('resize',adjust)
     return ()=>{
       viewport.removeEventListener('resize',adjust)
       viewport.removeEventListener('scroll',adjust)
+      window.removeEventListener('resize',adjust)
     }
   },[])
   useEffect(()=>{
@@ -197,6 +225,6 @@ function App(){
     }
   },[])
   if(!status)return <div className="empty">正在连接…</div>
-  return status==='unpaired'||status==='error'?<Pair/>:<Workspace status={status}/>
+  return status==='unpaired'||status==='error'?<Pair/>:<Workspace status={status} {...theme}/>
 }
 createRoot(document.getElementById('root')!).render(<App/>)
