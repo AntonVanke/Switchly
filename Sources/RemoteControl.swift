@@ -52,6 +52,21 @@ struct RemoteCredentialStore {
     var save: (String, RemotePairing) throws -> Void
     var erase: (String) -> Bool
 
+    // File-based login keychains have a separate UI policy from LAContext. Keep it scoped to one synchronous call.
+    @MainActor
+    func access<T>(interactive: Bool = false, _ operation: () throws -> T) throws -> T {
+        if interactive { return try operation() }
+        var previous: DarwinBoolean = false
+        guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
+              !previous.boolValue || SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else {
+            throw RemoteFailure.message("请在手机控制中授权连接")
+        }
+        defer {
+            if previous.boolValue { SecKeychainSetUserInteractionAllowed(true) }
+        }
+        return try operation()
+    }
+
     private static func query(_ id: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "local.gpt20x.switchly.mobile.v1",
@@ -61,6 +76,7 @@ struct RemoteCredentialStore {
     static var keychain: Self {
         Self(read: { id, interactive in
             var request = query(id)
+            request[kSecMatchLimit as String] = kSecMatchLimitOne
             request[kSecReturnData as String] = true
             let context = LAContext()
             context.interactionNotAllowed = !interactive
@@ -166,14 +182,15 @@ final class RemoteControl {
     func unlock(_ id: String, interactive: Bool = true) {
         guard links[id] == nil, let index = index(id) else { return }
         do {
-            let paired = try store.read(id, interactive)
+            let paired = try store.access(interactive: interactive) { try store.read(id, interactive) }
             state.host = paired.host
             relayToken = paired.token
             state.devices[index].locked = false
+            state.devices[index].status = "正在连接中继…"
             try start(id, paired)
         } catch {
             state.devices[index].locked = true
-            state.devices[index].status = "需要解锁钥匙串"
+            state.devices[index].status = "等待钥匙串授权"
         }
     }
 
@@ -248,7 +265,7 @@ final class RemoteControl {
 
     private func authenticated(_ id: String, _ device: RemotePairing) throws {
         if pending == id {
-            do { try store.save(id, device) }
+            do { try store.access { try store.save(id, device) } }
             catch {
                 revoke(nil)
                 state.status = error.localizedDescription
@@ -302,7 +319,8 @@ final class RemoteControl {
         if !state.paired { relayToken = nil }
         persist()
         releaseIfIdle(reconnecting: false)
-        if !store.erase(id) { state.status = "已断开，钥匙串条目未删除" }
+        let removed = try? store.access(interactive: replyTo == nil) { store.erase(id) }
+        if removed != true { state.status = "已断开，钥匙串条目未删除" }
     }
 
     private func releaseIfIdle(reconnecting: Bool) {

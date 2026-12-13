@@ -121,7 +121,10 @@ private struct RemoteDeviceRow: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if device.locked { Button("解锁") { model.unlock(device.id) } }
+            if device.locked {
+                Button("授权连接…") { model.unlock(device.id) }
+                    .help("允许 Switchly 读取这台设备的配对密钥")
+            }
             Menu {
                 Button("重命名…") { name = device.name; editing = true }
                 Button("移除设备…", role: .destructive) { confirming = true }

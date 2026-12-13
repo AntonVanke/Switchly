@@ -1,7 +1,16 @@
 import Foundation
+import Security
 
 @main
 struct RemoteDeviceChecks {
+    private static func interactionAllowed() throws -> Bool {
+        var allowed: DarwinBoolean = false
+        guard SecKeychainGetUserInteractionAllowed(&allowed) == errSecSuccess else {
+            throw RemoteFailure.message("Cannot determine Keychain Services interaction state")
+        }
+        return allowed.boolValue
+    }
+
     @MainActor
     static func main() async throws {
         let suite = "switchly.test." + UUID().uuidString
@@ -21,17 +30,32 @@ struct RemoteDeviceChecks {
                              originalHome: temp, preferences: defaults)
         var secrets = [String: RemotePairing]()
         var reads = [(String, Bool)]()
+        var automaticPrompts = 0
+        var interactiveSaves = 0
+        var interactiveDeletes = 0
+        let initialInteraction = try interactionAllowed()
         var lock: String?
+        var cancelUnlock = false
         var denySave = false
         let store = RemoteCredentialStore(read: { id, interactive in
             reads.append((id, interactive))
+            let allowed = try interactionAllowed()
+            if !interactive && allowed { automaticPrompts += 1 }
+            if interactive {
+                precondition(allowed == initialInteraction)
+                if cancelUnlock { throw RemoteFailure.invalid }
+            }
             guard id != lock || interactive, let credential = secrets[id] else { throw RemoteFailure.invalid }
             return credential
         }, save: { id, device in
+            if try interactionAllowed() { interactiveSaves += 1 }
             guard !denySave else { throw RemoteFailure.invalid }
             precondition(secrets[id] == nil)
             secrets[id] = device
-        }, erase: { id in secrets.removeValue(forKey: id) != nil })
+        }, erase: { id in
+            if (try? interactionAllowed()) == true { interactiveDeletes += 1 }
+            return secrets.removeValue(forKey: id) != nil
+        })
         var sockets = [Data: RemoteConnection]()
         let control = RemoteControl(model: model, defaults: defaults, store: store) { link, url, device in
             precondition(url.host == server && device.token == token)
@@ -101,11 +125,14 @@ struct RemoteDeviceChecks {
         precondition(registrationResult["name"] as? String == "My phone")
         control.revoke("paired-device")
         precondition(secrets["paired-device"] == nil && control.state.devices.count == 12)
+        precondition(interactiveDeletes == (initialInteraction ? 1 : 0))
         let rejected = try? await old.onRequest(registration)
         precondition(rejected == nil)
         let removed = control.state.devices.last!.id
+        let beforeUnlink = interactiveDeletes
         _ = try await devices.last!.onRequest(["method": "unlink", "id": UUID().uuidString])
         precondition(secrets[removed] == nil && secrets.count == 11)
+        let remoteDeletePrompts = interactiveDeletes - beforeUnlink
         devices[0].onDisconnect()
         precondition(!control.state.devices[0].online && control.state.devices[1].online)
         let second = try await devices[1].onRequest(registration)
@@ -115,10 +142,30 @@ struct RemoteDeviceChecks {
         sockets.removeAll()
         control.restore()
         precondition(reads.allSatisfy { !$0.1 } && sockets.count == 10)
+        guard automaticPrompts == 0, interactiveSaves == 0, remoteDeletePrompts == 0 else {
+            print("FAIL: file-based Keychain dialogs allowed on automatic reads \(automaticPrompts), saves \(interactiveSaves), remote removals \(remoteDeletePrompts)")
+            exit(1)
+        }
+        let afterRestore = try interactionAllowed()
+        precondition(afterRestore == initialInteraction)
         precondition(control.state.devices[0].locked && control.state.devices[0].lastSeen != nil)
         precondition(control.state.devices[0].name == "My phone" && !control.state.devices[1].online)
+        let automaticReads = reads.count
+        let waiting = control.state.devices[0].status
+        cancelUnlock = true
+        control.unlock(first)
+        precondition(reads.last!.1 && control.state.devices[0].locked && secrets[first] != nil)
+        control.restore()
+        precondition(reads.count == automaticReads + 1 && sockets.count == 10)
+        cancelUnlock = false
         control.unlock(first)
         precondition(reads.last!.1 && !control.state.devices[0].locked && sockets.count == 11)
+        guard control.state.devices[0].status != waiting else {
+            print("FAIL: still waiting for Keychain authorization after a successful retry")
+            exit(1)
+        }
+        control.unlock(first)
+        precondition(reads.count == automaticReads + 2)
         let catalog = defaults.data(forKey: "remotePairedDevices")!
         precondition(!String(decoding: catalog, as: UTF8.self).contains(token))
         for pair in secrets.values { precondition(catalog.range(of: pair.key.base64EncodedData()) == nil) }
