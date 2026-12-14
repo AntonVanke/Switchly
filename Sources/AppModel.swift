@@ -666,10 +666,13 @@ final class AppModel: ObservableObject {
         persist(updated)
     }
 
-    func receivedLogin(_ snapshot: CodexAccountSnapshot) {
-        guard storageHealthy, snapshot.fetchedAt >= latestObservation else { return }
+    func receivedLogin(_ reported: CodexAccountSnapshot) {
+        guard storageHealthy, reported.fetchedAt >= latestObservation else { return }
+        // An expired desktop session says nothing about the separately saved authorization.
+        let snapshot = reported.requiresReauthorization ? CodexAccountSnapshot.signedOut(at: reported.fetchedAt) : reported
         retryingLoginCheck = false
-        if loginCheckNotice != nil { loginCheckNotice = nil }
+        let warning = reported.requiresReauthorization ? "ChatGPT 登录已失效，可切换到已授权账号。" : nil
+        if loginCheckNotice != warning { loginCheckNotice = warning }
         latestObservation = snapshot.fetchedAt
         observedLogin = snapshot
         var updated = state
@@ -784,6 +787,10 @@ final class AppModel: ObservableObject {
                 let initial = waitForTask ? try desktopSwitch.desktopState() : nil
                 var tracked: DesktopTaskContinuation.Pending?
                 if let (bundle, candidate) = initial, let process = candidate {
+                    guard origin.hasActiveLogin else {
+                        notice = "当前未登录或登录已失效，无法确认任务状态。可直接切换账号。"
+                        return
+                    }
                     if let task = await taskContinuation.capture(login: origin, process: process) {
                         tracked = task
                         try await waitForCompletion(task, login: origin, process: process, bundle: bundle)
@@ -798,10 +805,10 @@ final class AppModel: ObservableObject {
                 var originalThread: String?
                 var background = [DesktopTaskContinuation.Pending]()
                 var requestedQuitAt: Date?
-                let resumeEnabled = allowResume && preferences.bool(forKey: "resumeAfterSwitch")
+                let resumeEnabled = origin.hasActiveLogin && allowResume && preferences.bool(forKey: "resumeAfterSwitch")
                 let reopened = try await desktopSwitch.perform(onProgress: { self.switchProgress = $0 },
                                                                beforeQuit: { process in
-                    if resumeEnabled, origin.signedIn, let process,
+                    if resumeEnabled, let process,
                        let selected = self.taskContinuation.selectedLocalThreadID(login: origin) {
                         originalThread = selected
                         background = await self.taskContinuation.backgroundTasks(login: origin, process: process, excluding: selected)
@@ -826,7 +833,7 @@ final class AppModel: ObservableObject {
                         } else if !(await self.taskContinuation.canSwitchWhileIdle(login: origin, process: process)) {
                             throw DesktopSwitchError.unknownActivity
                         }
-                    } else if let process, origin.signedIn {
+                    } else if let process, origin.hasActiveLogin {
                         interrupted = await self.taskContinuation.capture(login: origin, process: process)
                         if interrupted == nil {
                             interrupted = await self.taskContinuation.quotaInterruptedTask(login: origin, process: process)
@@ -846,7 +853,7 @@ final class AppModel: ObservableObject {
                         }
                         // ChatGPT has now exited. Preserve its last login, including any
                         // credentials refreshed between panel display and normal quit.
-                        if origin.signedIn { try await self.saveDepartingLogin(origin) }
+                        if origin.hasActiveLogin { try await self.saveDepartingLogin(origin) }
                         try await storage.activate()
                     }, verify: { phase in
                         // The target was authenticated before quitting. Check its identity locally
@@ -882,23 +889,26 @@ final class AppModel: ObservableObject {
         -> (origin: CodexAccountSnapshot, target: CodexAccountSnapshot)? {
         async let targetRead = accounts.read(slot: profile)
         let origin = try await accounts.readOriginal(home: originalHome)
-        if expected.matches(origin) {
+        if !origin.hasActiveLogin { receivedLogin(origin) }
+        if origin.hasActiveLogin && expected.matches(origin) {
             receivedLogin(origin)
             notice = "此账号已是当前登录。"
             return nil
         }
-        let target = try await targetRead
-        guard expected.matches(target) else {
-            updateProfile(profile, owner: id, result: .success(target))
-            notice = "保存的登录已变化，请重新授权此账号。"
-            return nil
-        }
-        if target.requiresReauthorization {
+        let target: CodexAccountSnapshot
+        do { target = try await targetRead }
+        catch CodexAccountError.signInRequired { target = .signedOut() }
+        guard target.hasActiveLogin else {
             var updated = state
             updated.accounts[id]?.signedIn = false
             updated.accounts[id]?.error = nil
             persist(updated)
-            notice = "此账号的授权已失效。"
+            notice = "目标账号的授权已失效，请在 Mac 重新授权此账号。"
+            return nil
+        }
+        guard expected.matches(target) else {
+            updateProfile(profile, owner: id, result: .success(target))
+            notice = "保存的登录已变化，请重新授权此账号。"
             return nil
         }
         return (origin, target)
@@ -932,6 +942,8 @@ final class AppModel: ObservableObject {
             } catch LocalSwitchError.mismatchedLogin {
                 // The saved profile no longer identifies this person. Preserve the current
                 // verified login in its own new profile and leave the old directory alone.
+            } catch CodexAccountError.signInRequired {
+                // The saved profile has expired. Capture only the verified desktop login.
             }
         }
         let pending = try await accounts.captureOriginalProfile(home: originalHome, expected: snapshot)
@@ -1316,7 +1328,12 @@ final class AppModel: ObservableObject {
                 }
             case .failure(let error):
                 track(owner, failed: true)
-                updated.accounts[owner]?.error = error.localizedDescription
+                if case CodexAccountError.signInRequired = error {
+                    updated.accounts[owner]?.signedIn = false
+                    updated.accounts[owner]?.error = nil
+                } else {
+                    updated.accounts[owner]?.error = error.localizedDescription
+                }
             }
         } else if case .success(let snapshot) = result, snapshot.signedIn {
             if let existing = updated.matchingAccount(for: snapshot), updated.profileID(for: existing) != nil { return }

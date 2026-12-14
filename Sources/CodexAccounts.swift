@@ -53,6 +53,7 @@ struct CodexResetCredits: Codable, Equatable, Sendable {
 
 struct CodexAccountSnapshot: Codable, Equatable, Sendable {
     var requiresReauthorization: Bool = false
+    var hasActiveLogin: Bool { signedIn && !requiresReauthorization }
     let email: String?
     var plan: String?
     let primary: CodexQuotaWindow?
@@ -278,7 +279,7 @@ struct CodexAccounts: Sendable {
             return (signedOut, needsDetails(signedOut) ? signedOut : nil)
         }
         return try await withSession(home: home) { session in
-            let identity = try Self.readIdentity(using: session)
+            let identity = try Self.originalIdentity(using: session, requireExplicitLogout: false)
             guard needsDetails(identity) else { return (identity, nil) }
             return (identity, try Self.details(for: identity, using: session))
         }
@@ -327,7 +328,9 @@ struct CodexAccounts: Sendable {
 
     /// Resolve the storage policy and the account using the same initialized backend.
     /// Identity-only checks skip quota/network and avatar reads during the file transaction.
-    func fileStoreAccount(home: URL, includeUsage: Bool = false) async throws -> CodexAccountSnapshot {
+    enum FileRead { case identity, switchSource, verifyLogin }
+
+    func fileStoreAccount(home: URL, purpose: FileRead) async throws -> CodexAccountSnapshot {
         try await withSession(home: home) { session in
             guard session.confirmedHome else { throw CodexAccountError.unsafeDirectory }
             let result = try session.request("config/read", ["includeLayers":true])
@@ -344,7 +347,8 @@ struct CodexAccounts: Sendable {
                       return ["user", "system", "project", "sessionFlags"].contains(type)
                   })
             else { throw CodexAccountError.unsupportedFileSwitch }
-            return try Self.snapshot(using: session, includeUsage: includeUsage)
+            if purpose == .switchSource { return try Self.originalIdentity(using: session, requireExplicitLogout: true) }
+            return try Self.snapshot(using: session, includeUsage: purpose == .verifyLogin)
         }
     }
 
@@ -398,6 +402,16 @@ struct CodexAccounts: Sendable {
     private static func snapshot(using session: OfficialSession, includeUsage: Bool = true) throws -> CodexAccountSnapshot {
         let identity = try readIdentity(using: session, requireExplicitLogout: !includeUsage)
         return includeUsage ? try details(for: identity, using: session) : identity
+    }
+
+    private static func originalIdentity(using session: OfficialSession, requireExplicitLogout: Bool) throws -> CodexAccountSnapshot {
+        do {
+            return try readIdentity(using: session, requireExplicitLogout: requireExplicitLogout)
+        } catch CodexAccountError.signInRequired {
+            var expired = CodexAccountSnapshot.signedOut()
+            expired.requiresReauthorization = true
+            return expired
+        }
     }
 
     private static func readIdentity(using session: OfficialSession, requireExplicitLogout: Bool = false) throws -> CodexAccountSnapshot {
@@ -811,7 +825,9 @@ private final class OfficialSession {
     private func rpcError(_ payload: [String: Any]) -> CodexAccountError {
         let code = payload["code"] as? Int ?? -1
         let message = (payload["message"] as? String ?? "").lowercased()
-        if code == 401 || ["401 unauthorized", "expired token", "refresh token has expired", "login required", "unauthenticated"].contains(where: message.contains) {
+        if code == 401 || ["401 unauthorized", "expired token", "refresh token has expired", "login required",
+                           "unauthenticated", "token_revoked", "refresh_token_reused", "refresh_token_expired",
+                           "invalid_grant"].contains(where: message.contains) {
             return .signInRequired
         }
         if ["network", "failed to send", "error sending request", "timed out"].contains(where: message.contains) {

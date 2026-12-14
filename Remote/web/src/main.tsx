@@ -265,7 +265,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
       <div className="base homeScreen" inert={!!target&&!leaving&&(!split||!sidebar)}>
         <div className="spread top">
           <button className="device" onClick={device}><span className="machine"><Monitor/><span className={disconnected?'light warn':'light'}/></span><span className="txt">{host}</span><span className="down"><ChevronDown/></span></button>
-          {account&&<button className="quick" aria-label={'账号额度 '+account.name} onClick={()=>go(1)}><Avatar a={account}/>{remaining===undefined?'-':remaining+'%'}<ArrowLeftRight/></button>}
+          {account&&<button className="quick" aria-label={'切换账号 '+account.name} onClick={()=>go(1)}><Avatar a={account}/>{remaining===undefined?'-':remaining+'%'}<ArrowLeftRight/></button>}
         </div>
         {tab===0&&<Conversations current={target?.id} list={threads} open={open} create={()=>setShow('new')} online={online}/>}
         {tab===1&&<AccountPage users={users} online={online} wide={wide} showStats={id=>{setScope(id);setTab(2)}}/>}
@@ -275,6 +275,10 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
           <div className="scroll pad settings">
             <section className="settingsColumn">
             <h2 className="sub">设备</h2><Row icon={Monitor} title={host} desc={'云端中继 · '+connection[status]} onClick={device}/>
+            <h2 className="sub">账号</h2>
+            <Row icon={ArrowLeftRight} title="额度耗尽后自动切换账号" desc="任务因额度中断时，由 Mac 切换账号并打开原会话"
+              checked={users.value?.autoSwitch??false} disabled={!online||!users.value?.accountActions||users.busy}
+              onClick={()=>users.run('settings',{autoSwitch:!users.value?.autoSwitch})}/>
             {users.error&&<Problem message={users.error} retry={()=>void users.run()}/>}
             <h2 className="sub">发送方式</h2>
             <Segments options={['跟随','引导']} current={mode==='follow'?0:1} select={i=>{

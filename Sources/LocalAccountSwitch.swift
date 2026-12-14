@@ -3,11 +3,12 @@ import Darwin
 import Foundation
 
 enum LocalSwitchError: LocalizedError {
-    case unsafeFile, mismatchedLogin, changedFile, failedUndo, recovery(URL)
+    case unsafeFile, mismatchedLogin, loginChanged, changedFile, failedUndo, recovery(URL)
     var errorDescription: String? {
         switch self {
         case .unsafeFile: return "无法安全访问本机登录文件。请核对文件是否由当前用户拥有且仅本人可读写。"
-        case .mismatchedLogin: return "官方程序报告的账号与预期身份不同。请刷新账号后再试。"
+        case .mismatchedLogin: return "核对到的账号与预期不符，切换已停止。请在 Mac 核对账号和工作区。"
+        case .loginChanged: return "切换期间 ChatGPT 登录状态发生变化，请重新选择账号。"
         case .changedFile: return "登录文件在操作期间发生变化。请核对当前登录后重试。"
         case .failedUndo: return "切换期间登录文件被其他程序修改，请核对备份。"
         case .recovery(let url): return "上一次切换的备份仍在 " + url.path + "。请先核对并处理备份后再切换。"
@@ -177,7 +178,8 @@ private func checkedIdentity(_ live: CodexAccountSnapshot, expected: AccountReco
         let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed?.isEmpty == false ? trimmed : nil
     }
-    guard live.signedIn, let account = clean(expected.accountID), clean(live.accountID) == account else {
+    guard live.hasActiveLogin else { throw CodexAccountError.signInRequired }
+    guard let account = clean(expected.accountID), clean(live.accountID) == account else {
         throw LocalSwitchError.mismatchedLogin
     }
     if let id = clean(expected.userID) {
@@ -193,19 +195,26 @@ private func defaultHome(_ home: URL?) -> URL {
     home ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
 }
 
-extension CodexAccounts {
+protocol SwitchAccountStore: Sendable {
+    func hasProfile(for slot: Int) -> Bool
+    func home(for slot: Int) throws -> URL
+    func fileStoreAccount(home: URL, purpose: CodexAccounts.FileRead) async throws -> CodexAccountSnapshot
+}
+
+private extension SwitchAccountStore {
     /// Quota requests may refresh rotating tokens. Read only the stable account metadata
     /// while comparing, backing up, or publishing a file.
-    fileprivate func fileIdentity(_ directory: LoginDirectory) async throws -> CodexAccountSnapshot {
+    func fileIdentity(_ directory: LoginDirectory, purpose: CodexAccounts.FileRead = .identity) async throws -> CodexAccountSnapshot {
         try directory.checkLocation()
-        let identity = try await fileStoreAccount(home: directory.url)
+        let identity = try await fileStoreAccount(home: directory.url, purpose: purpose)
         try directory.checkLocation()
         return identity
     }
+}
 
-
+extension CodexAccounts: SwitchAccountStore {
     func captureOriginalProfile(home: URL?, expected: CodexAccountSnapshot) async throws -> PendingCodexProfile {
-        guard expected.signedIn else { throw LocalSwitchError.mismatchedLogin }
+        guard expected.hasActiveLogin else { throw CodexAccountError.signInRequired }
         let original = try LoginDirectory(defaultHome(home))
         try original.checkInputs(requireAuth: true)
         // Check the effective backend even if a stale auth.json exists next to a keyring login.
@@ -223,7 +232,7 @@ extension CodexAccounts {
     }
 
     func refreshSavedProfile(_ id: Int, fromOriginal home: URL?, expected: CodexAccountSnapshot) async throws {
-        guard hasProfile(for: id), expected.signedIn else { throw LocalSwitchError.mismatchedLogin }
+        guard hasProfile(for: id), expected.hasActiveLogin else { throw CodexAccountError.signInRequired }
         let original = try LoginDirectory(defaultHome(home))
         let saved = try LoginDirectory(try self.home(for: id))
         try original.checkInputs(requireAuth: true)
@@ -247,19 +256,19 @@ extension CodexAccounts {
 
 @MainActor
 final class LocalAccountSwitch {
-    private let accounts: CodexAccounts
+    private let accounts: any SwitchAccountStore
     private let original: LoginDirectory
     private let targetHome: LoginDirectory
     private let backup: LoginDirectory
-    private let previous: AccountRecord?
+    private let previous: CodexAccountSnapshot
     private let target: AccountRecord
     private let before: SHA256.Digest?
     private let after: SHA256.Digest
     private var activated = false
     private var preserveBackup = false
 
-    private init(accounts: CodexAccounts, original: LoginDirectory, targetHome: LoginDirectory,
-                 backup: LoginDirectory, previous: AccountRecord?, target: AccountRecord,
+    private init(accounts: any SwitchAccountStore, original: LoginDirectory, targetHome: LoginDirectory,
+                 backup: LoginDirectory, previous: CodexAccountSnapshot, target: AccountRecord,
                  before: SHA256.Digest?, after: SHA256.Digest) {
         self.accounts = accounts
         self.original = original
@@ -271,19 +280,21 @@ final class LocalAccountSwitch {
         self.after = after
     }
 
-    static func prepare(accounts: CodexAccounts, originalHome: URL?, targetProfile: Int, target: AccountRecord,
+    static func prepare(accounts: any SwitchAccountStore, originalHome: URL?, targetProfile: Int, target: AccountRecord,
                         expectedOriginal: CodexAccountSnapshot, backupDirectory: URL) async throws -> LocalAccountSwitch {
-        guard accounts.hasProfile(for: targetProfile) else { throw LocalSwitchError.mismatchedLogin }
+        guard accounts.hasProfile(for: targetProfile) else { throw CodexAccountError.signInRequired }
         let original = try LoginDirectory(defaultHome(originalHome))
         let profile = try LoginDirectory(try accounts.home(for: targetProfile))
-        let previous = expectedOriginal.signedIn ? AccountRecord(snapshot: expectedOriginal) : nil
-        try original.checkInputs(requireAuth: expectedOriginal.signedIn)
+        try original.checkInputs(requireAuth: expectedOriginal.hasActiveLogin)
+        guard try profile.hasAuth() else { throw CodexAccountError.signInRequired }
         try profile.checkInputs(requireAuth: true)
-        let originalDigest = try previous == nil ? nil : original.digest("auth.json")
+        // A signed-out client can leave a file. Preserve its exact bytes for rollback
+        // without treating it as an authorized profile.
+        let originalDigest = try original.hasAuth() ? original.digest("auth.json") : nil
         let targetDigest = try profile.digest("auth.json")
-        async let originalIdentity = accounts.fileIdentity(original)
+        async let originalIdentity = accounts.fileIdentity(original, purpose: .switchSource)
         async let targetIdentity = accounts.fileIdentity(profile)
-        try verifySource(try await originalIdentity, previous, original)
+        try verifySource(try await originalIdentity, expected: expectedOriginal)
         try checkedIdentity(try await targetIdentity, expected: target)
         try Task.checkCancellation()
         let base = try LoginDirectory(backupDirectory.deletingLastPathComponent())
@@ -295,33 +306,41 @@ final class LocalAccountSwitch {
         }
         let backup = try LoginDirectory(backupDirectory)
         do {
-            let old = previous == nil ? nil : try original.copy("auth.json", into: backup, as: "original-auth.json")
+            let old = originalDigest == nil ? nil : try original.copy("auth.json", into: backup, as: "original-auth.json")
             let new = try profile.copy("auth.json", into: backup, as: "target-auth.json")
             guard old == originalDigest, new == targetDigest else { throw LocalSwitchError.changedFile }
             _ = fsync(backup.fd)
             _ = fsync(base.fd)
             try Task.checkCancellation()
             return LocalAccountSwitch(accounts: accounts, original: original, targetHome: profile, backup: backup,
-                                      previous: previous, target: target, before: old, after: new)
+                                      previous: expectedOriginal, target: target, before: old, after: new)
         } catch {
             cleanup(backup)
             throw error
         }
     }
 
-    private static func verifySource(_ snapshot: CodexAccountSnapshot, _ previous: AccountRecord?, _ original: LoginDirectory) throws {
-        if let previous { try checkedIdentity(snapshot, expected: previous) }
-        else {
-            guard !snapshot.signedIn, try !original.hasAuth() else { throw LocalSwitchError.mismatchedLogin }
+    private static func verifySource(_ snapshot: CodexAccountSnapshot, expected: CodexAccountSnapshot) throws {
+        if !snapshot.signedIn {
+            guard !expected.hasActiveLogin else { throw LocalSwitchError.loginChanged }
+            return
         }
+        guard expected.signedIn else { throw LocalSwitchError.loginChanged }
+        let previous = AccountRecord(snapshot: expected)
+        if expected.requiresReauthorization && expected.accountID == nil {
+            // A rejected quota lookup may have omitted the workspace ID.
+            guard previous.matches(snapshot) else { throw LocalSwitchError.mismatchedLogin }
+            return
+        }
+        try checkedIdentity(snapshot, expected: previous)
     }
 
     func activate() async throws {
-        try original.checkInputs(requireAuth: previous != nil)
+        try original.checkInputs(requireAuth: before != nil)
         try targetHome.checkInputs(requireAuth: true)
-        async let originalIdentity = accounts.fileIdentity(original)
+        async let originalIdentity = accounts.fileIdentity(original, purpose: .switchSource)
         async let targetIdentity = accounts.fileIdentity(targetHome)
-        try Self.verifySource(try await originalIdentity, previous, original)
+        try Self.verifySource(try await originalIdentity, expected: previous)
         try checkedIdentity(try await targetIdentity, expected: target)
         try Task.checkCancellation()
         guard try targetHome.digest("auth.json") == after else { throw LocalSwitchError.changedFile }
@@ -337,10 +356,9 @@ final class LocalAccountSwitch {
     @discardableResult
     func verify(includeUsage: Bool = true) async throws -> CodexAccountSnapshot {
         try original.checkInputs(requireAuth: true)
-        let snapshot = try await accounts.fileStoreAccount(home: original.url, includeUsage: includeUsage)
+        let snapshot = try await accounts.fileStoreAccount(home: original.url, purpose: includeUsage ? .verifyLogin : .identity)
         try original.checkLocation()
         try checkedIdentity(snapshot, expected: target)
-        guard !snapshot.requiresReauthorization else { throw CodexAccountError.signInRequired }
         return snapshot
     }
 
@@ -353,7 +371,8 @@ final class LocalAccountSwitch {
         } else {
             try original.removeAuth(expected: after)
         }
-        try Self.verifySource(try await accounts.fileIdentity(original), previous, original)
+        try Self.verifySource(try await accounts.fileIdentity(original, purpose: .switchSource), expected: previous)
+        guard try original.hasAuth() == (before != nil) else { throw LocalSwitchError.changedFile }
         activated = false
         preserveBackup = false
     }

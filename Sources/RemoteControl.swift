@@ -364,14 +364,16 @@ final class RemoteControl {
             }
             var account: [String: Any] = [
                 "id": slot.id, "name": slot.displayName(hideAddress: defaults.bool(forKey: "hideAccountAddresses"), abbreviate: true),
-                "plan": slot.planLabel, "current": model.currentSlot == slot.id, "authorized": slot.hasAuthorization,
+                "plan": slot.planLabel, "current": model.currentSlot == slot.id,
+                "authorized": slot.hasAuthorization && slot.state != .expired,
                 "recommended": model.recommendation?.accountID == slot.id, "quotas": quotas
             ]
             account["expiresAt"] = slot.subscriptionExpiresAt?.timeIntervalSince1970
             return account
         }
         var result: [String: Any] = [
-            "desktopOnly": true, "accounts": rows, "busy": model.busy, "progress": model.switchProgress,
+            "desktopOnly": true, "accountActions": true, "accounts": rows, "busy": model.busy,
+            "refreshing": model.refreshing, "progress": model.switchProgress,
             "autoSwitch": defaults.bool(forKey: "switchOnQuotaStop"),
             "resumeEnabled": defaults.bool(forKey: "resumeAfterSwitch"),
             "host": Host.current().localizedName ?? "Mac"
@@ -397,8 +399,33 @@ final class RemoteControl {
             return ["offset": try await uploads.append(key, device: device, offset: offset, data: data)]
         case "accessibility": return ["trusted": AXIsProcessTrusted()]
         case "accounts": return accounts()
-        case "refresh": return accounts()
-        case "settings", "switch": throw RemoteFailure.message("请在 Mac 管理账号切换")
+        case "refresh":
+            guard !model.busy else { throw RemoteFailure.message("Mac 正在处理账号操作，请稍后刷新") }
+            if !model.refreshing { model.refresh() }
+            guard model.refreshing else { throw RemoteFailure.message(model.notice ?? "请在 Mac 核对账号状态") }
+            return accounts()
+        case "settings":
+            guard let automatic = args["autoSwitch"] as? Bool else { throw RemoteFailure.invalid }
+            defaults.set(automatic, forKey: "switchOnQuotaStop")
+            model.updateQuotaWatcher()
+            onChange()
+            broadcast(["event": "accounts"])
+            return accounts()
+        case "switch":
+            guard let id = args["account"] as? Int, let mode = args["mode"] as? String,
+                  ["wait", "now", "resume"].contains(mode) else { throw RemoteFailure.invalid }
+            guard !model.busy else { throw RemoteFailure.message("Mac 正在处理账号操作") }
+            guard model.currentSlot != id else { return accounts() }
+            guard let target = model.slots.first(where: { $0.id == id }),
+                  target.hasAuthorization, target.state != .expired else {
+                throw RemoteFailure.message("请在 Mac 重新授权目标账号")
+            }
+            if mode == "resume" && !defaults.bool(forKey: "resumeAfterSwitch") {
+                throw RemoteFailure.message("请先在 Mac 开启切换后继续任务")
+            }
+            model.switchAccount(id, waitForTask: mode == "wait", allowResume: mode == "resume")
+            guard model.isSwitching else { throw RemoteFailure.message(model.notice ?? "未开始切换，请检查 Mac") }
+            return accounts()
         case "usage": return usage()
         case "speed":
             let dashboard = model.makeUsageDashboard()

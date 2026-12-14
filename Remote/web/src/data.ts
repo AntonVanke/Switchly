@@ -27,7 +27,10 @@ export type Account = {
   id:number, name:string, plan:string, current:boolean, authorized:boolean, recommended:boolean, expiresAt?:number,
   quotas:Partial<Record<Unit, {remaining:number, resetAt?:number}>>
 }
-export type Accounts = {accounts:Account[], busy:boolean, progress:string, notice?:string, autoSwitch:boolean, resumeEnabled:boolean, host:string}
+export type Accounts = {
+  accounts:Account[], accountActions?:boolean, refreshing?:boolean, busy:boolean, progress:string,
+  notice?:string, autoSwitch:boolean, resumeEnabled:boolean, host:string
+}
 export type Usage = {series:{id:number, daily:Record<string,number>}[], loading:boolean, localToday?:number}
 export type Draft = {text:string, outgoing?:import('./sendMode').Outgoing, replies?:Record<string,AnswerDraft&{text:string}>, model?:string, depth?:string, fast?:boolean, tool?:string, toolName?:string, plan?:boolean, files:File[]}
 
