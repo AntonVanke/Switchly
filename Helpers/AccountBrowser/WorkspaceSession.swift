@@ -184,6 +184,7 @@ private final class WorkspaceAuthorization: NSObject, NSToolbarDelegate {
 @MainActor
 private final class StatisticsSelection: ObservableObject {
     @Published var snapshot: UsagePresentation?
+    @Published var photos = [Int: Data]()
     @Published var account: Int?
 }
 
@@ -194,7 +195,7 @@ private struct StatisticsPane: View {
 
     var body: some View {
         if let snapshot = selection.snapshot {
-            UsagePresentationView(snapshot: snapshot,
+            UsagePresentationView(snapshot: snapshot, overviewPhotos: selection.photos,
                                   account: Binding(get: { selection.account }, set: selectAccount),
                                   tabChanged: { BrowserSession.write(WorkspaceReply(kind: "dashboardTab", dashboardTab: $0)) },
                                   refresh: refresh)
@@ -503,6 +504,8 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
             selection.snapshot = update
         case "accounts":
             guard let list = command.accounts else { return }
+            let photos = Dictionary(uniqueKeysWithValues: list.compactMap { row in row.photo.map { (row.id, $0) } })
+            if photos != selection.photos { selection.photos = photos }
             let retired = Set(accounts.compactMap(\.profile)).subtracting(list.compactMap(\.profile))
             if let expanded = verifier.expanded,
                accounts.first(where: \.current)?.id != list.first(where: \.current)?.id ||

@@ -47,6 +47,7 @@ else
     (cd "$web" && npm ci --no-fund --no-audit && npm run build)
 fi
 cp -R "$web/dist" "$tmp/assets/web"
+cp "$root/Resources/UpdateSigner.cer" "$tmp/assets/"
 cp "$tools/zxing.LICENSE" "$tmp/assets/licenses/ZXing"
 cp "$root/LICENSE" "$tmp/assets/licenses/Switchly"
 (cd "$web" && node --input-type=module <<'JS'

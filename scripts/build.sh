@@ -33,6 +33,7 @@ xcrun swiftc -O -target "$architecture-apple-macosx14.0" "$build_dir/main.swift"
 "${signer[@]}" --identifier local.gpt20x.install-update "$installer"
 xcrun swiftc -swift-version 6 -O -parse-as-library -target "$architecture-apple-macosx14.0" Shared/*.swift Sources/*.swift -o "$bundle/Contents/MacOS/Switchly"
 cp Resources/Info.plist "$bundle/Contents/Info.plist"
+cp Resources/UpdateSigner.cer "$bundle/Contents/Resources/"
 plutil -lint "$bundle/Contents/Info.plist"
 "${signer[@]}" --identifier local.gpt20x.switcher "$bundle"
 clear_signer

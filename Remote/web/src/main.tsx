@@ -211,7 +211,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
     const timer=setTimeout(()=>setImageStatus(''),2200)
     return ()=>clearTimeout(timer)
   },[imageStatus])
-  const users=useQuery<Accounts>('accounts',online,tab===1?10000:60000)
+  const users=useQuery<Accounts>('accounts',online,tab===1||tab===2?10000:60000)
   const threads=useThreads(online,target?.id)
   const selected=target?.id?threads.rows.find(t=>t.id===target.id):undefined
   const options=useQuery<Options>('models',online&&!!target,0,60000)
@@ -276,7 +276,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
         </div>
         {tab===0&&<Conversations current={target?.id} list={threads} open={open} create={()=>setShow('new')} online={online}/>}
         {tab===1&&<AccountPage users={users} online={online} wide={wide} showStats={id=>{setScope(id);setTab(2)}}/>}
-        {tab===2&&<Dashboard users={users} online={online} initial={scope}/>}
+        {tab===2&&<Dashboard users={users} online={online} initial={scope} threads={threads.rows}/>}
         {tab===3&&<>
           <div className="heading"><h1 className="pageTitle">设置</h1></div>
           <div className="scroll pad settings">

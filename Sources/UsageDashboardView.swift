@@ -56,23 +56,26 @@ struct UsagePresentation: Codable, Equatable, Sendable {
     var currentAccountID: Int? = nil
     var speed: GenerationSpeed? = nil
     var sessions: SessionUsageReport? = nil
+    var overview: DashboardOverview? = nil
 }
 
 @MainActor
 struct UsagePresentationView: View {
     let snapshot: UsagePresentation
+    let overviewPhotos: [Int: Data]
     let refresh: () -> Void
     private let account: Binding<Int?>?
     private let tabChanged: (DashboardTab) -> Void
     @UsageState private var scope: UsageScope? = .all
     @UsageState private var mode = ActivityMode.daily
     @UsageState private var period = 30
-    @UsageState private var tab = DashboardTab.speed
+    @UsageState private var tab = DashboardTab.overview
 
-    init(snapshot: UsagePresentation, account: Binding<Int?>? = nil,
+    init(snapshot: UsagePresentation, overviewPhotos: [Int: Data] = [:], account: Binding<Int?>? = nil,
          tabChanged: @escaping (DashboardTab) -> Void = { _ in }, refresh: @escaping () -> Void) {
         self.tabChanged = tabChanged
         self.snapshot = snapshot
+        self.overviewPhotos = overviewPhotos
         self.account = account
         self.refresh = refresh
     }
@@ -101,6 +104,12 @@ struct UsagePresentationView: View {
             .frame(height: 72)
             Divider()
             switch tab {
+            case .overview:
+                if let overview = snapshot.overview {
+                    AccountOverviewView(overview: overview, photos: overviewPhotos, showSpeed: { tab = .speed })
+                } else {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             case .speed: GenerationSpeedView(report: snapshot.speed)
             case .usage: usage
             case .sessions: SessionUsageView(report: snapshot.sessions).equatable()
@@ -118,6 +127,17 @@ struct UsagePresentationView: View {
                 }
             }
             Spacer()
+            if tab == .overview {
+                if snapshot.overview?.refreshing == true {
+                    ProgressView().controlSize(.small).frame(width: 22).help("正在刷新账号")
+                } else {
+                    Button(action: refresh) {
+                        Image(systemName: "arrow.clockwise").frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.borderless).help("刷新账号").accessibilityLabel("刷新账号")
+                    .disabled(snapshot.overview?.busy != false)
+                }
+            }
             if tab == .speed && snapshot.speed?.indexing == true {
                 ProgressView().controlSize(.small).help("正在统计生成速度")
             }

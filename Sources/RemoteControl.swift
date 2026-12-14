@@ -369,6 +369,10 @@ final class RemoteControl {
 
     private func accounts() -> [String: Any] {
         let now = Date()
+        let preferences = WorkspaceSettingsPreferences(defaults: defaults)
+        let period = QuotaPeriod(rawValue: preferences.quotaPeriod) ?? .automatic
+        let status = ActivityIndicator.resolve(DesktopActivity(), accounts: model.slots, current: model.currentSlot,
+                                               switching: model.isSwitching, now: now)
         let rows = model.slots.map { slot -> [String: Any] in
             var quotas = [String: Any]()
             for (name, period) in [("5h", QuotaPeriod.fiveHours), ("7d", .week), ("month", .month)] {
@@ -386,6 +390,14 @@ final class RemoteControl {
                 "recommended": model.recommendation?.accountID == slot.id, "quotas": quotas
             ]
             account["expiresAt"] = slot.subscriptionExpiresAt?.timeIntervalSince1970
+            if let quota = slot.quota(for: period) {
+                var summary: [String: Any] = ["label": quota.window, "remaining": quota.remaining]
+                summary["resetAt"] = quota.reset?.timeIntervalSince1970
+                account["displayQuota"] = summary
+            }
+            account["billingDay"] = slot.subscriptionDay
+            if slot.subscriptionIsRenewal { account["renews"] = true }
+            if slot.subscriptionPending { account["billingPending"] = true }
             if let credits = slot.resetCredits, let readAt = slot.resetCreditsReadAt,
                now.timeIntervalSince(readAt) <= 300 {
                 var available: [String: Any] = [
@@ -399,6 +411,8 @@ final class RemoteControl {
         var result: [String: Any] = [
             "desktopOnly": true, "sessionUsage": true, "accountActions": true, "accountRemoval": true, "accounts": rows, "busy": model.busy,
             "refreshing": model.refreshing, "progress": model.switchProgress,
+            "accountStatus": ["title": status.title, "kind": status.kind.rawValue],
+            "currentFirst": preferences.currentAccountFirst,
             "autoSwitch": defaults.bool(forKey: "switchOnQuotaStop"),
             "resumeEnabled": defaults.bool(forKey: "resumeAfterSwitch"),
             "host": Host.current().localizedName ?? "Mac"

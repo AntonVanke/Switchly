@@ -35,6 +35,9 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
     }
     private var lastSettings: SettingsState?
     private var connection: WorkspaceConnection?
+    private var billingCheck: WorkspaceConnection?
+    private var billingAttempts: [UUID: Date] = [:]
+    private var checkingBilling = Set<UUID>()
     private var portraitRecovery: WorkspaceConnection?
     private var attemptedPortraits = Set<UUID>()
     private var observers = Set<AnyCancellable>()
@@ -51,6 +54,7 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         self.model = model
         self.executable = executable
         model.remote.onChange = { [weak self] in self?.updateSettings() }
+        model.checkBilling = { [weak self] manual in self?.checkBilling(manual: manual) }
     }
 
     func requestInitialAccess(trusted: () -> Bool = { AXIsProcessTrusted() }, prompt: () -> Void = {
@@ -72,6 +76,12 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
     func showStats() throws { try present(WorkspaceDisplayCommand(kind: "stats")) }
 
     func retireWebsite(profile: UUID) {
+        if checkingBilling.contains(profile) {
+            billingCheck?.close()
+            billingCheck = nil
+            for profile in checkingBilling { billingAttempts[profile] = nil }
+            checkingBilling.removeAll()
+        }
         if portraitRecovery != nil, attemptedPortraits.contains(profile) {
             portraitRecovery?.close()
             portraitRecovery = nil
@@ -79,6 +89,31 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
             restoreMissingPortraits()
         }
         if connection != nil { updateAccounts() }
+    }
+
+    private func checkBilling(manual: Bool) {
+        guard billingCheck == nil, authorizations.isEmpty else { return }
+        let now = Date()
+        let profiles = model.billingProfiles(at: now, manual: manual).filter { profile in
+            now.timeIntervalSince(billingAttempts[profile] ?? .distantPast) >= (manual ? 60 : 6 * 3600)
+        }
+        guard !profiles.isEmpty else { return }
+        let args = ["--check-billing"] + profiles.map(\.uuidString)
+        billingCheck = try? WorkspaceConnection(executable: executable, arguments: args, onReply: { [weak self] process, event in
+            guard let self, billingCheck?.process === process, event.kind == "billing",
+                  let profile = event.profile, checkingBilling.contains(profile), let email = event.email,
+                  let period = event.billingPeriod else { return }
+            model.receivedBillingPeriod(period, email: email, profile: profile)
+        }, onExit: { [weak self] process in
+            guard let self, billingCheck?.process === process else { return }
+            billingCheck = nil
+            checkingBilling.removeAll()
+            checkBilling(manual: false)
+        })
+        if billingCheck != nil {
+            checkingBilling = Set(profiles)
+            for profile in profiles { billingAttempts[profile] = now }
+        }
     }
 
     func restoreMissingPortraits() {
@@ -145,6 +180,10 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
                 .receive(on: RunLoop.main).sink { [weak self] _ in self?.updateAccounts() }.store(in: &observers)
             model.$busy.combineLatest(model.$removalNotice, model.updater.$state)
                 .receive(on: RunLoop.main).sink { [weak self] _ in self?.updateSettings() }.store(in: &observers)
+            model.$refreshing.combineLatest(model.$busy)
+                .receive(on: RunLoop.main).sink { [weak self] _ in
+                    if self?.snapshotObserver != nil { self?.updateSnapshot() }
+                }.store(in: &observers)
             Timer.publish(every: 3, tolerance: 0.5, on: .main, in: .common).autoconnect()
                 .sink { [weak self] _ in
                     guard let self, let remote = lastSettings?.remote,
@@ -250,7 +289,7 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         case "visibility":
             if let visible = event.visible { setStatsVisible(visible) }
         case "refresh":
-            if snapshotObserver != nil { dashboard.refresh() }
+            if snapshotObserver != nil { dashboard.refreshVisible(model: model) }
         case "status":
             if let profile = event.profile, let status = event.status { model.receivedWebStatus(status, profile: profile) }
         case "invalidateWebLogin":

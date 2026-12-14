@@ -11,6 +11,8 @@ import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -42,6 +44,17 @@ final class UpdateCheck {
         return "{phase:'"+phase+"',bytes:"+bytes+",size:"+size+"}";
     }
 
+    private UpdateMirror mirror() {
+        return UpdateMirror.fromHost(prefs.getString("relay", null));
+    }
+
+    private UpdateMirror.Package manifest(UpdateMirror mirror, AndroidRelease expected) throws IOException {
+        if (closed) throw new IOException();
+        try (InputStream cert = app.getAssets().open("UpdateSigner.cer")) {
+            return mirror.manifest(expected, cert);
+        }
+    }
+
     private void show(String next) {
         phase = next;
         app.publishUpdate();
@@ -64,7 +77,10 @@ final class UpdateCheck {
         show("checking");
         queue.execute(() -> {
             try {
-                AndroidRelease release = AndroidRelease.check(VERSION);
+                UpdateMirror mirror = mirror();
+                AndroidRelease release = UpdateMirror.preferGitHub(mirror,
+                        () -> AndroidRelease.check(VERSION, mirror == null),
+                        () -> manifest(mirror, null).release);
                 app.runOnUiThread(() -> finish(release));
             } catch (IOException | RuntimeException e) {
                 app.runOnUiThread(() -> finish(null));
@@ -95,16 +111,15 @@ final class UpdateCheck {
             String result = "ready";
             try {
                 if (!target.exists() || !InstallPackage.verified(app, target, release.version)) {
-                    for (int attempt=0; ; attempt++) {
-                        try { fetch(release, part); break; }
-                        catch (SocketTimeoutException e) { if (attempt>=2 || closed) throw e; }
-                    }
+                    UpdateMirror mirror = mirror();
+                    UpdateMirror.preferGitHub(mirror,
+                            () -> downloadVerified(release, part, null, mirror == null),
+                            () -> downloadVerified(release, part, manifest(mirror, release), true));
                     if (closed) return;
-                    app.runOnUiThread(() -> show("verifying"));
-                    if (!InstallPackage.verified(app, part, release.version)) result = "invalid";
-                    else if (!part.renameTo(target)) throw new IOException();
+                    if (!part.renameTo(target)) throw new IOException();
                 }
-            } catch (IOException | RuntimeException e) { result = "failed"; }
+            } catch (InvalidPackage e) { result = "invalid"; }
+            catch (IOException | RuntimeException e) { result = "failed"; }
             finally { part.delete(); }
             final String state = result;
             app.runOnUiThread(() -> {
@@ -119,15 +134,35 @@ final class UpdateCheck {
         });
     }
 
-    private void fetch(AndroidRelease release, File part) throws IOException {
-        URL url = new URL(release.download);
+    private static final class InvalidPackage extends IOException {}
+
+    private boolean downloadVerified(AndroidRelease release, File part, UpdateMirror.Package backup, boolean retry) throws IOException {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                fetch(release, part, backup);
+                break;
+            } catch (SocketTimeoutException e) {
+                if (!retry || attempt >= 2 || closed) throw e;
+            }
+        }
+        if (closed) throw new IOException();
+        if (!InstallPackage.verified(app, part, release.version)) throw new InvalidPackage();
+        return true;
+    }
+
+    private void fetch(AndroidRelease release, File part, UpdateMirror.Package backup) throws IOException {
+        URL url = new URL(backup == null ? release.download : backup.download);
+        MessageDigest hash;
+        try { hash = MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException e) { throw new IOException(e); }
         for (int hop=0; hop<4 && !closed; hop++) {
             if (!"https".equals(url.getProtocol()) || url.getUserInfo()!=null
-                    || !("github.com".equals(url.getHost()) || "release-assets.githubusercontent.com".equals(url.getHost())))
+                    || (backup == null && !("github.com".equals(url.getHost()) || "release-assets.githubusercontent.com".equals(url.getHost()))))
                 throw new IOException();
             HttpURLConnection request = (HttpURLConnection)url.openConnection();
             transfer = request;
             request.setInstanceFollowRedirects(false);
+            request.setUseCaches(false);
             request.setConnectTimeout(10000);
             request.setReadTimeout(16000);
             request.setRequestProperty("User-Agent", "SwitchlyAndroid/" + VERSION);
@@ -135,17 +170,26 @@ final class UpdateCheck {
             try {
                 int status = request.getResponseCode();
                 if (status==301 || status==302 || status==303 || status==307 || status==308) {
-                    url = new URL(url, request.getHeaderField("Location"));
+                    String location = request.getHeaderField("Location");
+                    if (backup != null || location == null) throw new IOException();
+                    url = new URL(url, location);
                     continue;
                 }
                 if (status!=200) throw new IOException();
-                final long total = request.getContentLengthLong();
+                long length = request.getContentLengthLong();
+                if (length > UpdateMirror.MAX_BYTES || (backup != null && length >= 0 && length != backup.bytes)) throw new InvalidPackage();
+                final long total = backup == null ? length : backup.bytes;
+                app.runOnUiThread(() -> {
+                    if (!closed) { bytes = 0; size = total; show("downloading"); }
+                });
                 long count = 0, last = 0;
                 try (InputStream input = request.getInputStream(); FileOutputStream out = new FileOutputStream(part)) {
                     byte[] buffer = new byte[65536];
                     int n;
                     while ((n=input.read(buffer))!=-1) {
                         if (closed) throw new IOException();
+                        if (count + n > UpdateMirror.MAX_BYTES || total > 0 && count + n > total) throw new InvalidPackage();
+                        if (backup != null) hash.update(buffer, 0, n);
                         out.write(buffer,0,n);
                         count+=n;
                         long now=android.os.SystemClock.elapsedRealtime();
@@ -158,6 +202,8 @@ final class UpdateCheck {
                     out.getFD().sync();
                 }
                 if (count==0 || total>0 && count!=total) throw new IOException();
+                app.runOnUiThread(() -> { if (!closed) show("verifying"); });
+                if (backup != null && !backup.matches(count, hash.digest())) throw new InvalidPackage();
                 return;
             } finally { request.disconnect(); transfer = null; }
         }

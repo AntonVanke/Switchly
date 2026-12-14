@@ -12,6 +12,7 @@ final class BackgroundWebCheck: NSObject, WKNavigationDelegate {
     private var deadline: Task<Void, Never>?
     private var portraitRead: Task<Void, Never>?
     var onPortrait: ((WebProfilePortrait) -> Void)?
+    var onBilling: ((String, BillingPeriod) -> Void)?
     var onAccountEmail: ((String) -> Void)?
     var onIssue: ((_ reason: String, _ transient: Bool) -> Void)?
 
@@ -59,6 +60,16 @@ final class BackgroundWebCheck: NSObject, WKNavigationDelegate {
     }
 
     private func confirmed(_ status: WebSignInStatus) {
+        if status == .signedIn, let webView, let onBilling {
+            guard portraitRead == nil else { return }
+            portraitRead = Task { [weak self] in
+                let result = await ChatGPTBilling.read(from: webView)
+                guard !Task.isCancelled, let self, self.result != nil else { return }
+                if let result { onBilling(result.0, result.1) }
+                finish(status)
+            }
+            return
+        }
         if status == .signedIn, let webView, let onAccountEmail {
             guard portraitRead == nil else { return }
             deadline?.cancel()
@@ -146,7 +157,7 @@ final class BackgroundWebCheck: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
                  decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
-        if onAccountEmail != nil, navigationResponse.isForMainFrame,
+        if onAccountEmail != nil || onBilling != nil, navigationResponse.isForMainFrame,
            let response = navigationResponse.response as? HTTPURLResponse, response.statusCode >= 400 {
             decisionHandler(.cancel)
             if response.statusCode == 401, let url = response.url, WebSignInEvidence.accepts(url),

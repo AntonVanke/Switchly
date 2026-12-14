@@ -1,6 +1,6 @@
-import {useEffect,useState} from 'react'
+import {useEffect,useState,type ReactNode} from 'react'
 import {Check,ChevronDown,ChevronRight,RefreshCw,Trash2,TriangleAlert,User,Users} from 'lucide-react'
-import {type Accounts, type Account, type Usage, type Unit, useQuery} from './data'
+import {type Accounts, type Account, type Thread, type Usage, type Unit, running, useQuery} from './data'
 import {client} from './transport'
 import {Digits,Tokens} from './Numbers'
 import {useUsageReport} from './useUsageReport'
@@ -14,6 +14,17 @@ const date=(n:number,full=false)=>{
   return (d.getMonth()+1)+'/'+d.getDate()+(full?' '+d.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}):'')
 }
 const tone=(n:number)=>n<=0?'var(--dim)':n<15?'var(--amber)':'var(--teal)'
+
+function subscriptionReminder(account:Account){
+  if(account.billingPending || !account.expiresAt)return
+  const end=account.billingDay?new Date(account.billingDay+'T00:00:00'):new Date(account.expiresAt*1000)
+  const today=new Date()
+  const calendarDay=(d:Date)=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())
+  const days=(calendarDay(end)-calendarDay(today))/86400000
+  if(!Number.isFinite(days)||days>3)return
+  if(days<0)return account.renews?'续费日已过':'已到期'
+  return (days===0?'今天':days===1?'明天':days+' 天后')+(account.renews?'续费':'到期')
+}
 
 export function Avatar({a}:{a:Account}){
   const colors=['#008a75','#3477d9','#9a5d31','#7651b7','#207e68','#637891']
@@ -112,6 +123,89 @@ function QuotaDetails({account}:{account:Account}){
   </div>
 }
 
+export function AccountOverview({users,online,threads,speed}:{users:UserData,online:boolean,threads:Thread[],speed:ReactNode}){
+  const [expiredOnly,filter]=useState(false)
+  const [expanded,expand]=useState<number>()
+  const accounts=users.value?.accounts??[]
+  const current=accounts.find(a=>a.current)
+  const expired=accounts.filter(a=>a.authorizationExpired)
+  const filtered=expiredOnly&&expired.length>0
+  const ordered=users.value?.currentFirst&&current?[current,...accounts.filter(a=>!a.current)]:accounts
+  const rows=filtered?expired:ordered
+  const live=threads.filter(t=>!t.cachedAt&&running(t.state))
+  const waiting=threads.filter(t=>!t.cachedAt&&t.state==='waiting').length
+  const status=users.value?.accountStatus
+  const state=!online?'离线':waiting?'待处理':live.some(t=>t.state==='running')?'执行中':
+    live.some(t=>t.state==='thinking')?'思考中':live.length?'重连中':
+    status?.title??(expired.length?'授权失效':!users.value?'-':current?'空闲':'未登录')
+  const color=!online?'mid':waiting?'amber':live.length?'jade':
+    ['授权失效','额度用尽'].includes(state)?'bad':state==='空闲'?'ok':'amber'
+  const quota=(a:Account)=>{
+    if(a.authorizationExpired)return
+    if(status||a.displayQuota)return a.displayQuota
+    const unit=units.find(u=>a.quotas[u])
+    if(unit)return {...a.quotas[unit]!,label:labels[units.indexOf(unit)]}
+  }
+  const active=current&&quota(current)
+  const name=(a:Account)=>accounts.some(x=>x.id!==a.id&&x.name===a.name)?'账号 '+a.id+' · '+a.name:a.name
+  useEffect(()=>{if(!expired.length)filter(false)},[expired.length])
+  return <div className="scroll overview"><div>
+    <section className="ovSummary">
+      <div className="ovCurrent row">
+        {current&&<Avatar a={current}/>}
+        <div className="grow"><div className="tiny muted">当前账号</div>
+          <b className="txt">{current?name(current):users.value?'未登录':'-'}</b>
+          {current&&<div className="tiny muted">{current.plan} · {current.authorizationExpired?'授权失效':
+            active?<>{active.label}剩余 <Digits value={active.remaining+'%'}/></>:'额度未知'}</div>}
+        </div>
+      </div>
+      <div className="ovStatus">
+        <div className="tiny muted">当前状态</div>
+        <strong><i style={{background:'var(--'+color+')'}}/>{state}</strong>
+        {online&&<div className="tiny muted">待处理 <Digits value={waiting}/> · 运行中 <Digits value={live.length}/></div>}
+      </div>
+      {speed}
+    </section>
+    <div className="ovHeading spread">
+      <b>账号 <span className="tiny muted">{accounts.length}</span></b>
+      <div className="row">{!!expired.length&&<button className="ovInvalid tiny" onClick={()=>filter(!filtered)}>
+        {filtered?'显示全部':<><TriangleAlert/>{expired.length} 个账号授权失效</>}
+      </button>}
+      {users.value?.accountActions&&<IconButton icon={RefreshCw} label="刷新额度" disabled={!online||users.busy||users.value.busy||users.value.refreshing} onClick={()=>void users.run('refresh')}/>}</div>
+    </div>
+    {users.error&&<Problem message={users.error} retry={()=>void users.run()}/>}
+    {users.value?.refreshing&&<div className="tiny muted" role="status">正在刷新额度…</div>}
+    {users.value&&!accounts.length&&<div className="empty">请在 Mac 上添加账号</div>}
+    {rows.map(a=>{
+      const q=quota(a)
+      const open=expanded===a.id
+      const reminder=subscriptionReminder(a)
+      return <section key={a.id} className={'ovItem'+(a.current?' ovActive':'')+(a.authorizationExpired?' ovExpired':'')}>
+        <button aria-expanded={open} className="ovRow" onClick={()=>expand(open?undefined:a.id)}>
+          <Avatar a={a}/>
+          <div className="grow">
+            <div className="spread"><b className="txt">{name(a)}</b>
+              {a.authorizationExpired?<span className="expiredLabel">授权失效</span>:
+                <strong className="ovQuota">{q&&<small>{q.label}</small>}<Digits value={q?q.remaining+'%':'-'}/></strong>}
+            </div>
+            {q&&<Track n={q.remaining}/>}
+            <div className="ovMeta tiny muted">
+              {a.current&&<span className="ovSigned">当前登录</span>}
+              <span>{a.plan}</span>
+              {a.billingPending?<span>订阅日期待核对</span>:!!a.expiresAt&&<span className={reminder?'ovReminder':''}>
+                <Digits value={a.billingDay??date(a.expiresAt)}/> {reminder??(a.renews?'续费':'到期')}
+              </span>}
+            </div>
+          </div>
+          <ChevronDown/>
+        </button>
+        {open&&(a.authorizationExpired?<div className="expiredInfo"><TriangleAlert/>请在 Mac 的 Switchly 中重新授权此账号</div>:
+          <QuotaDetails account={a}/>)}
+      </section>
+    })}
+  </div></div>
+}
+
 export function AccountPage({users,online,wide,showStats}:{users:UserData,online:boolean,wide:boolean,showStats:(id:number)=>void}){
   const [unit,setUnit]=useState(1)
   const [picked,setPicked]=useState<number>()
@@ -136,7 +230,9 @@ export function AccountPage({users,online,wide,showStats}:{users:UserData,online
   const removal=useRemoval(account,users,online,close)
   const details=account&&<>
       <div className="row accountHeading"><Avatar a={account}/><div className="grow"><b>{displayName(account)}</b>
-        <div className="subtitle">{account.plan}{account.expiresAt&&<> · <Digits value={date(account.expiresAt)}/> 到期</>}</div></div></div>
+        <div className="subtitle">{account.plan}{account.billingPending?' · 订阅日期待核对':
+          account.expiresAt&&<> · <Digits value={account.billingDay??date(account.expiresAt)}/> {account.renews?'续费':'到期'}</>}
+        </div></div></div>
       {account.authorizationExpired?<div className="expiredInfo" role="status"><TriangleAlert/><div>
         <strong>授权失效</strong><div>请在 Mac 的 Switchly 中选择此账号，点「重新授权」。</div>
       </div></div>:<QuotaDetails account={account}/>}
@@ -179,7 +275,7 @@ export function AccountPage({users,online,wide,showStats}:{users:UserData,online
       {rows.map(a=>{
         const q=a.quotas[units[unit]]
         const remaining=q?.remaining
-        const exp=a.expiresAt && a.expiresAt*1000-Date.now()
+        const reminder=subscriptionReminder(a)
         return <button className={'acrow'+(a.authorizationExpired?' expiredAccount':'')} key={a.id} aria-current={wide&&account?.id===a.id||undefined}
           onClick={()=>{setPicked(a.id)}}>
           <Avatar a={a}/>{a.authorizationExpired?<div className="grow">
@@ -191,7 +287,7 @@ export function AccountPage({users,online,wide,showStats}:{users:UserData,online
             <div className="barSpace"><Track n={remaining??0}/></div>
             <div className="spread tiny muted"><span className="txt">
               {a.current?<b className="plus">当前登录</b>:a.recommended?<b className="plus">推荐</b>:a.plan}
-              {exp!==undefined && exp<3*86400000&&<b className="expiring">{exp<0?' 已到期':' 即将到期'}</b>}
+              {reminder&&<b className="expiring"> {reminder}</b>}
             </span><span>{q?.resetAt&&<><Digits value={date(q.resetAt,true)}/> 重置</>}</span></div>
           </div>}<span className="tiny faint"><ChevronRight/></span>
         </button>

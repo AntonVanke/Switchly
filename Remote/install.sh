@@ -98,6 +98,8 @@ else
     install -m 0755 bin/switchly-relay bin/caddy "$target/"
     cp -R web/dist "$target/public"
     chmod -R u=rwX,go=rX "$target/public"
+    install -d -m 0755 "$base/updates"
+    ln -s "$base/updates" "$target/public/updates"
     printf 'SWITCHLY_DOMAIN=%s\n' "$domain" > "$target/relay.env"
     if [[ -n $max_connections ]]; then
         printf 'SWITCHLY_MAX_CONNECTIONS=%s\n' "$max_connections" >> "$target/relay.env"

@@ -28,6 +28,7 @@ struct RemoteCodexChecks {
         try await uploadFixture(scratch)
         try groupedReplies()
         try terminalQuestions()
+        try await activitySummary(scratch)
         try await desktopFixture(scratch, active: false)
         try await desktopFixture(scratch, active: true)
         print("Desktop history, media and question metadata checks passed")
@@ -201,6 +202,83 @@ struct RemoteCodexChecks {
             precondition(timeline.state == state && timeline.durationMs == 145556 && timeline.questions.isEmpty)
             precondition(timeline.items.count == 1)
         }
+    }
+
+    @MainActor private static func activitySummary(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("status")
+        let sessions = folder.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        func execute(_ name: String, _ sql: String) {
+            var db: OpaquePointer?
+            precondition(sqlite3_open(folder.appendingPathComponent(name).path, &db) == SQLITE_OK)
+            defer { sqlite3_close(db) }
+            precondition(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        }
+        func event(_ type: String, _ item: Object? = nil) throws -> Data {
+            var payload: Object = ["type": type, "turn_id": turn]
+            payload["item"] = item
+            return try JSONSerialization.data(withJSONObject: ["type": "event_msg", "payload": payload]) + [10]
+        }
+        let state = "state_5.sqlite", history = DesktopIndex.history
+        execute(state, "CREATE TABLE threads(id,rollout_path,originator,thread_source,archived)")
+        execute(history, """
+            CREATE TABLE thread_turns(thread_id,turn_id,rollout_ordinal,status);
+            CREATE TABLE thread_items(thread_id,turn_id,rollout_ordinal,item_type,item_id,item_json);
+            """)
+        let alias = UUID().uuidString
+        let names = [thread, UUID().uuidString, UUID().uuidString, UUID().uuidString, UUID().uuidString]
+        let files = names.enumerated().map { i, id in
+            sessions.appendingPathComponent("rollout-test-" + id + (i == 0 ? "_" + alias : "") + ".jsonl")
+        }
+        for (i, id) in names.enumerated() {
+            execute(state, """
+                INSERT INTO threads VALUES('\(id)','\(files[i].path.replacingOccurrences(of:"'", with:"''"))',
+                  'Codex Desktop','\(i == 2 ? "subagent" : "user")',\(i == 3 ? 1 : 0))
+                """)
+            execute(history, "INSERT INTO thread_turns VALUES('\(i == 0 ? alias : id)','\(turn)',1,'inProgress')")
+            try event("task_started").write(to: files[i])
+        }
+        execute(history, "INSERT INTO thread_turns VALUES('\(names[4])','closed',2,'completed')")
+        let monitor = DesktopMonitor(home: folder)
+        func verify(_ expected: DesktopActivity) async {
+            let summary = await monitor.activity()
+            precondition(summary == expected, "Unexpected desktop status: \(summary)")
+        }
+        await verify(.init(executing: 2))
+        let output = try FileHandle(forWritingTo: files[0])
+        defer { try? output.close() }
+        try output.seekToEnd()
+        try output.write(contentsOf: event("item_completed", ["id":"p", "type":"Reasoning"]))
+        await verify(.init(executing: 1, thinking: 1))
+        try output.write(contentsOf: event("stream_error"))
+        await verify(.init(executing: 1, reconnecting: 1))
+        let question: Object = ["id": "ask", "type": "AgentMessage", "delivery":"async", "questions":[["title":"选择设备"]]]
+        let card = try event("item_completed", question)
+        try output.write(contentsOf: card.dropLast())
+        await verify(.init(executing: 1, reconnecting: 1))
+        try output.write(contentsOf: Data([10]))
+        await verify(.init(waiting: 1, executing: 1))
+        // Keep an unanswered card visible even if a long tool result pushes it out of the log tail.
+        try output.write(contentsOf: Data(repeating: 32, count: 600_000) + [10])
+        execute(history, """
+            INSERT INTO thread_items VALUES('\(alias)','\(turn)',3,'agentMessage','ask','{"delivery":"async","questions":[{}]}')
+            """)
+        await monitor.clearActivity()
+        await verify(.init(waiting: 1, executing: 1))
+        let reply = try RemoteCodexContent.replyText(call:"ask", replies:[.init(question:"设备", text:"Mac", isOption:true)])
+        let content = [["type":"text","text":reply]]
+        try output.write(contentsOf: event("item_completed", ["id":"resolved","type":"UserMessage","content":content]))
+        await verify(.init(executing: 2))
+        let answer = try JSONSerialization.data(withJSONObject: ["type":"userMessage","content":content] as Object)
+        execute(history, """
+            INSERT INTO thread_items VALUES('\(alias)','\(turn)',4,'userMessage','reply','\(String(decoding:answer,as:UTF8.self))')
+            """)
+        precondition(DesktopIndex(home:folder).activeQuestions(alias).isEmpty)
+        execute(state, "UPDATE threads SET archived=1 WHERE id='\(names[1])'")
+        await verify(.init(executing: 1))
+        execute(history, "UPDATE thread_turns SET status='completed' WHERE thread_id='\(alias)'")
+        await verify(.init())
+        print("Read-only activity checks passed: running, waiting, resume IDs, partial logs, large results, archives and completion.")
     }
 
     @MainActor static func desktopFixture(_ root: URL, active: Bool) async throws {

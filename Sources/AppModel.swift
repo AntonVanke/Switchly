@@ -36,7 +36,9 @@ final class AppModel: ObservableObject {
     private let desktopSwitch: DesktopAccountSwitch
     private let taskContinuation: DesktopTaskContinuation
     private let preferences: UserDefaults
-    private(set) lazy var updater = SwitchlyUpdater(preferences: preferences) { [weak self] in
+    private(set) lazy var updater = SwitchlyUpdater(preferences: preferences, mirror: { [weak self] in
+        self.flatMap { UpdateMirror(host: $0.remote.state.host) }
+    }) { [weak self] in
         guard let self else { return false }
         return !busy && pendingWebReleases == 0 && verificationExport == nil
     }
@@ -53,6 +55,7 @@ final class AppModel: ObservableObject {
     private let originalHome: URL?
     private let loginLinks: LoginLinkServices
     private let webBrowser: any AccountWebBrowsing
+    var checkBilling: ((_ manual: Bool) -> Void)?
     var presentWebsite: ((UUID, Int, URL, Bool) throws -> Void)?
     weak var authorizationWindow: (any WorkspaceAuthorizationPresenting)?
     private static let website = URL(string: "https://chatgpt.com/")!
@@ -189,6 +192,7 @@ final class AppModel: ObservableObject {
         loginBrowsers = loginLinks.browsers()
         observer?.setPanelVisible(true)
         synchronize()
+        checkBilling?(false)
         guard storageHealthy, !busy, !refreshing else { return }
         let profiles = accounts.profileIDs()
         if !state.recoverableProfileIDs(from: profiles).isEmpty {
@@ -210,6 +214,7 @@ final class AppModel: ObservableObject {
     func systemDidWake() {
         synchronize()
         observer?.checkIfChanged()
+        checkBilling?(false)
         scheduleRefresh()
     }
 
@@ -367,9 +372,12 @@ final class AppModel: ObservableObject {
         row.webAvatarBadge = record.displayAvatarBadge
         row.webStatus = record.webStatus
         row.plan = record.plan
-        row.subscriptionExpiresAt = record.subscriptionDate?.date ?? record.subscriptionActiveUntil
+        let day = record.subscriptionDate ?? record.currentBillingDay(at: now)
         row.subscriptionExpiryIsManual = record.subscriptionDate != nil
-        row.subscriptionIsRenewal = record.subscriptionDate?.kind == .renewal
+        row.subscriptionIsRenewal = day?.kind == .renewal
+        row.subscriptionPending = record.needsBillingDate(at: now) &&
+            (record.subscriptionActiveUntil ?? .distantPast) < Calendar.current.startOfDay(for: now)
+        row.subscriptionExpiresAt = day?.date ?? (row.subscriptionPending ? nil : record.subscriptionActiveUntil)
         row.updatedAt = record.quotaTimestamp
         if record.signedIn, record.error == nil, record.spendRestricted != true, let credits = record.resetCredits {
             row.resetCredits = credits
@@ -674,6 +682,7 @@ final class AppModel: ObservableObject {
             SubscriptionDateRecord(date: $0, kind: renewal ? .renewal : .expiration)
         }
         persist(updated)
+        if date == nil { checkBilling?(true) }
     }
 
     func receivedLogin(_ reported: CodexAccountSnapshot) {
@@ -1012,6 +1021,26 @@ final class AppModel: ObservableObject {
         if updated.recordBrowserAvatar(photo, badge: badge, email: email, profile: profile) { persist(updated) }
     }
 
+    func billingProfiles(at now: Date = .now, manual: Bool) -> [UUID] {
+        guard storageHealthy, !busy else { return [] }
+        let order = state.orderedAccounts
+        let priority = currentSlot.map { [$0] } ?? []
+        return (priority + order.filter { $0 != currentSlot }).compactMap { id in
+            guard let account = state.accounts[id], account.signedIn, account.webStatus == .signedIn,
+                  account.browserAppearance?.mismatched != true, account.email?.isEmpty == false,
+                  account.personalPlan != nil, account.subscriptionDate == nil else { return nil }
+            let known = account.currentBillingDay(at: now)?.date ?? account.subscriptionActiveUntil
+            let dueToday = known.map { Calendar.current.isDate($0, inSameDayAs: now) } == true
+            guard account.needsBillingDate(at: now) || (manual && dueToday) else { return nil }
+            return account.browserProfileID
+        }
+    }
+
+    func receivedBillingPeriod(_ period: BillingPeriod, email: String, profile: UUID) {
+        var updated = state
+        if updated.recordBillingPeriod(period, profile: profile, email: email) { persist(updated) }
+    }
+
     var missingWebPortraits: [UUID] {
         state.accounts.values.compactMap { record in
             guard record.webStatus == .signedIn, record.browserAppearance?.mismatched != true,
@@ -1022,7 +1051,10 @@ final class AppModel: ObservableObject {
 
     func receivedWebStatus(_ status: WebSignInStatus, profile: UUID) {
         var updated = state
-        if updated.recordWebStatus(status, profile: profile) { persist(updated) }
+        if updated.recordWebStatus(status, profile: profile) {
+            persist(updated)
+            if status == .signedIn { checkBilling?(true) }
+        }
     }
 
     func invalidateWebLogin(profile: UUID, previously: WebSignInStatus) {
@@ -1274,7 +1306,13 @@ final class AppModel: ObservableObject {
         synchronize()
         refreshing = true
         refreshTask = Task {
-            defer { refreshing = false; refreshTask = nil; synchronize(); scheduleRefresh() }
+            defer {
+                refreshing = false
+                refreshTask = nil
+                synchronize()
+                scheduleRefresh()
+                if !Task.isCancelled { checkBilling?(due == nil) }
+            }
             if due == nil || currentSlot.map({ due?.contains($0) == true }) == true {
                 do {
                     let snapshot = try await accounts.readOriginal(home: originalHome)

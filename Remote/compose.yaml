@@ -8,6 +8,8 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${SWITCHLY_HTTP_PORT:-18080}:8080"
+    volumes:
+      - ./updates:/app/public/updates:ro
     read_only: true
     cap_drop:
       - ALL

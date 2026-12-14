@@ -42,7 +42,54 @@ enum WebSignInChecks {
         checkPageSignals()
         await checkBackgroundProbe()
         await checkSidebarProfile()
+        await checkBilling()
         print("Web sign-in checks passed: guests, expiration, explicit logout, recovery and trusted page controls.")
+    }
+
+    @MainActor private static func checkBilling() async {
+        func period(_ text: String) -> BillingPeriod? {
+            ChatGPTBilling.parse(title: "ChatGPT Pro 200", sentence: text)
+        }
+        let day = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2027, month: 1, day: 14))!
+        let expiration = BillingPeriod(plan: "pro", day: SubscriptionDateRecord(date: day, kind: .expiration, source: .billing))
+        let renewal = BillingPeriod(plan: "pro", day: SubscriptionDateRecord(date: day, kind: .renewal, source: .billing))
+        precondition(period("你的套餐已取消，将不再续订。你可以继续使用 ChatGPT Pro 200，直至 2027年1月14日") == expiration)
+        precondition(period("You can keep using ChatGPT Pro until January 14, 2027.") == expiration)
+        precondition(period("你的套餐将于2027年1月14日自动续订") == renewal)
+        precondition(period("Your plan auto-renews on Jan 14, 2027") == renewal)
+        precondition(period("Your subscription renews on 14 Jan 2027") == renewal)
+        precondition(period("Invoice paid on January 14, 2027") == nil)
+        precondition(period("Will not renew on 2027-01-14") == nil)
+        precondition(period("Your plan ends on 2027-02-29") == nil)
+        precondition(period("Renews on 2027-01-14 or 2027-02-14") == nil)
+        precondition(period("2027-01-14 已支付") == nil)
+        precondition(ChatGPTBilling.parse(title: "Business", sentence: "Expires on 2027-01-14") == nil)
+
+        let profile = UUID()
+        var done = false
+        var observed: BillingPeriod?
+        let probe = BackgroundWebCheck(profile: profile, initial: .unknown, timeout: .seconds(7), loadPage: { web in
+            web.loadHTMLString("""
+                <nav><button onclick="history.pushState({}, '', '/settings/billing');document.querySelector('main').innerHTML=document.getElementById('bill').innerHTML">账单</button></nav>
+                <main><input type="email" readonly value="owner@example.invalid"></main>
+                <template id="bill"><main>
+                <h2>ChatGPT Pro 200</h2>
+                <article>Your plan ends on 2026-01-14</article>
+                <table><tr><td>续订 2025年1月14日</td></tr></table>
+                <p>你可以继续使用 ChatGPT Pro 200，直至 <span>2027年1月14日</span></p>
+                </main></template>
+                """, baseURL: ChatGPTBilling.accountURL)
+        }) { _ in done = true }
+        probe.onBilling = { email, value in
+            precondition(email == "owner@example.invalid")
+            observed = value
+        }
+        probe.start()
+        while !done { try? await Task.sleep(for: .milliseconds(40)) }
+        precondition(observed == expiration, "Read the signed-in plan and ignore invoice rows and chat content")
+        await withCheckedContinuation { done in
+            WKWebsiteDataStore.remove(forIdentifier: profile) { _ in done.resume() }
+        }
     }
 
     @MainActor private static func checkBackgroundProbe() async {

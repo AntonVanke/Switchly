@@ -5,6 +5,7 @@
 accounts-v2.json
 auth.json
 Remote/.env
+Remote/updates/
 Remote/relay/switchly-relay
 Remote/web/node_modules/
 Remote/web/dist/

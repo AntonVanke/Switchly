@@ -46,6 +46,42 @@ struct DesktopIndex {
               file.lastPathComponent.hasPrefix("rollout-"), file.lastPathComponent.contains(thread) else { return nil }
         return file
     }
+
+    // A resumed conversation can keep its sidebar ID and use a separate history ID.
+    func activeRollout(_ historyID: String) -> URL? {
+        guard UUID(uuidString: historyID) != nil,
+              let row = rows("state_5.sqlite", """
+                SELECT id,rollout_path FROM threads WHERE \(Self.visible)
+                AND (id=?1 OR substr(rollout_path,-43)='_'||?1||'.jsonl') LIMIT 1
+                """, historyID).first,
+              let url = file(row[0], path: row[1]) else { return nil }
+        let name = url.deletingPathExtension().lastPathComponent
+        if name.hasSuffix("-" + historyID) && row[0] == historyID { return url }
+        return name.hasSuffix("-" + row[0] + "_" + historyID) ? url : nil
+    }
+
+    // A question may predate the recent log tail by many megabytes. Read only
+    // question IDs and their replies for this turn, skipping tools and attachments.
+    func activeQuestions(_ historyID: String) -> Set<String> {
+        let events = rows(Self.history, """
+            SELECT item_type,item_id,CASE WHEN item_type='userMessage' AND length(item_json)<262144
+              AND instr(item_json,'send_user_message_question_reply')>0 THEN item_json ELSE '' END
+            FROM thread_items WHERE thread_id=?1 AND turn_id=(
+                SELECT turn_id FROM thread_turns WHERE thread_id=?1 ORDER BY rollout_ordinal DESC LIMIT 1)
+              AND (item_type='userMessage' OR (item_type='agentMessage'
+                AND json_extract(item_json,'$.delivery')='async' AND json_array_length(item_json,'$.questions')>0))
+            ORDER BY rollout_ordinal
+            """, historyID)
+        var pending = Set<String>()
+        for event in events {
+            if event[0] == "agentMessage" { pending.insert(event[1]) }
+            else if !event[2].isEmpty, let row = (try? JSONSerialization.jsonObject(with: Data(event[2].utf8))) as? [String: Any],
+                    let replies = RemoteCodexContent.questionReplies(row) {
+                pending.subtract(replies.map(\.call))
+            } else { pending.removeAll() }
+        }
+        return pending
+    }
 }
 
 struct DesktopProjects: Sendable {
@@ -187,7 +223,14 @@ struct DesktopTimeline: Sendable {
         rows.compactMap { (try? JSONSerialization.jsonObject(with: $0.1)) as? Object }
     }
 
-    mutating func consume(_ line: Data, end: UInt64) {
+    mutating func restoreActivity(turn: String, pending: Set<String>) {
+        self.turn = turn
+        open = true
+        state = "running"
+        questions = pending
+    }
+
+    mutating func consume(_ line: Data, end: UInt64, statusOnly: Bool = false) {
         guard line.range(of: Data("\"event_msg\"".utf8)) != nil || line.range(of: Data("\"turn_context\"".utf8)) != nil,
               let record = (try? JSONSerialization.jsonObject(with: line)) as? Object,
               let event = record["payload"] as? Object else { return }
@@ -242,6 +285,7 @@ struct DesktopTimeline: Sendable {
                 modelBusy = false
                 state = kind == "Reasoning" ? "thinking" : "running"
             }
+            if statusOnly && kind != "UserMessage" && kind != "AgentMessage" { return }
             var row: Object = ["id": id]
             switch kind {
             case "UserMessage":
@@ -254,9 +298,11 @@ struct DesktopTimeline: Sendable {
                     for reply in replies { questions.remove(reply.call) }
                 } else { questions.removeAll() }
             case "AgentMessage":
-                let parts = (item["content"] as? [Object] ?? []).compactMap { $0["text"] as? String }
-                row["type"] = "agentMessage"
-                row["text"] = parts.joined(separator: "\n")
+                if !statusOnly {
+                    let parts = (item["content"] as? [Object] ?? []).compactMap { $0["text"] as? String }
+                    row["type"] = "agentMessage"
+                    row["text"] = parts.joined(separator: "\n")
+                }
                 if let list = item["questions"] as? [Object], !list.isEmpty {
                     row["questions"] = list
                     if open, item["delivery"] as? String == "async" { questions.insert(id) }
@@ -296,6 +342,7 @@ struct DesktopTimeline: Sendable {
             case "Reasoning": revision = end; return
             default: return
             }
+            if statusOnly { return }
             if let status = item["status"] as? String { row["status"] = status.lowercased() }
             guard let data = try? JSONSerialization.data(withJSONObject: row), data.count <= 12_000_000 else { return }
             rows.removeAll { $0.0 == id }
@@ -335,6 +382,23 @@ extension RemoteCodexContent {
     }
 }
 
+struct DesktopActivity: Equatable, Sendable {
+    var waiting = 0
+    var executing = 0
+    var thinking = 0
+    var reconnecting = 0
+    var running: Int { executing + thinking + reconnecting }
+    var total: Int { waiting + running }
+
+    mutating func include(_ timeline: DesktopTimeline) {
+        guard timeline.open else { return }
+        if !timeline.questions.isEmpty { waiting += 1 }
+        else if timeline.state == "reconnecting" { reconnecting += 1 }
+        else if timeline.state == "thinking" { thinking += 1 }
+        else { executing += 1 }
+    }
+}
+
 actor DesktopMonitor {
     private struct Reader {
         var file: URL
@@ -344,16 +408,19 @@ actor DesktopMonitor {
         var timeline = DesktopTimeline()
         var skipLine = false
 
-        mutating func update() throws {
+        mutating func update(activity: (index: DesktopIndex, id: String, turn: String)? = nil) throws {
             let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
             guard let size = attrs[.size] as? UInt64, let node = attrs[.systemFileNumber] as? UInt64,
                   let date = attrs[.modificationDate] as? Date, attrs[.type] as? FileAttributeType == .typeRegular else { throw RemoteCodexError.disconnected }
             if inode == node && offset == size && modified == date { return }
-            let window: UInt64 = 12 << 20
+            let window: UInt64 = activity == nil ? 12 << 20 : 512 << 10
             if inode != node || offset >= size || size - offset > 32 << 20 {
                 timeline = DesktopTimeline()
                 offset = size > window ? size - window : 0
                 skipLine = offset != 0
+                if skipLine, let activity {
+                    timeline.restoreActivity(turn: activity.turn, pending: activity.index.activeQuestions(activity.id))
+                }
             }
             inode = node
             modified = date
@@ -367,7 +434,7 @@ actor DesktopMonitor {
             var start = data.startIndex
             while let end = data[start...].firstIndex(of: 10) {
                 offset = base + UInt64(end + 1)
-                if !skipLine { timeline.consume(data[start..<end], end: offset) }
+                if !skipLine { timeline.consume(data[start..<end], end: offset, statusOnly: activity != nil) }
                 skipLine = false
                 start = end + 1
             }
@@ -387,7 +454,37 @@ actor DesktopMonitor {
     private var readers: [String: Reader] = [:]
     private let home: URL
 
+    private var activityReaders = [String: Reader]()
+
     init(home: URL) { self.home = home }
+
+    // The status reader only follows foreground user threads with a live turn.
+    // The database resolves completions even when the last rollout event hasn't arrived yet.
+    func activity() -> DesktopActivity {
+        let index = DesktopIndex(home: home)
+        let candidates = index.rows(DesktopIndex.history, """
+            SELECT thread_id,turn_id FROM thread_turns AS t
+            WHERE status='inProgress' AND rollout_ordinal=(
+                SELECT max(rollout_ordinal) FROM thread_turns WHERE thread_id=t.thread_id)
+            """)
+        var active = Set<String>()
+        var summary = DesktopActivity()
+        for candidate in candidates {
+            guard !Task.isCancelled else { break }
+            let id = candidate[0]
+            guard let file = index.activeRollout(id), active.insert(id).inserted else { continue }
+            if activityReaders[id]?.file != file { activityReaders[id] = Reader(file: file) }
+            do { try activityReaders[id]?.update(activity: (index, id, candidate[1])) }
+            catch { activityReaders[id] = nil }
+            guard let timeline = activityReaders[id]?.timeline else { continue }
+            if timeline.turn == nil { summary.executing += 1 }
+            else if timeline.turn == candidate[1] { summary.include(timeline) }
+        }
+        activityReaders = activityReaders.filter { active.contains($0.key) }
+        return summary
+    }
+
+    func clearActivity() { activityReaders.removeAll() }
 
     func timeline(_ id: String) -> DesktopTimeline? {
         if readers[id] == nil {

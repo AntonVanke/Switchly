@@ -11,11 +11,12 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var avatarTask: Task<Void, Never>?
     private var statusSpeedTask: Task<Void, Never>?
     private var statusSummary = ""
+    private var speedView: StatusSpeedView?
     private var deferredQuit: AnyCancellable?
     private var displayedAccount: PanelSlot?
     private var displayedURL: URL?
     private var displayedPhoto: NSImage?
-    private var displayedBadge: WebAvatarBadge?
+    private var infoView: StatusInfoView?
     private var webAlerts = 0
     private var expiryAlerts = 0
     private var renderedAlert = false
@@ -59,12 +60,17 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }))
         controller.sizingOptions = [.preferredContentSize]
         panel.contentViewController = controller
-        model.$slots.combineLatest(model.$currentSlot).sink { [weak self] slots, current in
-            self?.displayedAccount = slots.first { $0.id == current }
-            self?.expiryAlerts = slots.filter { $0.subscriptionReminder(on: .now) != nil }.count
-            self?.webAlerts = slots.filter { $0.webStatus.requiresLogin }.count
-            self?.updateStatusItem()
-        }.store(in: &subscriptions)
+        model.$slots.combineLatest(model.$currentSlot)
+            .receive(on: RunLoop.main).sink { [weak self] slots, current in
+                self?.displayedAccount = slots.first { $0.id == current }
+                self?.expiryAlerts = slots.filter { $0.subscriptionReminder(on: .now) != nil }.count
+                self?.webAlerts = slots.filter { $0.webStatus.requiresLogin }.count
+                self?.updateStatusItem()
+            }.store(in: &subscriptions)
+        model.makeUsageDashboard().$activity.combineLatest(model.$isSwitching)
+            .receive(on: RunLoop.main).sink { [weak self] _, _ in
+                if StatusBarContent.read(from: .standard) == .activity { self?.updateStatusItem() }
+            }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
             .receive(on: RunLoop.main).sink { [weak self] _ in
                 self?.updateStatusItem()
@@ -91,6 +97,7 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         anchor.stop()
+        model.makeUsageDashboard().showMenuStatus(false)
         avatarTask?.cancel()
         statusSpeedTask?.cancel()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -119,66 +126,101 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func updateStatusItem() {
         guard let item, let button = item.button else { return }
-        let hidden = UserDefaults.standard.bool(forKey: "hideAccountAddresses")
-        let accountName = displayedAccount?.displayName(hideAddress: hidden)
+        let settings = WorkspaceSettingsPreferences(defaults: .standard)
+        let dashboard = model.makeUsageDashboard()
+        let mode = settings.statusBarContent
+        dashboard.showMenuStatus(mode == .activity)
+        let accountName = displayedAccount?.displayName(hideAddress: settings.hideAccountAddresses)
         var title = accountName.map { "Switchly · 当前账号 " + $0 } ?? "Switchly · 账号切换"
-        let alert = webAlerts > 0 || expiryAlerts > 0
+        let expired = model.slots.filter(\.authorizationExpired).count
+        let alert = webAlerts > 0 || expiryAlerts > 0 || expired > 0
+        if expired > 0 { title += " · \(expired) 个账号授权失效" }
         if expiryAlerts > 0 { title += " · \(expiryAlerts) 个账号有订阅提醒" }
         if webAlerts > 0 { title += " · \(webAlerts) 个账号需处理网页登录" }
-        if UserDefaults.standard.bool(forKey: "showStatusBarSpeed") {
+        if mode != .account {
+            avatarTask?.cancel()
+            displayedURL = nil
+            displayedPhoto = nil
+        }
+        if mode == .speed {
+            infoView?.removeFromSuperview()
+            infoView = nil
             showStatusSpeed(item, button: button, title: title, alert: alert)
             return
         }
-        let restoringIcon = statusSpeedTask != nil
-        if restoringIcon {
-            statusSpeedTask?.cancel()
-            statusSpeedTask = nil
-            item.length = NSStatusItem.squareLength
-            button.title = ""
-            button.imagePosition = .imageOnly
+        statusSpeedTask?.cancel()
+        statusSpeedTask = nil
+        speedView?.removeFromSuperview()
+        speedView = nil
+        let badge: StatusInfoBadge
+        if mode == .activity {
+            let status = ActivityIndicator.resolve(dashboard.activity, accounts: model.slots,
+                                                   current: model.currentSlot, switching: model.isSwitching)
+            title += " · " + status.title
+            if status.running + status.waiting > 0 { title += " · " + status.caption }
+            badge = StatusInfoBadge(content: .activity(status))
+        } else {
+            let period = QuotaPeriod(rawValue: settings.quotaPeriod) ?? .automatic
+            let quota = displayedAccount?.authorizationExpired == true ? nil : displayedAccount?.quota(for: period)
+            if let quota { title += " · \(quota.window)剩余 \(quota.remaining)%" }
+            else if displayedAccount != nil { title += " · 暂无额度数据" }
+            let showPhoto = settings.showAccountAvatars && !settings.hideAccountAddresses
+            let url = showPhoto ? displayedAccount?.avatarURL : nil
+            if displayedURL != url {
+                avatarTask?.cancel()
+                displayedURL = url
+                displayedPhoto = AccountAvatars.shared.cachedImage(for: url)
+                if let url, displayedPhoto == nil {
+                    avatarTask = Task { [weak self] in
+                        let image = await AccountAvatars.shared.image(for: url)
+                        guard !Task.isCancelled, let self, displayedURL == url else { return }
+                        displayedPhoto = image
+                        if image == nil { displayedURL = nil }
+                        else { updateStatusItem() }
+                    }
+                }
+            }
+            let photo = displayedPhoto ?? (showPhoto ? displayedAccount?.webAvatarBadge?.image(size: 19) : nil)
+            let icon = AccountAvatars.shared.statusIcon(for: photo, webAlert: alert)
+            badge = StatusInfoBadge(content: .account(icon, quota?.remaining))
         }
+        if let infoView {
+            infoView.rootView = badge
+        } else {
+            button.image = nil
+            button.title = ""
+            button.imagePosition = .noImage
+            let view = StatusInfoView(rootView: badge)
+            view.sizingOptions = []
+            view.autoresizingMask = [.width, .height]
+            view.frame = button.bounds
+            button.addSubview(view)
+            infoView = view
+        }
+        if item.length != badge.width { item.length = badge.width }
         button.toolTip = title
         button.setAccessibilityLabel(title)
-        let url = hidden ? nil : displayedAccount?.avatarURL
-        let badge = hidden ? nil : displayedAccount?.webAvatarBadge
-        let changedURL = displayedURL != url
-        guard restoringIcon || changedURL || renderedAlert != alert || displayedBadge != badge else { return }
-        renderedAlert = alert
-        displayedBadge = badge
-        if changedURL {
-            avatarTask?.cancel()
-            displayedURL = url
-            displayedPhoto = AccountAvatars.shared.cachedImage(for: url)
-        }
-        button.image = AccountAvatars.shared.statusIcon(for: displayedPhoto ?? badge?.image(size: 19), webAlert: alert)
-        guard changedURL, let url else { return }
-        avatarTask = Task {
-            let image = await AccountAvatars.shared.image(for: url)
-            guard !Task.isCancelled else { return }
-            displayedPhoto = image
-            button.image = AccountAvatars.shared.statusIcon(for: image ?? displayedBadge?.image(size: 19), webAlert: webAlerts > 0 || expiryAlerts > 0)
-            if image == nil { displayedURL = nil } // A future account refresh can retry after the image cache's backoff.
-        }
     }
 
     private func showStatusSpeed(_ item: NSStatusItem, button: NSStatusBarButton, title: String, alert: Bool) {
         statusSummary = title
         let dashboard = model.makeUsageDashboard()
-        if statusSpeedTask == nil || renderedAlert != alert {
-            renderedAlert = alert
-            let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
-            button.font = font
-            button.image = alert ? NSImage(systemSymbolName: "exclamationmark.circle.fill", accessibilityDescription: "账号提醒") : nil
-            button.imagePosition = alert ? .imageLeading : .noImage
-            // Reserve three digits and a decimal so each sample leaves adjacent items in place.
-            let width = ("≈000.0 t/s" as NSString).size(withAttributes: [.font: font]).width
-            item.length = ceil(width) + 14 + (alert ? NSStatusBar.system.thickness : 0)
+        renderedAlert = alert
+        if speedView == nil {
+            button.image = nil
+            button.title = ""
+            button.imagePosition = .noImage
+            let view = StatusSpeedView(rootView: StatusSpeedBadge(alert: alert))
+            view.sizingOptions = []
+            view.autoresizingMask = [.width, .height]
+            view.frame = button.bounds
+            button.addSubview(view)
+            speedView = view
         }
+        let width = StatusSpeedBadge(alert: alert).width
+        if item.length != width { item.length = width }
         displaySpeed(StatusBarSpeed(dashboard.speed))
         guard statusSpeedTask == nil else { return }
-        avatarTask?.cancel()
-        displayedURL = nil
-        displayedPhoto = nil
         statusSpeedTask = Task { [weak self, model] in
             while !Task.isCancelled {
                 let report: GenerationSpeed?
@@ -197,7 +239,12 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func displaySpeed(_ reading: StatusBarSpeed) {
         guard let button = item?.button else { return }
-        if button.title != reading.title { button.title = reading.title }
+        if let speedView, speedView.rootView.history.reading != reading || speedView.rootView.alert != renderedAlert {
+            var badge = speedView.rootView
+            badge.alert = renderedAlert
+            badge.history.accept(reading)
+            speedView.rootView = badge
+        }
         let title = statusSummary + " · " + reading.description
         if button.toolTip != title {
             button.toolTip = title

@@ -54,6 +54,10 @@ final class AndroidRelease {
     }
 
     static AndroidRelease check(String current) throws IOException {
+        return check(current, true);
+    }
+
+    static AndroidRelease check(String current, boolean retry) throws IOException {
         for (int attempt = 0; ; attempt++) {
             try {
                 AndroidRelease release = fromRedirect(redirect(RELEASES + "/latest", current));
@@ -66,7 +70,7 @@ final class AndroidRelease {
                 }
                 return release;
             } catch (SocketTimeoutException timeout) {
-                if (attempt > 0) throw timeout;
+                if (!retry || attempt > 0) throw timeout;
             }
         }
     }

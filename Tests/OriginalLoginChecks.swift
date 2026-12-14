@@ -91,11 +91,38 @@ private func snapshot(_ name: String, workspace: String? = "personal", signedIn:
                     saved.accounts[1]?.subscriptionCheckedAt == recent.subscriptionCheckedAt &&
                     saved.accounts[1]?.subscriptionDate == renewal,
                     "Retain the newest provider period and the independent manual date across profile reads and restarts")
+        let profile = UUID()
+        let today = calendar.date(byAdding: .day, value: -14, to: day)!
+        state.accounts[1]?.browserStatus = .signedIn
+        state.accounts[1]?.browserProfileID = profile
+        let billing = BillingPeriod(plan: "plus", day: SubscriptionDateRecord(date: day, kind: .expiration, source: .billing))
+        let wrongPlan = BillingPeriod(plan: "pro", day: billing.day)
+        try require(!state.recordBillingPeriod(billing, profile: profile, email: "other@example.invalid", now: today) &&
+                    !state.recordBillingPeriod(wrongPlan, profile: profile, email: initial.email!, now: today) &&
+                    !state.recordBillingPeriod(billing, profile: UUID(), email: initial.email!, now: today) &&
+                    !state.recordBillingPeriod(billing, profile: profile, email: initial.email!, now: day.addingTimeInterval(86400)),
+                    "Do not import past periods, other identities, other web profiles or a different plan")
+        try require(!state.accounts[1]!.needsBillingDate(at: today), "A manual date does not cause a background check")
+        state.accounts[1]?.subscriptionDate = nil
+        try require(state.accounts[1]!.needsBillingDate(at: today), "Check the signed-in web account after expiration")
+        try require(state.recordBillingPeriod(billing, profile: profile, email: initial.email!.uppercased(), now: today),
+                    "A matching verified billing period should apply")
+        var stale = reading(900, primary: first, secondary: second)
+        stale.subscriptionActiveUntil = today.addingTimeInterval(-172800)
+        stale.subscriptionCheckedAt = today.addingTimeInterval(-250000)
+        stale.subscriptionIssuedAt = today.addingTimeInterval(30)
+        _ = state.recordOriginal(stale)
+        let renewed = try JSONDecoder().decode(WorkspaceState.self, from: JSONEncoder().encode(state))
+        try require(renewed.accounts[1]?.currentBillingDay(at: today) == billing.day &&
+                    renewed.accounts[1]?.needsBillingDate(at: today) == false &&
+                    renewed.accounts[1]?.needsBillingDate(at: day.addingTimeInterval(86400)) == true,
+                    "A newly issued login with stale dates must not undo a verified renewal, including after relaunch")
+        state.accounts[1]?.subscriptionDate = renewal
         let free = CodexAccountSnapshot(email: recent.email, plan: "free", primary: nil, secondary: nil,
                                         fetchedAt: Date(), signedIn: true, ordinaryUsageAllowed: nil,
                                         quotaError: nil, accountID: recent.accountID, userID: recent.userID)
         _ = state.recordOriginal(free)
-        try require(state.accounts[1]?.subscriptionActiveUntil == nil && state.accounts[1]?.subscriptionDate == renewal,
+        try require(state.accounts[1]?.subscriptionActiveUntil == nil && state.accounts[1]?.billingPeriod == nil && state.accounts[1]?.subscriptionDate == renewal,
                     "A free plan discards the old paid period and preserves the user's note")
     }
 

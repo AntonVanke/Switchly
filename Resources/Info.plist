@@ -19,9 +19,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.32.2</string>
+	<string>0.33.0</string>
 	<key>CFBundleVersion</key>
-	<string>55</string>
+	<string>56</string>
 	<key>NSDocumentsFolderUsageDescription</key>
 	<string>在已配对的设备上查看文稿中的图片，或继续该目录下的项目任务。</string>
 	<key>UTExportedTypeDeclarations</key>

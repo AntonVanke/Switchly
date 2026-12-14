@@ -521,11 +521,16 @@ final class BrowserPage: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationD
 }
 
 @MainActor
-private final class PortraitRecovery: NSObject, NSApplicationDelegate {
+private final class ProfileRecovery: NSObject, NSApplicationDelegate {
     private var profiles: ArraySlice<UUID>
     private var check: BackgroundWebCheck?
 
-    init(profiles: [UUID]) { self.profiles = profiles[...] }
+    private let billing: Bool
+
+    init(profiles: [UUID], billing: Bool) {
+        self.profiles = profiles[...]
+        self.billing = billing
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Task.detached {
@@ -537,12 +542,20 @@ private final class PortraitRecovery: NSObject, NSApplicationDelegate {
 
     private func next() {
         guard let profile = profiles.popFirst() else { NSApp.terminate(nil); return }
-        let probe = BackgroundWebCheck(profile: profile, initial: .unknown) { [weak self] _ in
+        let url = billing ? ChatGPTBilling.accountURL : URL(string: "https://chatgpt.com/")!
+        let probe = BackgroundWebCheck(profile: profile, initial: .unknown, timeout: .seconds(billing ? 25 : 12),
+            loadPage: { web in web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)) }) { [weak self] _ in
             DispatchQueue.main.async { self?.next() }
         }
-        probe.onPortrait = { portrait in
-            BrowserSession.write(WorkspaceReply(kind: "avatar", profile: profile, email: portrait.email,
-                                                avatar: portrait.photo, badge: portrait.badge))
+        if billing {
+            probe.onBilling = { email, period in
+                BrowserSession.write(WorkspaceReply(kind: "billing", profile: profile, email: email, billingPeriod: period))
+            }
+        } else {
+            probe.onPortrait = { portrait in
+                BrowserSession.write(WorkspaceReply(kind: "avatar", profile: profile, email: portrait.email,
+                                                    avatar: portrait.photo, badge: portrait.badge))
+            }
         }
         check = probe
         probe.start()
@@ -565,10 +578,10 @@ private enum AccountBrowserMain {
         let delegate: any NSApplicationDelegate
         if args.count == 2, args[1] == "--workspace" {
             delegate = WorkspaceSession()
-        } else if args.count > 2, args[1] == "--restore-portraits" {
+        } else if args.count > 2, ["--restore-portraits", "--check-billing"].contains(args[1]) {
             let profiles = args.dropFirst(2).compactMap(UUID.init(uuidString:))
             guard profiles.count == args.count - 2 else { exit(2) }
-            delegate = PortraitRecovery(profiles: profiles)
+            delegate = ProfileRecovery(profiles: profiles, billing: args[1] == "--check-billing")
         } else {
             guard (2...3).contains(args.count), let profile = UUID(uuidString: args[1]),
                   args.count == 2 || args[2] == "--remove-profile" else { exit(2) }

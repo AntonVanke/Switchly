@@ -22,8 +22,25 @@ enum QuotaPeriod: String, CaseIterable, Sendable {
     }
 }
 
+enum StatusBarContent: String, CaseIterable, Codable, Sendable {
+    case account, speed, activity
+
+    var title: String {
+        switch self {
+        case .account: "账号内容"
+        case .speed: "实时速率"
+        case .activity: "当前状态"
+        }
+    }
+
+    static func read(from defaults: UserDefaults) -> Self {
+        if let raw = defaults.string(forKey: "statusBarContent"), let selected = Self(rawValue: raw) { return selected }
+        return defaults.bool(forKey: "showStatusBarSpeed") ? .speed : .account
+    }
+}
+
 enum WorkspaceSettingChange: Codable, Sendable {
-    case showStatusBarSpeed(Bool)
+    case statusBarContent(StatusBarContent)
     case quotaPeriod(String)
     case showResetTime(Bool)
     case showExpiryDate(Bool)
@@ -37,7 +54,7 @@ enum WorkspaceSettingChange: Codable, Sendable {
 }
 
 struct WorkspaceSettingsPreferences: Codable, Equatable, Sendable {
-    var showStatusBarSpeed = false
+    var statusBarContent = StatusBarContent.account
     var quotaPeriod = QuotaPeriod.automatic.rawValue
     var showResetTime = true
     var showExpiryDate = true
@@ -52,7 +69,7 @@ struct WorkspaceSettingsPreferences: Codable, Equatable, Sendable {
     init() {}
 
     init(defaults: UserDefaults) {
-        showStatusBarSpeed = defaults.bool(forKey: "showStatusBarSpeed")
+        statusBarContent = StatusBarContent.read(from: defaults)
         if let raw = defaults.string(forKey: "quotaPeriod"), let period = QuotaPeriod(rawValue: raw) {
             quotaPeriod = period.rawValue
         }
@@ -76,7 +93,11 @@ struct WorkspaceSettingsPreferences: Codable, Equatable, Sendable {
             return true
         }
         switch change {
-        case .showStatusBarSpeed(let value): return set(&showStatusBarSpeed, value, "showStatusBarSpeed")
+        case .statusBarContent(let value):
+            guard statusBarContent != value else { return false }
+            statusBarContent = value
+            defaults?.set(value.rawValue, forKey: "statusBarContent")
+            return true
         case .quotaPeriod(let value):
             guard QuotaPeriod(rawValue: value) != nil else { return false }
             return set(&quotaPeriod, value, "quotaPeriod")

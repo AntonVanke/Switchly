@@ -41,6 +41,7 @@ struct PanelSlot: Identifiable, Equatable {
     var subscriptionExpiresAt: Date? = nil
     var subscriptionExpiryIsManual = false
     var subscriptionIsRenewal = false
+    var subscriptionPending = false
     var plan: String? = nil
     var updatedAt: Date? = nil
     var resetCredits: CodexResetCredits?
@@ -78,6 +79,7 @@ struct PanelSlot: Identifiable, Equatable {
     }
 
     func subscriptionTitle(on now: Date) -> String {
+        if subscriptionPending { return "订阅日期" }
         if subscriptionIsRenewal { return "订阅续费" }
         guard subscriptionExpiresAt != nil, !subscriptionExpiryIsManual else { return "订阅到期" }
         return isPreviousSubscriptionPeriod(on: now) ? "上期有效至" : "本期有效至"
@@ -266,8 +268,12 @@ struct SwitchPanel: View {
             .help(estimating ? "正文流速估算 · 打开仪表盘" : "最近生成速度 · 打开仪表盘")
             .task(id: model.panelVisible) {
                 guard model.panelVisible else { rate = nil; sampleStamp = nil; estimating = false; return }
+                let dashboard = model.makeUsageDashboard()
                 while !Task.isCancelled {
-                    let report = await model.makeUsageDashboard().sampleSpeed()
+                    let report: GenerationSpeed
+                    if dashboard.samplingSpeedOnMac, let latest = dashboard.speed {
+                        report = latest
+                    } else { report = await dashboard.sampleSpeed() }
                     guard !Task.isCancelled else { return }
                     rate = report.latestRate()
                     estimating = rate != nil && report.mostRecent?.estimating == true
@@ -787,6 +793,9 @@ private struct AccountRow: View {
                 }
             }
             .help(slot.subscriptionTitle(on: .now) + " " + day + (slot.subscriptionExpiryIsManual ? "（手动）" : ""))
+        } else if slot.subscriptionPending {
+            Text("待核对").font(.callout).foregroundStyle(.secondary)
+                .help(slot.webStatus == .signedIn ? "刷新账号以核对本期账单" : "登录该账号的网页版以核对本期账单")
         } else {
             Text("—").foregroundStyle(.secondary).help("未提供订阅日期")
         }
@@ -812,7 +821,8 @@ private struct AccountDetails: View {
                             editButton("手动", icon: "pencil")
                         } else { editButton("编辑", icon: "pencil") }
                     } else {
-                        Text("未提供").foregroundStyle(.secondary)
+                        Text(slot.subscriptionPending ? (slot.webStatus == .signedIn ? "待核对账单" : "需登录网页版") : "未提供")
+                            .foregroundStyle(.secondary)
                         editButton("填写日期", icon: "calendar.badge.plus").gridCellColumns(2)
                     }
                 }

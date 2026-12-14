@@ -267,6 +267,59 @@ private func checkGitHubUpdates(in directory: URL) throws {
     } catch UpdateFailure.checksum {}
 }
 
+private func checkUpdateMirror(in directory: URL) async throws {
+    for invalid in ["", "switchly.invalid", "http://relay.invalid", "relay.invalid/path", "u:p@host", "host?q", "host:65536"] {
+        try check(UpdateMirror(host: invalid) == nil, "Only the configured HTTPS relay authority can serve updates")
+    }
+    let server = UpdateMirror(host: "relay.example.invalid:8443")!
+    let gh = GitHubUpdate.imageURL(version: "1.2.3")
+    let backup = server.image(version: "1.2.3")
+    try check(backup.absoluteString == "https://relay.example.invalid:8443/updates/v1.2.3/Switchly.dmg", "Pin the selected version")
+    var requests = [String]()
+    let current: String? = try await UpdateMirror.preferGitHub(mirror: server) {
+        requests.append("GitHub")
+        return nil
+    } fallback: { _ in
+        requests.append("mirror")
+        return "unexpected"
+    }
+    try check(current == nil && requests == ["GitHub"], "A current GitHub result must not be overridden by the relay")
+    let detected = try await UpdateMirror.preferGitHub(mirror: server) {
+        throw URLError(.timedOut)
+    } fallback: { $0.root.lastPathComponent }
+    try check(detected == "updates", "A failed version check may use the mirror")
+    do {
+        _ = try await UpdateMirror.preferGitHub(mirror: server) { throw URLError(.cancelled) } fallback: { _ in true }
+        throw CheckFailure("Do not restart a cancelled check")
+    } catch let error as URLError where error.code == .cancelled {}
+    let release = GitHubUpdate(version: "1.2.3", url: gh, byteCount: 3,
+                               sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    for failure in ["none", "timeout", "503", "corrupt", "redirect", "both"] {
+        var attempted = [URL]()
+        do {
+            let file = try await release.verifiedDownload(mirror: server) { url in
+                attempted.append(url)
+                if failure == "timeout" && url == gh { throw URLError(.timedOut) }
+                let source = url == gh ? "github" : "server"
+                let path = directory.appendingPathComponent(source + ".dmg")
+                let invalid = (url == gh && failure != "none") || failure == "both"
+                try Data((invalid ? "bad" : "abc").utf8).write(to: path)
+                let redirected = failure == "redirect" && url == backup
+                return (path, HTTPURLResponse(url: redirected ? gh : url, statusCode: failure == "503" && url == gh ? 503 : 200,
+                                              httpVersion: nil, headerFields: nil)!)
+            }
+            try check(!["both","redirect"].contains(failure), "Reject unauthenticated or corrupt server files")
+            try release.verify(file)
+            try FileManager.default.removeItem(at: file)
+        } catch UpdateFailure.checksum where failure == "both" {
+        } catch UpdateFailure.download where failure == "redirect" {}
+        try check(attempted == (failure == "none" ? [gh] : [gh, backup]), "GitHub first, then the exact same release")
+        for name in ["github.dmg", "server.dmg"] {
+            try check(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path), "Clean failed transfers")
+        }
+    }
+}
+
 private func checkDownloadRetries(in directory: URL) async throws {
     let file = directory.appendingPathComponent("Switchly.dmg")
     let response = URLResponse(url: file, mimeType: nil, expectedContentLength: 3, textEncodingName: nil)
@@ -318,6 +371,7 @@ private func checkDownloadRetries(in directory: URL) async throws {
         try fm.createDirectory(at: profiles, withIntermediateDirectories: true)
         try checkGitHubUpdates(in: temp)
         try await checkDownloadRetries(in: temp)
+        try await checkUpdateMirror(in: temp)
         let accounts = CodexAccounts(baseDirectory: profiles, executable: URL(fileURLWithPath: CommandLine.arguments[0]))
         let store = WorkspaceStore(directory: temp.appendingPathComponent("State"))
         let consent = profiles.appendingPathComponent("accept")
@@ -351,6 +405,7 @@ private func checkDownloadRetries(in directory: URL) async throws {
         try check(model.notice == nil && !model.busy, "Viewing account details does not show a redundant selection banner")
         let date = Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 16))!
         model.setManualExpiry(date, for: 2, renewal: true)
+        try overviewChecks(model: model)
         try check(model.slots[1].subscriptionIsRenewal && model.slots[1].subscriptionExpiresAt.map { Calendar.current.isDate($0, inSameDayAs: date) } == true,
                   "A manually recorded renewal is visible on the selected account")
         model.receivedLogin(FixtureAccount(user: "stale").snapshot(at: .distantPast))
@@ -413,6 +468,21 @@ private func checkDownloadRetries(in directory: URL) async throws {
                   "Clearing the manual date restores the provider's paid-through date")
         try check(automatic.subscriptionTitle(on: Date().addingTimeInterval(86_400 * 12)) == "上期有效至",
                   "Previous periods carry a historical label without implying cancellation")
+        var previousPeriod = AccountRecord(snapshot: period)
+        previousPeriod.plan = "pro"
+        previousPeriod.subscriptionActiveUntil = Date().addingTimeInterval(-172_800)
+        let pendingBilling = AppModel.present(id: 2, record: previousPeriod)
+        try check(pendingBilling.subscriptionPending && pendingBilling.subscriptionDay == nil && pendingBilling.subscriptionExpiresAt == nil,
+                  "Hide last period until the current billing date is confirmed")
+        let verified = SubscriptionDateRecord(date: Date().addingTimeInterval(864_000), kind: .renewal, source: .billing)
+        previousPeriod.billingPeriod = BillingPeriod(plan: "pro", day: verified)
+        previousPeriod.billingCheckedAt = Date()
+        let confirmed = AppModel.present(id: 2, record: previousPeriod)
+        try check(!confirmed.subscriptionPending && confirmed.subscriptionIsRenewal && !confirmed.subscriptionExpiryIsManual &&
+                  confirmed.subscriptionExpiresAt == verified.date, "Both clients get the verified renewal meaning")
+        previousPeriod.subscriptionDate = SubscriptionDateRecord(date: date, kind: .expiration)
+        let edited = AppModel.present(id: 2, record: previousPeriod)
+        try check(edited.subscriptionExpiryIsManual && !edited.subscriptionIsRenewal, "A manual date still overrides the billing page")
         // Exercise the actual opaque file transaction through the normal menu action.
         // No live desktop object is reachable: only this fixture can be closed or launched.
         model.refresh()
@@ -593,6 +663,50 @@ private func checkDownloadRetries(in directory: URL) async throws {
         try await LoginLinkChecks.run(in: temp.appendingPathComponent("LoginLinks"),
                                       executable: URL(fileURLWithPath: CommandLine.arguments[0]), candidate: candidate)
         print("Workflow checks passed: enrollment, dates, reset scheduling, A → B → A, deferred and quota-triggered switching, original conversation recovery, zero queue submissions, rollback and automatic capture.")
+    }
+
+    @MainActor
+    private static func overviewChecks(model: AppModel) throws {
+        var preferences = WorkspaceSettingsPreferences()
+        preferences.hideAccountAddresses = true
+        preferences.currentAccountFirst = true
+        let dashboard = model.makeUsageDashboard()
+        let snapshot = dashboard.overview(model: model, preferences: preferences)
+        try check(snapshot.current?.id == 9 && snapshot.accounts.first?.current == true, "Use the signed-in account in overview")
+        try check(snapshot.accounts.allSatisfy { !$0.name.contains("@") && $0.badge == nil }, "No private identities in the hidden overview")
+        let second = snapshot.accounts.first { $0.id == 2 }
+        try check(second?.day == "2027-01-16" && second?.dayTitle == "订阅续费", "Overview preserves the renewal date")
+        let wire = try JSONEncoder().encode(snapshot)
+        try check(try JSONDecoder().decode(DashboardOverview.self, from: wire) == snapshot, "Overview helper round-trip")
+        try check(DashboardTab.allCases.first == .overview, "Overview opens first")
+        let initial = dashboard.presentation(model: model)
+        try check(initial.overview != nil && initial.accounts.isEmpty && initial.sessions == nil &&
+                  initial.speed == nil && !initial.loading, "No history or official usage query for an overview snapshot")
+        var active = PanelSlot(id: 1, primary: .init(remaining: 9, window: "5 小时", minutes: 300),
+                               secondary: .init(remaining: 88, window: "7 天", minutes: 10080),
+                               state: .ready, hasAuthorization: true)
+        let expired = PanelSlot(id: 2, state: .expired, hasAuthorization: true)
+        func state(_ tasks: DesktopActivity = .init(), switching: Bool = false) -> ActivityIndicator {
+            .resolve(tasks, accounts: [active, expired], current: 1, switching: switching)
+        }
+        let pending = state(.init(waiting: 2, executing: 2, thinking: 1), switching: true)
+        try check(pending.kind == .waiting && pending.count == 2 && pending.running == 3, "Pending questions take priority")
+        try check(state(.init(executing: 1, thinking: 1)).kind == .working &&
+                  state(.init(thinking: 1)).kind == .thinking && state(.init(reconnecting: 1)).kind == .reconnecting,
+                  "Active tasks precede account alerts")
+        try check(state(switching: true).kind == .switching && state().kind == .authorization, "Account status after tasks settle")
+        active.state = .exhausted
+        try check(state().kind == .quota, "Prioritize the current account when depleted")
+        active.state = .ready
+        try check(ActivityIndicator.resolve(.init(), accounts: [active], current: 1, switching: false).kind == .idle,
+                  "No task or account notice")
+        active.subscriptionExpiresAt = .now
+        try check(ActivityIndicator.resolve(.init(), accounts: [active], current: 1, switching: false).kind == .billing,
+                  "Upcoming subscription notice")
+        preferences.quotaPeriod = QuotaPeriod.week.rawValue
+        let row = active.overviewRow(current: true, name: "账号 01", preferences: preferences, now: .now)
+        try check(row.quota?.remaining == 88 && row.windows.count == 2, "Account and overview use the same quota period")
+        print("Menu bar and overview checks passed: priority, privacy, renewal, quota selection and helper snapshots.")
     }
 
     private static func expiryAlerts() throws {

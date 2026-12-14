@@ -166,7 +166,7 @@ final class AccountAvatars {
     private func statusBase(for photo: NSImage?) -> NSImage {
         NSImage(size: NSSize(width: 22, height: 20), flipped: false) { [appIcon] _ in
             if let photo {
-                let rect = NSRect(x: 0, y: 3, width: 17, height: 17)
+                let rect = NSRect(x: 1, y: 1, width: 18, height: 18)
                 NSGraphicsContext.saveGraphicsState()
                 NSBezierPath(ovalIn: rect).addClip()
                 let scale = max(rect.width / max(photo.size.width, 1), rect.height / max(photo.size.height, 1))
@@ -176,25 +176,6 @@ final class AccountAvatars {
             } else {
                 appIcon.draw(in: NSRect(x: 0, y: 1, width: 19, height: 19))
             }
-            let badge = NSBezierPath(roundedRect: NSRect(x: 8.5, y: 0.5, width: 13, height: 8),
-                                     xRadius: 4, yRadius: 4)
-            NSColor(white: 0.07, alpha: 1).setFill()
-            badge.fill()
-            NSColor.white.setStroke()
-            badge.lineWidth = 1
-            badge.stroke()
-            let arrow = NSBezierPath()
-            arrow.lineCapStyle = .round
-            arrow.lineJoinStyle = .round
-            arrow.lineWidth = 1.2
-            arrow.move(to: NSPoint(x: 11, y: 4.5))
-            arrow.line(to: NSPoint(x: 19, y: 4.5))
-            for (tip, back) in [(11.0, 13.0), (19.0, 17.0)] {
-                arrow.move(to: NSPoint(x: back, y: 6.25))
-                arrow.line(to: NSPoint(x: tip, y: 4.5))
-                arrow.line(to: NSPoint(x: back, y: 2.75))
-            }
-            arrow.stroke()
             return true
         }
     }

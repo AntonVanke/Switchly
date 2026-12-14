@@ -117,7 +117,7 @@ struct WorkspaceAuthenticatorResult: Codable, Sendable {
 }
 
 enum DashboardTab: String, CaseIterable, Codable, Sendable {
-    case speed = "速度", usage = "用量", sessions = "会话"
+    case overview = "概览", speed = "速度", usage = "用量", sessions = "会话"
 }
 
 struct WorkspaceReply: Codable, Sendable {
@@ -130,6 +130,7 @@ struct WorkspaceReply: Codable, Sendable {
     var profile: UUID? = nil
     var status: WebSignInStatus? = nil
     var email: String? = nil
+    var billingPeriod: BillingPeriod? = nil
     var avatar: URL? = nil
     var badge: WebAvatarBadge? = nil
     var authenticator: WorkspaceAuthenticatorRequest? = nil

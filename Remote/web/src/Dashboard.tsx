@@ -1,9 +1,9 @@
 import {useEffect,useId,useRef,useState,type PointerEvent} from 'react'
 import {ChevronLeft,ChevronRight,Info} from 'lucide-react'
-import {UsagePage} from './Accounts'
+import {AccountOverview,UsagePage} from './Accounts'
 import {client} from './transport'
 import {IconButton,Problem,Segments,Sheet,errorText} from './ui'
-import type {Accounts,useQuery} from './data'
+import type {Accounts,Thread,useQuery} from './data'
 import {SessionUsage} from './SessionUsage'
 import {Digits,Tokens} from './Numbers'
 import './dashboard.css'
@@ -219,14 +219,38 @@ function Speed({online}:{online:boolean}){
   </div>
 }
 
-export function Dashboard({users,online,initial}:{users:ReturnType<typeof useQuery<Accounts>>,online:boolean,initial?:number}){
-  const [view,setView]=useState(initial===undefined?0:1)
+function OverviewSpeed({online,show}:{online:boolean,show:()=>void}){
+  const {report,error}=useSpeed(online)
+  const generated=report?.generated?.[0],body=report?.models[0]
+  const latest=generated&&generated.lastAt>=(body?.lastAt??0)?generated:body
+  const [,expire]=useState(0)
+  const stamp=latest?.lastAt
+  useEffect(()=>{
+    if(!stamp)return
+    const delay=stamp+12000-Date.now()
+    if(delay<=0)return
+    const timer=window.setTimeout(()=>expire(n=>n+1),delay+1)
+    return ()=>clearTimeout(timer)
+  },[stamp])
+  const age=Date.now()-(stamp??0)
+  const rate=online&&!error&&age>=-1000&&age<12000?latest?.latest:undefined
+  return <button className="ovSpeed" onClick={show}>
+    <span className="tiny muted row">实时速率<ChevronRight/></span>
+    <div>{rate!==undefined&&latest?.estimating&&'≈'}<SpeedDigits value={rate} animate={rate!==undefined}/><span className="muted"> t/s</span></div>
+  </button>
+}
+
+export function Dashboard({users,online,initial,threads}:{users:ReturnType<typeof useQuery<Accounts>>,online:boolean,initial?:number,threads:Thread[]}){
+  const [view,setView]=useState(initial===undefined?0:2)
   const [scope,setScope]=useState(initial)
   return <>
     <div className="heading spread dashHead">
-      <div><h1 className="pageTitle">仪表盘</h1>{!view&&<div className="tiny muted">本机 · 全部账号</div>}</div>
-      <Segments options={['速度','用量','会话']} current={view} select={setView}/>
+      <div><h1 className="pageTitle">仪表盘</h1>{view===1&&<div className="tiny muted">本机 · 全部账号</div>}</div>
+      <Segments options={['概览','速度','用量','会话']} current={view} select={setView}/>
     </div>
-    {view===2?<SessionUsage online={online} supported={users.value&&!!users.value.sessionUsage}/>:view?<UsagePage users={users} online={online} scope={scope} setScope={setScope}/>:<Speed online={online}/>}
+    {view===0&&<AccountOverview users={users} online={online} threads={threads} speed={<OverviewSpeed online={online} show={()=>setView(1)}/>}/>}
+    {view===1&&<Speed online={online}/>}
+    {view===2&&<UsagePage users={users} online={online} scope={scope} setScope={setScope}/>}
+    {view===3&&<SessionUsage online={online} supported={users.value&&!!users.value.sessionUsage}/>}
   </>
 }

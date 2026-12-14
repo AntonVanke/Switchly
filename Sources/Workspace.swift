@@ -7,48 +7,6 @@ struct QuotaRecord: Codable {
     var resetsAt: Date?
 }
 
-/// Subscriptions are billed in calendar days. Retain the day the person entered
-/// even if the Mac's time zone changes between editing and display.
-struct SubscriptionDateRecord: Codable, Equatable, Sendable {
-    enum Kind: String, Codable, CaseIterable, Sendable { case expiration, renewal }
-    enum Source: String, Codable, Sendable { case manual }
-    let kind: Kind
-    let source: Source
-    private let year: Int
-    private let month: Int
-    private let day: Int
-
-    private enum CodingKeys: String, CodingKey { case kind, source, year, month, day }
-
-    init(date: Date, kind: Kind) {
-        let calendar = Calendar(identifier: .gregorian)
-        year = calendar.component(.year, from: date)
-        month = calendar.component(.month, from: date)
-        day = calendar.component(.day, from: date)
-        self.kind = kind
-        source = .manual
-    }
-
-    init(from decoder: Decoder) throws {
-        let data = try decoder.container(keyedBy: CodingKeys.self)
-        kind = try data.decode(Kind.self, forKey: .kind)
-        source = try data.decode(Source.self, forKey: .source)
-        year = try data.decode(Int.self, forKey: .year)
-        month = try data.decode(Int.self, forKey: .month)
-        day = try data.decode(Int.self, forKey: .day)
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .gmt
-        let components = DateComponents(year: year, month: month, day: day, hour: 12)
-        guard (1...9999).contains(year), components.isValidDate(in: calendar) else {
-            throw DecodingError.dataCorruptedError(forKey: .day, in: data, debugDescription: "Invalid subscription date")
-        }
-    }
-
-    var date: Date {
-        Calendar(identifier: .gregorian).date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
-    }
-}
-
 struct BrowserAppearance: Codable, Equatable {
     let photo: URL?
     let badge: WebAvatarBadge?
@@ -75,6 +33,8 @@ struct AccountRecord: Codable {
     var browserStatus: WebSignInStatus? = nil
     var browserWasSignedIn: Bool? = nil
     var subscriptionDate: SubscriptionDateRecord? = nil
+    var billingPeriod: BillingPeriod? = nil
+    var billingCheckedAt: Date? = nil
     var quotaUpdated: Date? = nil
     // Keep the provider's paid-through instant independent of a user-entered calendar day.
     var subscriptionActiveUntil: Date? = nil
@@ -242,7 +202,29 @@ private struct AccountIdentity: Codable, Hashable {
 }
 
 extension AccountRecord {
+    var personalPlan: String? {
+        guard let plan = plan?.lowercased(), ["go", "plus", "pro", "prolite"].contains(plan) else { return nil }
+        return plan
+    }
+
+    func currentBillingDay(at now: Date) -> SubscriptionDateRecord? {
+        guard let billingPeriod, billingPeriod.plan == personalPlan, let billingCheckedAt,
+              billingPeriod.day.date >= Calendar.current.startOfDay(for: now) else { return nil }
+        if let until = subscriptionActiveUntil, let checked = subscriptionCheckedAt, checked > billingCheckedAt,
+           until >= Calendar.current.startOfDay(for: now),
+           !Calendar.current.isDate(until, inSameDayAs: billingPeriod.day.date) { return nil }
+        return billingPeriod.day
+    }
+
+    func needsBillingDate(at now: Date) -> Bool {
+        guard subscriptionDate == nil, personalPlan != nil, currentBillingDay(at: now) == nil else { return false }
+        return subscriptionActiveUntil.map { $0 <= now } ?? true
+    }
+
     fileprivate func hasNewerSubscription(than other: Self) -> Bool {
+        if let old = subscriptionActiveUntil, old <= other.updated, let next = other.subscriptionActiveUntil,
+           next > other.updated, other.subscriptionCheckedAt == nil,
+           let issued = other.subscriptionIssuedAt, issued > (subscriptionIssuedAt ?? .distantPast) { return false }
         if subscriptionCheckedAt != other.subscriptionCheckedAt {
             return (subscriptionCheckedAt ?? .distantPast) > (other.subscriptionCheckedAt ?? .distantPast)
         }
@@ -317,6 +299,20 @@ extension WorkspaceState {
               let id = accounts.first(where: { $0.value.browserProfileID == profile && $0.value.webStatus == previously })?.key
         else { return false }
         accounts[id]?.browserStatus = .unknown
+        return true
+    }
+
+    mutating func recordBillingPeriod(_ period: BillingPeriod, profile: UUID, email: String, now: Date = .now) -> Bool {
+        let matches = accounts.filter { $0.value.browserProfileID == profile }
+        guard matches.count == 1, let (id, account) = matches.first,
+              account.webStatus == .signedIn, account.browserAppearance?.mismatched != true,
+              let address = AccountIdentity.normalizedEmail(email), address.contains("@"), AccountIdentity.normalizedEmail(account.email) == address,
+              period.plan == account.personalPlan, period.day.source == .billing,
+              period.day.date >= Calendar.current.startOfDay(for: now),
+              period.day.date <= now.addingTimeInterval(2 * 366 * 86400),
+              (account.billingCheckedAt ?? .distantPast) <= now else { return false }
+        accounts[id]?.billingPeriod = period
+        accounts[id]?.billingCheckedAt = now
         return true
     }
 
@@ -447,6 +443,11 @@ extension WorkspaceState {
         record.browserStatus = previous?.browserStatus
         record.browserWasSignedIn = previous?.browserWasSignedIn
         record.subscriptionDate = previous?.subscriptionDate
+        if let previous, let plan = record.personalPlan, plan == previous.personalPlan,
+           previous.email?.lowercased() == record.email?.lowercased() {
+            record.billingPeriod = previous.billingPeriod
+            record.billingCheckedAt = previous.billingCheckedAt
+        }
         if record.plan?.lowercased() == "free" {
             record.subscriptionActiveUntil = nil
             record.subscriptionCheckedAt = nil

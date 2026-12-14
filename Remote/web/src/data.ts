@@ -25,11 +25,14 @@ export type Options = {desktopOnly?:boolean,blockedReason?:string,sessionInactiv
 export type Unit = '5h'|'7d'|'month'
 export type Account = {
   id:number, name:string, plan:string, current:boolean, authorized:boolean, authorizationExpired?:boolean, recommended:boolean, expiresAt?:number,
+  billingDay?:string, renews?:boolean, billingPending?:boolean,
+  displayQuota?:{label:string,remaining:number,resetAt?:number}
   quotas:Partial<Record<Unit, {remaining:number, resetAt?:number}>>
   resetCredits?:{count:number,validUntil:number,nextExpiry?:number}
 }
 export type Accounts = {
   sessionUsage?:boolean
+  accountStatus?:{title:string,kind:string},currentFirst?:boolean
   accounts:Account[], accountActions?:boolean, accountRemoval?:boolean, removalNotice?:string, refreshing?:boolean, busy:boolean, progress:string,
   notice?:string, autoSwitch:boolean, resumeEnabled:boolean, host:string
 }

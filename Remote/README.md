@@ -25,6 +25,21 @@ unset SWITCHLY_MAC_TOKEN
 
 在项目的 Remote 目录创建仅自己可读的 `.env`，填写 `SWITCHLY_DOMAIN` 和 `SWITCHLY_MAC_TOKEN`。执行 `docker compose up -d --build`。如果已经运行反向代理，只启动 `docker compose up -d --build relay`，将该域名代理到 `127.0.0.1:18080`，保留 Host、Origin 和 WebSocket 升级头。
 
+## 备用更新目录
+
+从 v0.33.0 起，Mac 和 Android 优先通过 GitHub 检查版本、获取安装包。任一步失败时自动尝试同一中继的 HTTPS 更新目录。客户端只请求公开清单和安装包，不附带配对密钥、访问令牌或账号信息。要为安装脚本部署的中继提供备用源，在服务器上下载正式版中的 `Switchly-Updates.tar.gz`，在新的空目录解压并以 root 执行以下命令。
+
+```sh
+tar -xzf Switchly-Updates.tar.gz
+bash publish-updates.sh
+```
+
+脚本校验签名和两个安装包，把安装包和 `release.txt` 保存到 `/opt/switchly-remote/updates/v<版本>/`，再原子替换 `/updates/latest.txt`。已发布的同版本文件须完全一致，低版本不能替换高版本。只准备文件时可先执行 `bash publish-updates.sh --stage`。目录通过现有中继只读提供下载，更新无需重启服务。中继升级会保留这个目录。
+
+Docker Compose 将本地 `Remote/updates` 只读挂载为 `/app/public/updates`。按同样的目录结构放置 `v<版本>/Switchly.dmg`、`v<版本>/Switchly.apk`、`v<版本>/release.txt` 和同一份清单 `latest.txt` 即可。
+
+发布者在构建同版本的 Mac 和 Android 安装包后，可用 `scripts/make-update-package.sh` 生成更新包。客户端使用内置的 `Resources/UpdateSigner.cer` 验证清单。自行签名构建需在两端使用与自己的签名密钥相符的公钥证书。
+
 ## 配对与权限
 
 Mac 打开「设置 → 手机控制」，填写域名及对应的中继访问令牌。点「添加设备」，在 5 分钟内用手机相机扫描。二维码配对后隐藏。手机网页可添加到主屏幕。如果系统将主屏幕应用与浏览器分开存储，请先添加到主屏幕，再在主屏幕应用粘贴配对链接。使用 [Android App](android/README.md) 时，点「扫码配对」并核对域名。每个新设备获取独立配对码。
@@ -47,7 +62,7 @@ Mac 打开「设置 → 手机控制」，填写域名及对应的中继访问�
 
 [桌面手机控制设置和移动端截图](../docs/screenshots/README.md)
 
-- 请将 Mac 和手机同步更新到 0.32.2。手机对话只使用已经运行的 ChatGPT 和 Codex。浏览对话、队列、模型、账号和用量时读取 Mac 已有记录。
+- 请将 Mac 和手机同步更新到 0.33.0。手机对话只使用已经运行的 ChatGPT 和 Codex。浏览对话、队列、模型、账号和用量时读取 Mac 已有记录。
 - 手机跟随 Mac 的额度变化更新百分比、进度条及可用重置次数。打开会话页时约每两秒检查用量，记录连续时只同步变化和移除的会话。切到后台时暂停用量检查。
 - 手机「仪表盘 → 会话」支持按项目和时间范围查看用量排行。在对话的「⋯」中点「查看本会话用量」可直接看每轮明细。数据取自本机可读的未归档会话，按 Mac 本地日期统计。会话标题、项目、轮次摘要与 Token 统计通过已配对的加密连接读取。
 - 手机「账号」页可主动刷新额度、仅切换账号、等任务结束后切换或切换并继续任务。手机「设置 → 账号」可调整 Mac 的额度耗尽自动切换开关。账号操作调用 Mac 原有功能，可能启动账号查询进程。切换会重开 ChatGPT，请保留好 Mac 草稿。未登录或登录失效时，选择已授权账号并点「仅切换账号」。审批仍需在 Mac 操作。

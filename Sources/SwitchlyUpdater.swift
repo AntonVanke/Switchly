@@ -7,7 +7,7 @@ enum UpdateFailure: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .release: "暂时无法获取 GitHub 发行版"
+        case .release: "暂时无法检查更新"
         case .download: "下载失败，请重试"
         case .timeout: "多次下载超时，请稍后重试"
         case .checksum: "安装包校验失败，请重新下载"
@@ -22,6 +22,17 @@ enum UpdateFailure: LocalizedError {
 @MainActor
 final class UpdateDownload: NSObject, URLSessionTaskDelegate {
     private weak var active: URLSessionTask?
+
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                                newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        let github = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]
+        guard task.originalRequest?.url?.host == "github.com", let url = request.url, url.scheme == "https",
+              let host = url.host, github.contains(host), url.user == nil, url.password == nil else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
 
     nonisolated func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
         Task { @MainActor in self.active = task }
@@ -79,15 +90,29 @@ struct GitHubUpdate: Sendable {
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForRequest = 12
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
         config.timeoutIntervalForResource = 300
         config.httpAdditionalHeaders = ["User-Agent": "Switchly-Updater"]
         return URLSession(configuration: config)
     }()
 
-    static func latest(currentVersion: String) async throws -> GitHubUpdate? {
+    static func imageURL(version: String) -> URL {
+        URL(string: releases + "/download/v" + version + "/Switchly.dmg")!
+    }
+
+    static func latest(currentVersion: String, mirror: UpdateMirror? = nil) async throws -> GitHubUpdate? {
+        try await UpdateMirror.preferGitHub(mirror: mirror) {
+            try await githubLatest(currentVersion: currentVersion)
+        } fallback: { server in
+            try await server.latest(session: session, currentVersion: currentVersion)
+        }
+    }
+
+    private static func githubLatest(currentVersion: String) async throws -> GitHubUpdate? {
         let endpoint = URL(string: "https://api.github.com/repos/AntonVanke/Switchly/releases/latest")!
-        var request = URLRequest(url: endpoint, timeoutInterval: 15)
+        var request = URLRequest(url: endpoint, timeoutInterval: 7)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.url == endpoint else { throw UpdateFailure.release }
@@ -108,12 +133,12 @@ struct GitHubUpdate: Sendable {
 
     // On a shared IP GitHub may rate-limit anonymous API requests. Its release page also publishes the asset digest.
     private static func latestFromWebsite(currentVersion: String) async throws -> GitHubUpdate? {
-        let (_, page) = try await session.data(from: URL(string: releases + "/latest")!)
+        let (_, page) = try await session.data(for: URLRequest(url: URL(string: releases + "/latest")!, timeoutInterval: 7))
         guard (page as? HTTPURLResponse)?.statusCode == 200, let tag = page.url?.lastPathComponent,
               page.url?.absoluteString == releases + "/tag/" + tag else { throw UpdateFailure.release }
         guard let version = try newerVersion(tag: tag, than: currentVersion) else { return nil }
         let assets = URL(string: releases + "/expanded_assets/" + tag)!
-        let (data, response) = try await session.data(from: assets)
+        let (data, response) = try await session.data(for: URLRequest(url: assets, timeoutInterval: 7))
         guard (response as? HTTPURLResponse)?.statusCode == 200, response.url == assets else {
             throw UpdateFailure.release
         }
@@ -172,22 +197,43 @@ struct GitHubUpdate: Sendable {
         }
     }
 
-    func downloadAndStage(installer: URL,
-                          onStatus: @escaping @MainActor @Sendable (String, UpdateDownloadProgress?) -> Void) async throws {
-        let (file, response) = try await Self.downloadWithRetry {
-            try await UpdateDownload().start(session: Self.session, url: url, expectedSize: byteCount) { progress in
-                onStatus("正在下载 Switchly \(version)", progress)
+    func verifiedDownload(mirror: UpdateMirror?, download: (URL) async throws -> (URL, URLResponse)) async throws -> URL {
+        func fetch(_ source: URL) async throws -> URL {
+            let (file, response) = try await download(source)
+            do {
+                try Task.checkCancellation()
+                guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.scheme == "https",
+                      source == url || response.url == source else { throw UpdateFailure.download }
+                try verify(file)
+                return file
+            } catch {
+                try? FileManager.default.removeItem(at: file)
+                throw error
             }
-        } onRetry: { retry, total in
-            await onStatus("下载超时，正在重试（\(retry)/\(total)）…", nil)
+        }
+        return try await UpdateMirror.preferGitHub(mirror: mirror) {
+            try await fetch(url)
+        } fallback: { server in
+            // The exact digest from the selected release binds both sources to the same bytes.
+            try await fetch(server.image(version: version))
+        }
+    }
+
+    func downloadAndStage(installer: URL, mirror: UpdateMirror? = nil,
+                          onStatus: @escaping @MainActor @Sendable (String, UpdateDownloadProgress?) -> Void) async throws {
+        let file = try await verifiedDownload(mirror: mirror) { source in
+            let start = {
+                try await UpdateDownload().start(session: Self.session, url: source, expectedSize: byteCount) { progress in
+                    onStatus("正在下载 Switchly \(version)", progress)
+                }
+            }
+            if mirror != nil && source == url { return try await start() }
+            return try await Self.downloadWithRetry(start) { retry, total in
+                await onStatus("下载超时，正在重试（\(retry)/\(total)）…", nil)
+            }
         }
         let fm = FileManager.default
         defer { try? fm.removeItem(at: file) }
-        guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.scheme == "https" else {
-            throw UpdateFailure.download
-        }
-        await onStatus("正在校验安装包…", nil)
-        try verify(file)
         try Task.checkCancellation()
         await onStatus("正在安装 Switchly \(version)…", nil)
         let work = fm.temporaryDirectory.appendingPathComponent("Switchly-" + UUID().uuidString, isDirectory: true)
@@ -235,11 +281,13 @@ final class SwitchlyUpdater: ObservableObject {
     @Published private(set) var showFeedback = false
     private let preferences: UserDefaults
     private let canInstall: () -> Bool
+    private let mirror: () -> UpdateMirror?
     private var release: GitHubUpdate?
     private var schedule: Task<Void, Never>?
     private var feedback: Task<Void, Never>?
 
-    init(preferences: UserDefaults, canInstall: @escaping () -> Bool) {
+    init(preferences: UserDefaults, mirror: @escaping () -> UpdateMirror? = { nil }, canInstall: @escaping () -> Bool) {
+        self.mirror = mirror
         self.preferences = preferences
         self.canInstall = canInstall
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
@@ -279,7 +327,7 @@ final class SwitchlyUpdater: ObservableObject {
     }
 
     private func refreshRelease() async throws {
-        let latest = try await GitHubUpdate.latest(currentVersion: state.currentVersion)
+        let latest = try await GitHubUpdate.latest(currentVersion: state.currentVersion, mirror: mirror())
         try Task.checkCancellation()
         release = latest
         state.availableVersion = latest?.version
@@ -315,7 +363,7 @@ final class SwitchlyUpdater: ObservableObject {
                     finishFeedback()
                     return
                 }
-                try await selected.downloadAndStage(installer: installer) { message, progress in
+                try await selected.downloadAndStage(installer: installer, mirror: mirror()) { message, progress in
                     if self.state.message != message { self.state.message = message }
                     self.state.download = progress
                 }
