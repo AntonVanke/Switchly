@@ -3,6 +3,19 @@ import Foundation
 struct RemoteUpload: Sendable {
     let file: URL
 
+    // Only Switchly staging directories add a sequence number to the name.
+    static func displayName(_ file: URL) -> String {
+        let directory = file.deletingLastPathComponent()
+        let name = file.lastPathComponent
+        guard directory.deletingLastPathComponent().lastPathComponent == "SwitchlyAttachments",
+              UUID(uuidString:directory.lastPathComponent) != nil else { return name }
+        return name.replacingOccurrences(of: #"^\d+-"#, with:"", options:.regularExpression)
+    }
+
+    static func isImage(_ file: URL) -> Bool {
+        ["png","jpg","jpeg","webp","gif","heic","heif","tiff","bmp"].contains(file.pathExtension.lowercased())
+    }
+
     static func filename(_ name: String) -> String {
         let leaf = (name as NSString).lastPathComponent
             .replacingOccurrences(of: #"[^\p{L}\p{N}._ -]"#, with: "_", options: .regularExpression)

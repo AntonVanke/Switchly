@@ -31,13 +31,28 @@ enum DesktopQuestionControl {
     static func area(_ root: AXUIElement, depth: Int = 0) -> AXUIElement? {
         if attribute(root, kAXRoleAttribute) == "AXWebArea" { return root }
         guard depth < 8, let children: [AXUIElement] = attribute(root, kAXChildrenAttribute) else { return nil }
-        for child in children.prefix(24) {
+        for child in children.prefix(24) where child != root {
             if let room = area(child, depth: depth + 1) { return room }
         }
         return nil
     }
 
+    static func sessionIssue(_ session: [String:Any]?) -> String? {
+        if session?["CGSSessionScreenIsLocked"] as? Bool == true {
+            return "Mac 已锁屏，请解锁后再操作"
+        }
+        if session?[kCGSessionOnConsoleKey] as? Bool == false {
+            return "请在 Mac 切回运行 Switchly 的桌面"
+        }
+        return nil
+    }
+
+    static var sessionIssue: String? {
+        sessionIssue(CGSessionCopyCurrentDictionary() as? [String:Any])
+    }
+
     static func checkAccess() throws {
+        if let sessionIssue { throw RemoteCodexError.detail(sessionIssue) }
         guard AXIsProcessTrusted() else {
             throw RemoteCodexError.detail("Switchly 辅助功能未生效。若开关已开，请移除旧条目并重新添加当前应用。")
         }
@@ -267,17 +282,20 @@ enum DesktopQuestionControl {
         return checked?.intValue == 1 || attribute(field, kAXSelectedAttribute) == true
     }
 
-    static func submit(home: URL, thread: String, replies: [Reply], validate: () async throws -> Void) async throws {
+    static func submit(_ application: NSRunningApplication, home: URL, thread: String,
+                       replies: [Reply], validate: () async throws -> Void) async throws {
         let unavailable = RemoteCodexError.detail("请在 Mac 上打开原对话并显示提问卡片")
         try checkAccess()
-        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
-        guard let application = apps.first(where: \.isActive) else { throw unavailable }
-        let app = AXUIElementCreateApplication(application.processIdentifier)
-        AXUIElementSetMessagingTimeout(app, 0.25)
-        guard let window: AXUIElement = attribute(app, kAXFocusedWindowAttribute), let web = area(window) else { throw unavailable }
+        // Use the same validated process and conversation as other desktop actions.
+        guard let web = desktopArea(application, thread:thread) else { throw unavailable }
+        if !application.isActive {
+            try await validate()
+            _ = application.activate(options: [])
+            try await Task.sleep(for:.milliseconds(160))
+        }
         try await fill(replies, in: web, validate: validate) {
-            application.isActive && attribute(app, kAXFocusedWindowAttribute) == window &&
-                DesktopProjects.selected(home: home) == thread && (attribute(window, "AXSheets") as [AXUIElement]?)?.isEmpty != false
+            application.isActive && desktopArea(application, thread:thread) == web &&
+                DesktopProjects.selected(home: home) == thread
         }
     }
 

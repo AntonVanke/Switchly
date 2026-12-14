@@ -423,7 +423,8 @@ final class RemoteControl {
             guard let key = args["upload"] as? String, let offset = args["offset"] as? Int,
                   let data = args["data"] as? String else { throw RemoteFailure.invalid }
             return ["offset": try await uploads.append(key, device: device, offset: offset, data: data)]
-        case "accessibility": return ["trusted": AXIsProcessTrusted()]
+        case "accessibility":
+            return ["trusted":AXIsProcessTrusted(), "sessionActive":DesktopQuestionControl.sessionIssue == nil]
         case "accounts": return accounts()
         case "prepareAccountRemoval", "removeAccount":
             guard !model.busy, !model.updater.state.installing else { throw RemoteFailure.message("Mac 正在处理其他操作") }

@@ -9,6 +9,10 @@ struct RemoteSteerChecks {
 
     @MainActor
     static func main() async throws {
+        precondition(Control.sessionIssue(["CGSSessionScreenIsLocked":true])?.contains("锁屏") == true)
+        precondition(Control.sessionIssue([kCGSessionOnConsoleKey:false]) != nil)
+        precondition(Control.sessionIssue([kCGSessionOnConsoleKey:true]) == nil)
+        precondition(Control.sessionIssue(["CGSSessionScreenIsLocked":false]) == nil)
         let short = String(repeating: "图", count: 80)
         precondition(Control.queuePreview(short) == short)
         precondition(Control.queuePreview(short + "文") == String(short.prefix(79)) + "…")
@@ -46,6 +50,28 @@ struct RemoteSteerChecks {
         row["client_id"] = "phone"
         precondition(pending.confirmed(in: [row], after: []))
         precondition(!pending.confirmed(in: [row], after: ["new"], allowText: true))
+        let directory = URL(fileURLWithPath:"/tmp/SwitchlyAttachments/\(UUID().uuidString)")
+        let doc = directory.appendingPathComponent("1-doc.pdf")
+        let picture = directory.appendingPathComponent("1-截图.png")
+        let note: Object = ["type":"text","text":"验证附件"]
+        let attachment = RemoteUpload(file:doc).input
+        precondition(RemoteQueueEntry.matches([attachment],text:"",files:[doc]))
+        precondition(RemoteQueueEntry.matches([note,attachment],text:"验证附件",files:[doc]))
+        precondition(RemoteQueueEntry.matches([note,attachment,image],text:"验证附件",files:[doc,picture]))
+        precondition(!RemoteQueueEntry.matches([note,attachment],text:"验证附件",files:[doc,picture]))
+        precondition(!RemoteQueueEntry.matches([attachment,attachment],text:"",files:[doc,picture]))
+        precondition(!RemoteQueueEntry.matches([image],text:"",files:[doc]))
+        precondition(!RemoteQueueEntry.matches([attachment],text:"",files:[directory.appendingPathComponent("1-other.pdf")]))
+        precondition(RemoteUpload.displayName(URL(fileURLWithPath:"/tmp/1-doc.pdf")) == "1-doc.pdf")
+        let wrapped: Object = ["type":"text","text":"# Files mentioned by the user:\n\n## 1-doc.pdf: \(doc.path)\n\n## My request:\n验证附件"]
+        precondition(RemoteQueueEntry.matches([wrapped],text:"验证附件",files:[doc]))
+        let fileRow = RemoteQueueEntry(["id":"doc","input":[note,attachment]])!
+        let plainRow = RemoteQueueEntry(["id":"plain","input":[note]])!
+        precondition(fileRow.previewText == "验证附件" && fileRow.previewText == plainRow.previewText)
+        precondition((try? fileRow.position(in:[fileRow,plainRow])) == nil)
+        precondition((try? fileRow.position(in:[fileRow])) == 1)
+        precondition(RemoteQueueEntry(["id":"photo","input":[["type":"local_image"]]])!.hasImage)
+        precondition(RemoteQueueEntry.matches([attachment,attachment],text:"",files:[doc,doc]))
         print("Queued image identity, delayed confirmation and changed attachments passed")
     }
 

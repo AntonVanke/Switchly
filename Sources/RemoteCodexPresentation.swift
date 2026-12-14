@@ -33,7 +33,7 @@ extension RemoteCodexContent {
                 guard line.hasPrefix("附件路径 /"), let root = line.range(of: "/SwitchlyAttachments/") else { return true }
                 let parts = line[root.upperBound...].split(separator: "/")
                 guard parts.count == 2, UUID(uuidString: String(parts[0])) != nil else { return true }
-                names.append(String(parts[1]).replacingOccurrences(of: #"^\d+-"#, with: "", options: .regularExpression))
+                names.append(RemoteUpload.displayName(URL(fileURLWithPath:String(line.dropFirst("附件路径 ".count)))))
                 return false
             }
             body = lines.joined(separator: "\n").trimmingCharacters(in: .newlines)
@@ -51,8 +51,8 @@ extension RemoteCodexContent {
                 if !message.body.isEmpty { lines.append(message.body) }
                 names += message.files
             case "image", "localImage", "local_image", "input_image":
-                let path = (entry["path"] as? String ?? "") as NSString
-                var attachment: Object = ["name": path.length == 0 ? "图片" : clip(path.lastPathComponent, 256)]
+                let path = entry["path"] as? String ?? ""
+                var attachment: Object = ["name": path.isEmpty ? "图片" : clip(RemoteUpload.displayName(URL(fileURLWithPath:path)), 256)]
                 attachment["resource"] = resources?.image(entry, thread: thread, message: id, position: position)
                 position += 1
                 attachments.append(attachment)

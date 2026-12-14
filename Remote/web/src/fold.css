@@ -82,6 +82,10 @@
 .chatBody{container:chat / size}
 .chatBody:has(.feed textarea:focus) .composerWrap .jump{display:none}
 .chatBody:has(.feed textarea:focus) .composerWrap:before{top:-6px}
+.chatBody:has(.replyNotice) .feed{--bottom:6px}
+.composerWrap:has(.replyNotice){position:relative;flex:none}
+.composerWrap:has(.replyNotice):before{display:none}
+.composerWrap .replyNotice{padding-block:2px}
 .composer{max-height:min(60dvh,calc(100cqh - 48px));overflow-y:auto;scrollbar-width:none;scroll-padding-bottom:50px}
 .composer .tools{position:sticky;bottom:-9px;padding-bottom:9px;margin-bottom:-9px;background:var(--pop)}
 @container chat (max-height:320px){
@@ -97,6 +101,7 @@
   .composerWrap .shotPopup img{height:48px}
 }
 @container chat (max-height:150px){
+  .composerWrap:has(.composer textarea:focus) .replyNotice{display:none}
   .composerWrap .jump,.composerWrap:before{display:none}
   .composerWrap:focus-within{background:var(--paper)}
   .composerWrap .composer{max-height:calc(100cqh - 8px);padding-block:4px}

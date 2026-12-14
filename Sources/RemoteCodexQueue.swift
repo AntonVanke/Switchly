@@ -17,9 +17,17 @@ struct RemoteQueueEntry {
         inputs.compactMap { $0["text"] as? String }.joined(separator: "\n")
     }
 
-    var hasImage: Bool {
-        inputs.contains { ["image", "localImage"].contains($0["type"] as? String ?? "") }
+    var previewText: String {
+        let visible = RemoteCodexContent.messageText(text)
+        if visible.body.isEmpty && !hasImage { return visible.files.joined(separator:" ") }
+        return visible.body
     }
+
+    private static func image(_ input: Object) -> Bool {
+        ["image","localImage","local_image","input_image"].contains(input["type"] as? String ?? "")
+    }
+
+    var hasImage: Bool { inputs.contains(where:Self.image) }
 
     func isUnchanged(in queue: [Self]) -> Bool {
         queue.contains { $0.token == token && $0.client == client && ($0.inputs as NSArray).isEqual(to: inputs) }
@@ -35,13 +43,12 @@ struct RemoteQueueEntry {
             if !client.isEmpty && key == client { return true }
             guard allowText, !text.isEmpty, let content = item["content"] as? [Object] else { return false }
             return content.compactMap { $0["text"] as? String }.joined(separator: "\n") == text &&
-                inputs.filter { ["image", "localImage"].contains($0["type"] as? String ?? "") }.count ==
-                content.filter { ["image", "localImage", "local_image"].contains($0["type"] as? String ?? "") }.count
+                inputs.filter(Self.image).count == content.filter(Self.image).count
         }
     }
 
     func desktopSummary(active: Bool) -> Object {
-        let visible = RemoteCodexContent.messageText(text).body
+        let visible = previewText
         return ["token":token, "text":RemoteCodexContent.clip(visible.isEmpty ? (hasImage ? "图片" : "附件") : visible, 2048),
                 "canEdit":false,"canReorder":false,"canCancel":false,"canStart":false,
                 "canSteer":active && (!text.isEmpty || hasImage)]
@@ -50,20 +57,28 @@ struct RemoteQueueEntry {
     static func matches(_ content: [Object], text: String, files: [URL]) -> Bool {
         let body = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
         let parsed = RemoteCodexContent.messageText(body)
-        let images = content.filter { ["image","localImage","local_image","input_image"].contains($0["type"] as? String ?? "") }
-        guard parsed.body == text, max(images.count, parsed.files.count) == files.count else { return false }
-        if !parsed.files.isEmpty {
-            let names = files.map(\.lastPathComponent)
-            guard parsed.files.allSatisfy({ names.contains($0) || $0.hasPrefix("codex-clipboard-") }) else { return false }
+        let images = content.filter(image)
+        guard parsed.body == text, !text.isEmpty || !files.isEmpty,
+              images.count <= files.filter(RemoteUpload.isImage).count else { return false }
+        // A receipt may contain a staged name, the original name, or a separate
+        // image entry. Consume each named attachment once, including duplicates.
+        var remaining = files
+        for name in parsed.files {
+            let index = remaining.firstIndex { $0.lastPathComponent == name || RemoteUpload.displayName($0) == name }
+            if let index {
+                remaining.remove(at:index)
+            } else if name.hasPrefix("codex-clipboard-"), let image = remaining.firstIndex(where:RemoteUpload.isImage) {
+                remaining.remove(at:image)
+            } else { return false }
         }
-        return !text.isEmpty || !files.isEmpty
+        return remaining.count <= images.count && remaining.allSatisfy(RemoteUpload.isImage)
     }
 
     func position(in queue: [Self]) throws -> Int {
-        let preview = DesktopQuestionControl.queuePreview(text)
+        let preview = DesktopQuestionControl.queuePreview(previewText)
         guard let index = queue.firstIndex(where: { $0.token == token && $0.client == client }),
               (queue[index].inputs as NSArray).isEqual(to: inputs),
-              !queue.contains(where: { $0.token != token && DesktopQuestionControl.queuePreview($0.text) == preview }) else {
+              !queue.contains(where: { $0.token != token && DesktopQuestionControl.queuePreview($0.previewText) == preview }) else {
             throw RemoteCodexError.detail("待发消息已变化或有相同的预览，请先核对队列")
         }
         return index + 1

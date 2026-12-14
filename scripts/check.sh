@@ -17,7 +17,13 @@ compiler=(/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library -target "$(un
 "${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteModelChecks.swift -o "$scratch/remote-model-check"
 "$scratch/remote-model-check"
 "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteSteerChecks.swift -o "$scratch/remote-steer-check"
-"$scratch/remote-steer-check"
+if [[ -n "${SWITCHLY_TEST_ELECTRON:-}" ]]; then
+    "$scratch/remote-steer-check" "$SWITCHLY_TEST_ELECTRON"
+    "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteComposerWindowChecks.swift -o "$scratch/remote-composer-window-check"
+    "$scratch/remote-composer-window-check" "$SWITCHLY_TEST_ELECTRON"
+else
+    "$scratch/remote-steer-check"
+fi
 
 cp scripts/InstallUpdate.swift "$scratch/main.swift"
 /usr/bin/xcrun swiftc -D INSTALL_UPDATE_CHECKS "$scratch/main.swift" Shared/UpdateVersion.swift Sources/DockShortcuts.swift Tests/InstallUpdateChecks.swift -o "$scratch/update-check"

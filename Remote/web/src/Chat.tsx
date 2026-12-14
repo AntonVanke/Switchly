@@ -116,15 +116,18 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const [jump,setJump]=useState(false)
   const mounted=useRef(true)
   useEffect(()=>()=>{mounted.current=false},[])
+  const inactiveSession=!threadId&&options.value?.sessionInactive
   useEffect(()=>{
-    if(!online||!error.includes('辅助功能'))return
+    if(!online||(!inactiveSession&&!error.includes('辅助功能')))return
     let live=true,checking=false
     const recheck=async()=>{
       if(!live||document.hidden||checking)return
       checking=true
       try{
         const status=await client.request('accessibility',{},4000)
-        if(live&&status.trusted)setError(current=>current===error?'':current)
+        if(!live)return
+        if(inactiveSession&&status.sessionActive)await options.run()
+        else if(status.trusted&&error.includes('辅助功能'))setError(current=>current===error?'':current)
       }catch{/* An older Mac can still accept a manual retry. */}
       finally{checking=false}
     }
@@ -133,7 +136,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     document.addEventListener('visibilitychange',recheck)
     void recheck()
     return ()=>{live=false;clearInterval(timer);window.removeEventListener('focus',recheck);document.removeEventListener('visibilitychange',recheck)}
-  },[online,error])
+  },[online,error,inactiveSession,options.run])
   const close=()=>setSheet('')
   const showActivity=(id?:string)=>{setActivityId(id);setSheet('activity')}
   const items=resolveQuestions(history.data?.items||[])
@@ -155,8 +158,11 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const enqueue=route==='enqueue'||active&&sendMode==='follow'
   const reason=online?(!client.desktopOnly?'请先将 Mac 上的 Switchly 更新至 0.30.0 或更高版本':
     (threadId?actions?.blockedReason:options.value?.blockedReason)):''
+  // An earlier failed attempt must not mask the current desktop status.
+  useEffect(()=>{if(reason)setError('')},[reason])
   const blocked=phase==='waiting'||!!threadId&&!actions||!!reason
   const ready=!!(draft.text.trim()||draft.files.length)
+  const needsReply=ready&&phase==='waiting'&&!reason&&!error&&!draft.outgoing
   const models=options.value?.models||[]
   const current=composerModel(draft,task,models,active)
   const chosen=current?.model?models.find(m=>m.id===current.model):models.find(m=>m.isDefault)||models[0]
@@ -271,13 +277,28 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       }
       const focused=document.activeElement
       if(resized&&focused===ta)revealCaret(ta)
-      if(el.contains(focused)&&focused?.matches('textarea,input')){
-        const box=focused.getBoundingClientRect(),pane=el.getBoundingClientRect()
-        const after=Math.max(6,Math.min(68,pane.height-height-box.height-12))
-        const bottom=pane.bottom-height-after
+      const inFeed=el.contains(focused)
+      if(follow.current&&!inFeed){scrollEnd();return}
+      const replying=bar.querySelector('.replyNotice')
+      const typing=inFeed&&focused?.matches('textarea,input')
+      if(!replying&&!typing)return
+      const pane=el.getBoundingClientRect()
+      const prompt=replying&&el.querySelector('.question:not(.previous)')
+      const card=prompt?.getBoundingClientRect()
+      // After a fold or keyboard resize, show the whole question when it fits.
+      // For a tall card, keep its focused field or option within reach.
+      if(card&&card.height<=pane.height-12&&
+        (prompt?.contains(focused)||card.top<pane.bottom&&card.bottom>pane.top)){
+        if(card.bottom>pane.bottom-6)el.scrollTop+=card.bottom-pane.bottom+6
+        else if(card.top<pane.top+6)el.scrollTop+=card.top-pane.top-6
+      }else if(focused&&(typing||prompt?.contains(focused))){
+        const box=focused.getBoundingClientRect()
+        const space=pane.height-(replying?0:height)
+        const after=typing?Math.max(6,Math.min(68,space-box.height-12)):6
+        const bottom=pane.top+space-after
         if(box.bottom>bottom)el.scrollTop+=box.bottom-bottom
         else if(box.top<pane.top+6)el.scrollTop+=box.top-pane.top-6
-      }else if(follow.current&&!el.contains(focused))scrollEnd()
+      }
     }
     resize()
     const observer=new ResizeObserver(()=>{if(!frame)frame=requestAnimationFrame(resize)})
@@ -322,7 +343,12 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       refresh()
       void history.refresh()
     },
-    failed:issue=>{pending.current=undefined;setError(issue);void history.refresh()}
+    failed:issue=>{
+      pending.current=undefined
+      setError(issue)
+      if(threadId)void history.refresh()
+      else if(online)void options.run()
+    }
   })
   const sync=()=>{void history.syncActions();void history.refresh()}
   const send=async()=>{
@@ -342,7 +368,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
         return
       }
     }
-    if(live?.blockedReason){setError(live.blockedReason);return}
+    if(live?.blockedReason)return
     const next=actionRoute(sendMode,active,live)
     if(next==='unavailable'){
       void history.refresh()
@@ -446,7 +472,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       <div className="composerWrap" ref={footer}>
         {shot&&!working&&!sheet&&!editor&&<Screenshot file={shot} edit={()=>{setEditor({file:shot});setShot(undefined)}} close={()=>setShot(undefined)}/>}
 
-        {jump&&<IconButton kind="round jump" label="回到最新消息" icon={ChevronDown} onClick={()=>moveTo(feed.current!.scrollHeight)}/>}
+        {jump&&!needsReply&&<IconButton kind="round jump" label="回到最新消息" icon={ChevronDown} onClick={()=>moveTo(feed.current!.scrollHeight)}/>}
         {draft.outgoing&&<DeliveryStatus key={draft.outgoing.id} draft={draft} delivery={delivery} change={change}
           check={online?()=>{delivery.check();void history.refresh();refresh()}:undefined}/>}
         {answerIssue&&items.some(i=>i.requestId===answerIssue.key)&&<Problem message={answerIssue.message}/>}
@@ -455,10 +481,14 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
           <button className="link" disabled={working} onClick={()=>finishRecovery(true)}>放入草稿</button>
           <IconButton icon={X} label="丢弃未提交的回答" disabled={working} onClick={()=>finishRecovery(false)}/>
         </div>}
-        {reason&&!error&&!draft.outgoing&&<Problem message={reason} retry={threadId?sync:()=>void options.run()}/>}
+        {reason&&!draft.outgoing&&<Problem message={reason} retry={threadId?sync:()=>void options.run()}/>}
         {online&&threadId&&!actions&&!reason&&!error&&!draft.outgoing&&(history.data||history.error||ready)&&
           (history.error?<Problem message={history.error} retry={sync}/>:<div role="status" className="notice live">正在同步任务…</div>)}
-        {error&&<Problem message={error} retry={online&&!!threadId&&!actions?sync:undefined}/>}
+        {error&&!reason&&<Problem message={error} retry={online&&!!threadId&&!actions?sync:undefined}/>}
+        {needsReply&&<div role="status" className="notice replyNotice">
+          <span>{waiting?.kind==='approval'?'请先在 Mac 处理审批':'请先回答当前问题'}</span>
+          {waiting&&<button className="link" onClick={reply}>查看</button>}
+        </div>}
         {draftError&&<Problem message={draftError}/>}
         <div className="composer">
           <input type="file" ref={fileInput} hidden multiple onChange={e=>addFiles(e.target.files)}/>

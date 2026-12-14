@@ -32,10 +32,11 @@ extension DesktopQuestionControl {
             guard let thread, let web = area(window) else { return false }
             return matchesThread(web, thread: thread, requireExplicit: true)
         } : []
-        guard matches.count <= 1, let window = matches.first ?? selected() ?? (windows.count == 1 ? windows.first : nil),
+        guard matches.count <= 1, let window = matches.first ?? selected() ?? (windows.count == 1 ? windows.first : nil), window != root,
               (attribute(window, "AXSheets") as [AXUIElement]?)?.isEmpty != false else { throw issue }
         let minimized = attribute(window, kAXMinimizedAttribute) == true
-        if !minimized && !app.isHidden && window == selected() { return }
+        // A main window alone does not establish that the web editor is accessible.
+        if !minimized && !app.isHidden && window == selected() && area(window) != nil { return }
         guard windows.count <= 1 || matches.count == 1 || (!minimized && window == selected()) else { throw issue }
         try await validate()
         guard !app.isTerminated, (attribute(root, kAXWindowsAttribute) as [AXUIElement]?)?.contains(window) == true else {
@@ -64,7 +65,9 @@ extension DesktopQuestionControl {
     static func windowArea(_ app: NSRunningApplication) -> AXUIElement? {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.35)
-        guard let window: AXUIElement = attribute(root, kAXFocusedWindowAttribute) ?? attribute(root, kAXMainWindowAttribute),
+        let selected: AXUIElement? = attribute(root, kAXFocusedWindowAttribute) ?? attribute(root, kAXMainWindowAttribute)
+        let windows: [AXUIElement] = selected == nil ? attribute(root,kAXWindowsAttribute) ?? [] : []
+        guard let window = selected ?? (windows.count == 1 ? windows.first : nil), window != root,
               attribute(window, kAXMinimizedAttribute) != true,
               (attribute(window, "AXSheets") as [AXUIElement]?)?.isEmpty != false else { return nil }
         return area(window)
@@ -80,22 +83,28 @@ extension DesktopQuestionControl {
 
     // Sidebar navigation stays inside the running app. Do not use LaunchServices,
     // which can relaunch ChatGPT if the target process exits.
-    static func select(_ app: NSRunningApplication, home: URL, thread: DesktopIndex.Thread?, project: String?,
-                       validate: () async throws -> Void) async throws -> Composer {
+    static func navigate(_ app: NSRunningApplication, home: URL, thread: DesktopIndex.Thread?, project: String?,
+                         validate: () async throws -> Void) async throws {
         try await restoreWindow(app, thread: thread?.id, validate: validate)
         let issue = RemoteCodexError.detail("请在 Mac 展开目标对话并保持输入框可见")
         guard let web = windowArea(app) else { throw issue }
-        if thread == nil || DesktopProjects.selected(home: home) != thread?.id,
-           let activeID = DesktopProjects.selected(home: home),
-           let active = Composer(app:app, home:home, web:web, thread:activeID, project:nil) {
-            try active.empty()
-        }
+        // Navigation uses ChatGPT's own per-thread draft storage. Never edit the departing field.
         if let thread, DesktopProjects.selected(home: home) != thread.id {
             let title = thread.name
             let candidates = search(web, key: "AXButtonSearchKey", text: title, visibleOnly: false).filter {
                 label($0) == title && classes($0).contains("before:pointer-events-auto") && !inConversation($0, web: web)
             }
-            guard !title.isEmpty, candidates.count == 1, let button = candidates.first else { throw issue }
+            // The project and recent lists can contain the very same thread.
+            // A title is only a navigation hint. Check the actual route below before writing.
+            guard !title.isEmpty, let button = candidates.first else { throw issue }
+            if candidates.count > 1 {
+                let ids = DesktopIndex(home:home).rows("state_5.sqlite", """
+                    SELECT id FROM threads WHERE \(DesktopIndex.visible) AND coalesce(nullif(name,''),title)=? LIMIT 2
+                    """, title)
+                guard ids == [[thread.id]] else {
+                    throw RemoteCodexError.detail("Mac 上有同名对话，请先打开目标对话")
+                }
+            }
             try await validate()
             guard windowArea(app) == web, label(button) == title else { throw issue }
             try press(button, issue: "请在 Mac 打开目标对话")
@@ -114,6 +123,19 @@ extension DesktopQuestionControl {
             try press(button, issue: "Mac 未能新建对话")
             try await Task.sleep(for: .milliseconds(350))
         }
+        // A question, a stop button or a queue row can be usable even when the
+        // message field is not mounted. These controls need only the right thread.
+        guard let thread else { return }
+        for _ in 0..<28 {
+            if DesktopProjects.selected(home:home) == thread.id, desktopArea(app,thread:thread.id) != nil { return }
+            try await Task.sleep(for:.milliseconds(100))
+        }
+        throw issue
+    }
+
+    static func select(_ app: NSRunningApplication, home: URL, thread: DesktopIndex.Thread?, project: String?,
+                       validate: () async throws -> Void) async throws -> Composer {
+        try await navigate(app,home:home,thread:thread,project:project,validate:validate)
         for _ in 0..<28 {
             if let current = windowArea(app),
                let composer = Composer(app: app, home: home, web: current, thread: thread?.id, project: project),
@@ -123,7 +145,7 @@ extension DesktopQuestionControl {
             }
             try await Task.sleep(for: .milliseconds(100))
         }
-        throw issue
+        throw RemoteCodexError.detail("请在 Mac 展开目标对话并保持输入框可见")
     }
 
     @MainActor struct Composer {
@@ -135,64 +157,116 @@ extension DesktopQuestionControl {
         let field: AXUIElement
         let panel: AXUIElement
         private let changed = RemoteCodexError.detail("桌面对话或输入框已变化，请核对 Mac")
-        private let draft = RemoteCodexError.detail("Mac 输入框已有草稿或附件，已保留两端内容")
 
         init?(app: NSRunningApplication, home: URL, web: AXUIElement, thread: String?, project: String?) {
             let fields = search(web, key: "AXTextFieldSearchKey", visibleOnly: false).filter {
                 classes($0).contains("ProseMirror") && inConversation($0, web: web)
             }
-            guard fields.count == 1, let field = fields.first else { return nil }
-            var node = field
-            for _ in 0..<9 {
-                guard let parent: AXUIElement = attribute(node, kAXParentAttribute), parent != web,
-                      attribute(parent, kAXSubroleAttribute) != "AXLandmarkMain" else { return nil }
-                node = parent
-                let buttons = search(node, key: "AXButtonSearchKey", visibleOnly: false)
-                if buttons.contains(where: { classes($0).contains("h-token-button-composer") }) {
-                    self.app = app
-                    self.home = home
-                    self.web = web
-                    self.thread = thread
-                    self.project = project
-                    self.field = field
-                    panel = node
-                    return
+            // Question cards also use ProseMirror. Only the actual composer owns a
+            // size-token-button-composer action in its own toolbar.
+            let editors = fields.compactMap { field -> (AXUIElement, AXUIElement)? in
+                var node = field
+                for _ in 0..<9 {
+                    guard let parent: AXUIElement = attribute(node, kAXParentAttribute), parent != web,
+                          attribute(parent, kAXSubroleAttribute) != "AXLandmarkMain" else { return nil }
+                    node = parent
+                    let buttons = search(node, key: "AXButtonSearchKey", visibleOnly: false)
+                    if buttons.contains(where: isComposer) {
+                        guard search(node,key:"AXTextFieldSearchKey",visibleOnly:false)
+                            .filter({ classes($0).contains("ProseMirror") }) == [field] else { return nil }
+                        return (field, node)
+                    }
+                    if buttons.contains(where: { classes($0).contains("h-token-button-composer") }) { return nil }
                 }
+                return nil
             }
-            return nil
+            guard editors.count == 1, let editor = editors.first else { return nil }
+            self.app = app
+            self.home = home
+            self.web = web
+            self.thread = thread
+            self.project = project
+            field = editor.0
+            panel = editor.1
         }
 
         func matches() -> Bool {
-            guard !app.isTerminated, windowArea(app) == web, inConversation(field, web: web),
+            guard !app.isTerminated, inConversation(field, web: web),
                   classes(field).contains("ProseMirror"), attribute(field, kAXEnabledAttribute) == true else { return false }
             if let thread {
                 return DesktopProjects.selected(home: home) == thread && desktopArea(app, thread: thread) == web
             }
-            guard let path = DesktopProjects.route(home: home), ["/", "/new", "/new-thread", "/home"].contains(path) else { return false }
-            let labels = search(web, key: "AXButtonSearchKey").filter { inConversation($0, web: web) }.map(label)
+            guard windowArea(app) == web, let path = DesktopProjects.route(home: home),
+                  ["/", "/new", "/new-thread", "/home"].contains(path) else { return false }
+            let labels = search(web, key: "AXControlSearchKey").filter { inConversation($0, web: web) }.map(label)
             if let project { return labels.contains(project) || labels.contains("项目 " + project) }
             let known = Set(DesktopProjects(home: home).byID.values.map(\.name))
             return known.isDisjoint(with: labels)
         }
 
         private func buttons() -> [AXUIElement] { search(panel, key: "AXButtonSearchKey", visibleOnly: false) }
-        private func content() -> String? {
-            let text: String? = attribute(field, kAXValueAttribute)
-            return text?.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .newlines)
+        private func value() -> String? {
+            (attribute(field, kAXValueAttribute) as String?)?.replacingOccurrences(of: "\r\n", with: "\n")
+        }
+        private func contains(_ text: String) -> Bool {
+            guard let raw = value() else { return false }
+            return raw == text || text.isEmpty && raw == "\n"
         }
         private func attachments() -> [AXUIElement] {
             buttons().filter { node in
                 let title = label(node)
-                return ["移除","删除附件","删除图片","移除附件","移除图片","Remove ","Remove","Delete attachment"].contains {
+                return ["移除","删除附件","删除图片","删除文件","移除附件","移除图片","Remove","Delete attachment","Delete image"].contains {
                     title.hasPrefix($0)
                 } || classes(node).contains { $0.lowercased().contains("attachmentremove") }
             }
         }
-        func empty() throws {
-            guard matches() else { throw changed }
-            guard content() == "", attachments().isEmpty, !buttons().contains(where: {
-                Action(label($0)) != nil && isComposer($0) && attribute($0,kAXEnabledAttribute) == true
-            }) else { throw draft }
+        private func actions() -> [AXUIElement] {
+            buttons().filter { isComposer($0) && Action(label($0)) != nil && attribute($0,kAXEnabledAttribute) == true }
+        }
+
+        private struct Draft {
+            let raw: String
+            let text: String
+            let replacement: String
+            let selection: AXValue?
+        }
+
+        private func snapshot() throws -> Draft {
+            guard matches(), let raw = value() else { throw changed }
+            let blank = raw.isEmpty || raw == "\n"
+            guard attachments().isEmpty, !raw.contains("\u{fffc}"),
+                  search(field,key:"AXGraphicSearchKey",visibleOnly:false).isEmpty,
+                  search(field,key:"AXLinkSearchKey",visibleOnly:false).isEmpty,
+                  !blank || actions().isEmpty else {
+                throw RemoteCodexError.detail("Mac 草稿含附件或引用，请先在 Mac 处理，以免一并发送")
+            }
+            // Chromium can flatten empty <p> elements out of AXValue. Preserve
+            // paragraph boundaries and the trailing break ProseMirror uses for
+            // a final empty line. Plain contenteditable fields have no groups.
+            let blocks: [AXUIElement] = attribute(field, kAXChildrenAttribute) ?? []
+            var text = blank ? "" : raw
+            var replacement = text
+            if blocks.count > 1, blocks.allSatisfy({ attribute($0, kAXRoleAttribute) == kAXGroupRole }) {
+                let paragraphs = try blocks.map { block -> String in
+                    let children: [AXUIElement] = attribute(block,kAXChildrenAttribute) ?? []
+                    if children.isEmpty, attribute(block,kAXSubroleAttribute) == "AXEmptyGroup" { return "" }
+                    guard children.count == 1, let line = children.first,
+                          attribute(line,kAXRoleAttribute) == kAXStaticTextRole,
+                          let body: String = attribute(line,kAXValueAttribute) else {
+                        throw RemoteCodexError.detail("Mac 草稿含特殊格式，请先在 Mac 保留原稿")
+                    }
+                    return body
+                }
+                text = paragraphs.joined(separator:"\n")
+                guard text.filter({ !$0.isNewline }) == raw.filter({ !$0.isNewline }) else { throw changed }
+                replacement = text.hasSuffix("\n") ? text + "\n" : text
+            } else if blocks.count == 1, let block = blocks.first,
+                      attribute(block,kAXRoleAttribute) == kAXGroupRole, raw.hasSuffix("\n\n") {
+                text.removeLast()
+            }
+            let range: CFTypeRef? = attribute(field,kAXSelectedTextRangeAttribute)
+            return Draft(raw:raw, text:text, replacement:replacement,
+                         selection: range.flatMap { CFGetTypeID($0) == AXValueGetTypeID() ? ($0 as! AXValue) : nil })
         }
 
         private func picker() -> AXUIElement? {
@@ -295,8 +369,7 @@ extension DesktopQuestionControl {
             throw RemoteCodexError.detail(issue)
         }
 
-        func configure(_ choice: RemoteModelOptions.Choice) async throws {
-            try empty()
+        private func configure(_ choice: RemoteModelOptions.Choice) async throws {
             let issue = "未能确认所选模型和思考深度，请在 Mac 输入框选择后再操作"
             if !check(choice, depth: false) {
                 try await openPicker()
@@ -365,7 +438,7 @@ extension DesktopQuestionControl {
 
         // Paste file URLs only into the verified desktop composer. Restore the user's
         // clipboard unless another application has replaced it in the meantime.
-        private func paste(_ files: [URL]) async throws {
+        private func paste(_ files: [URL], alongside text: String) async throws {
             let board = NSPasteboard.general
             let before = board.changeCount
             let issue = RemoteCodexError.detail("附件未确认，请核对 Mac 输入框")
@@ -386,7 +459,7 @@ extension DesktopQuestionControl {
                     if !saved.isEmpty { board.writeObjects(saved) }
                 }
             }
-            guard written else { throw issue }
+            guard written, attachments().isEmpty, contains(text) else { throw issue }
             try key(9, flags: .maskCommand)
             for _ in 0..<36 {
                 try await Task.sleep(for: .milliseconds(110))
@@ -396,9 +469,67 @@ extension DesktopQuestionControl {
             throw issue
         }
 
+        private func write(_ text: String, replacing previous: String) throws {
+            guard matches(), attachments().isEmpty, value() == previous else { throw changed }
+            guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFString) == .success else {
+                throw RemoteCodexError.detail("无法填写 Mac 输入框")
+            }
+        }
+
+        // An AX write can succeed before the editor has applied its change. In
+        // particular, do not reuse the enabled Send button of a previous draft.
+        private func waitForText(_ text: String) async throws {
+            for _ in 0..<16 {
+                try await Task.sleep(for: .milliseconds(75))
+                guard matches(), attachments().isEmpty else { throw changed }
+                if contains(text), !text.isEmpty || actions().isEmpty { return }
+            }
+            throw RemoteCodexError.detail("Mac 输入框未同步，请核对桌面内容")
+        }
+
+        // Restore only into a cleared composer (or our own unsubmitted text).
+        // Never replace a newer edit or put a Mac draft on the phone or clipboard.
+        private func restore(_ original: Draft, replacing text: String, submitted: Bool) async -> Bool {
+            var editor = self
+            for _ in 0..<24 {
+                if submitted { try? await Task.sleep(for: .milliseconds(90)) }
+                if !editor.matches() {
+                    guard submitted, let thread, windowArea(app) == web,
+                          let fresh = Composer(app:app,home:home,web:web,thread:thread,project:project),
+                          fresh.matches() else { return false }
+                    editor = fresh
+                }
+                guard let current = editor.value() else { return false }
+                if !submitted && current == original.raw { return true }
+                let blank = current.isEmpty || current == "\n"
+                let empty = blank && editor.actions().isEmpty
+                if submitted && !empty && (blank || current == text) { continue }
+                if !editor.attachments().isEmpty {
+                    if submitted { continue }
+                    return false
+                }
+                guard empty || !submitted && current == text else { return false }
+                if empty && original.text.isEmpty { return true }
+                do { try editor.write(original.replacement, replacing:current) } catch { return false }
+                for _ in 0..<12 {
+                    try? await Task.sleep(for: .milliseconds(75))
+                    guard editor.matches() else { return false }
+                    if editor.contains(original.replacement) {
+                        if let selection = original.selection, attribute(editor.field,kAXFocusedAttribute) == true {
+                            _ = AXUIElementSetAttributeValue(editor.field,kAXSelectedTextRangeAttribute as CFString,selection)
+                        }
+                        return true
+                    }
+                }
+                return false
+            }
+            return false
+        }
+
         func submit(_ action: Action, text: String, files: [URL], choice: RemoteModelOptions.Choice?,
+                    recover: @MainActor (String) -> Void = DesktopDraftRecovery.show,
                     validate: () async throws -> Void) async throws {
-            try empty()
+            let original = try snapshot()
             if let choice {
                 try await validate()
                 if !app.isActive {
@@ -410,33 +541,65 @@ extension DesktopQuestionControl {
             }
             try await validate()
             try await focus()
-            try empty()
-            if !text.isEmpty {
-                guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFString) == .success else {
-                    throw RemoteCodexError.detail("无法填写 Mac 输入框")
+            try Task.checkCancellation()
+            let focused = try snapshot()
+            guard focused.text == original.text, focused.raw == original.raw else { throw changed }
+            var edited = false
+            do {
+                if !original.text.isEmpty {
+                    try write("", replacing:original.raw)
+                    edited = true
+                    try await waitForText("")
                 }
-                try await Task.sleep(for: .milliseconds(180))
+                if !text.isEmpty {
+                    let blank = try snapshot()
+                    guard blank.text.isEmpty, attribute(field, kAXFocusedAttribute) == true else { throw changed }
+                    try write(text, replacing:blank.raw)
+                    edited = true
+                    try await waitForText(text)
+                }
+                if !files.isEmpty { try await paste(files, alongside:text) }
+                try await trigger(action, text: text, fileCount: files.count, choice: choice, validate: validate)
+            } catch {
+                // Unpairing or cancellation must not cancel restoration halfway through.
+                if edited {
+                    let restored = await Task { await restore(original, replacing:text, submitted:false) }.value
+                    if !restored && !original.text.isEmpty {
+                        recover(original.text)
+                        throw RemoteCodexError.detail("手机消息未提交，原草稿已在 Mac 单独保留")
+                    }
+                }
+                throw error
             }
-            guard matches(), content() == text, attachments().isEmpty else { throw changed }
-            if !files.isEmpty { try await paste(files) }
-            try await Task.sleep(for: .milliseconds(180))
+            if !original.text.isEmpty {
+                let restored = await Task { await restore(original, replacing:text, submitted:true) }.value
+                if !restored { recover(original.text) }
+            }
+        }
+
+        private func trigger(_ action: Action, text: String, fileCount: Int, choice: RemoteModelOptions.Choice?,
+                             validate: () async throws -> Void) async throws {
+            for _ in 0..<16 {
+                try await Task.sleep(for: .milliseconds(90))
+                guard matches(), contains(text), attachments().count == fileCount else { throw changed }
+                if actions().count == 1 { break }
+            }
             try await validate()
             try Task.checkCancellation()
             guard matches(), app.isActive, attribute(field,kAXFocusedAttribute) == true,
-                  content() == text, attachments().count == files.count,
+                  contains(text), attachments().count == fileCount,
                   choice.map({ check($0, depth: true) }) ?? true else { throw changed }
-            let targets = buttons().filter { isComposer($0) && Action(label($0)) != nil && attribute($0,kAXEnabledAttribute) == true }
+            let targets = actions()
             guard targets.count == 1, let target = targets.first, let current = Action(label(target)) else {
                 throw RemoteCodexError.detail("Mac 未显示可用的发送操作，请核对输入框")
             }
-            guard matches(), content() == text, attribute(target, kAXEnabledAttribute) == true,
+            guard matches(), contains(text), attachments().count == fileCount, attribute(target, kAXEnabledAttribute) == true,
                   Action(label(target)) == current else { throw changed }
             if current == action {
                 let result = AXUIElementPerformAction(target, kAXPressAction as CFString)
                 guard result == .success || result == .cannotComplete else { throw changed }
             } else {
-                guard action != .send, current != .send, content() == text else { throw changed }
-                // The desktop's one-message alternate action never changes the user's default.
+                guard action != .send, current != .send, contains(text) else { throw changed }
                 let flags = try DesktopShortcut.alternate(home: home)
                 guard matches(), Action(label(target)) == current else { throw changed }
                 try key(36, flags: flags)

@@ -72,6 +72,7 @@ final class RemoteCodex {
         case "options":
             var result: Object = ["models":RemoteModelOptions.models(home: home), "desktopOnly":true]
             result["blockedReason"] = await blocked()
+            if DesktopQuestionControl.sessionIssue != nil { result["sessionInactive"] = true }
             return result
         case "goal" where params["objective"] == nil:
             let id = try thread(params).id
@@ -109,6 +110,7 @@ final class RemoteCodex {
         guard answer ? desktopAnswersEnabled : desktopTasksEnabled else {
             return answer ? "请在 Mac 的「手机控制」允许操作桌面提问卡片" : "请在 Mac 的「手机控制」允许手机操作桌面对话"
         }
+        if let issue = DesktopQuestionControl.sessionIssue { return issue }
         guard AXIsProcessTrusted() else { return "请在 Mac 的「隐私与安全性 → 辅助功能」允许 Switchly" }
         guard DesktopOwner.current() != nil else { return "请先在 Mac 打开 ChatGPT 和 Codex" }
         if allowStop { return nil }
@@ -206,7 +208,7 @@ final class RemoteCodex {
             page["steerTurnId"] = active
             page["canQueue"] = reason == nil && current != "waiting"
             page["canSteer"] = active != nil && reason == nil && current != "waiting"
-            page["canStop"] = active != nil && desktopTasksEnabled && AXIsProcessTrusted()
+            page["canStop"] = active != nil && desktopTasksEnabled && DesktopQuestionControl.sessionIssue == nil && AXIsProcessTrusted()
             page["sendReceipts"] = true
             page["model"] = timeline?.model ?? row.model
             page["depth"] = timeline?.depth ?? row.depth
@@ -420,17 +422,13 @@ extension RemoteCodex {
             guard DesktopProjects.selected(home: home) == id else { throw issue }
         }
         let app = try owner.application()
-        if DesktopProjects.selected(home: home) != id {
-            _ = try await DesktopQuestionControl.select(app, home:home, thread:row, project:nil, validate:current)
-        } else {
-            try await DesktopQuestionControl.restoreWindow(app, thread:id, validate:selected)
-        }
+        try await DesktopQuestionControl.navigate(app, home:home, thread:row, project:nil, validate:current)
         try await selected()
         switch method {
         case "answer":
             guard let card, let answers = params["answers"] as? [String:[String]] else { throw issue }
             let replies = try Content.replies(questions:card.questions, answers:answers)
-            try await DesktopQuestionControl.submit(home:home, thread:id, replies:replies, validate:selected)
+            try await DesktopQuestionControl.submit(app, home:home, thread:id, replies:replies, validate:selected)
             for _ in 0..<36 {
                 try await Task.sleep(for:.milliseconds(160))
                 if let snapshot = await monitor.timeline(id), Content.received(replies, call:card.call, in:snapshot.items) {
@@ -445,7 +443,7 @@ extension RemoteCodex {
             guard let token = params["token"] as? String, let entry = queue.first(where: { $0.token == token }) else { throw issue }
             let position = try entry.position(in: queue)
             let previous = Set(before.items.compactMap { $0["id"] as? String })
-            try await DesktopQuestionControl.steer(app, thread:id, text:entry.text, hasAttachment:entry.hasImage, queuePosition:position) {
+            try await DesktopQuestionControl.steer(app, thread:id, text:entry.previewText, hasAttachment:entry.hasImage, queuePosition:position) {
                 try await selected()
                 guard try entry.position(in:self.index.queue(id)) == position else { throw issue }
             }

@@ -10,7 +10,10 @@ struct RemoteCodexChecks {
 
     @MainActor
     static func main() async throws {
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        // SQLite opens the history with NOFOLLOW. /var is a symlink on macOS.
+        let physical = realpath(FileManager.default.temporaryDirectory.path, nil)!
+        defer { free(physical) }
+        let scratch = URL(fileURLWithPath:String(cString:physical)).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
         let files = try RemoteCodexContent.attachmentInputs([["name": "../../文档.txt", "data": "dGVzdA=="]], root: scratch)
