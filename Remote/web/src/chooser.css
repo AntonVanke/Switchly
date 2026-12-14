@@ -23,8 +23,6 @@
 .levelStrip button{position:relative;min-height:38px;border-radius:8px;font-weight:500;font-size:14px}
 .levelStrip button[aria-pressed=true]{color:var(--onAccent);background:var(--accent);font-weight:650}
 .levelStrip button[aria-pressed=false]+button[aria-pressed=false]:before{content:"";position:absolute;border-left:1px solid var(--edge);left:-1px;top:8px;bottom:8px}
-.levelMore{min-height:30px;font-size:13px;font-weight:450;color:var(--mid);--is:14px;gap:3px}
-.levelMore[aria-expanded=true] svg{transform:rotate(180deg)}
 .fastMode{margin-top:26px;height:50px;justify-content:flex-start}
 .fastMode[aria-checked=false] .speedToggle{background:color-mix(in srgb,var(--dim) 60%,var(--card))}
 @media(max-height:630px){.modelSettings h4,.fastMode{margin-top:12px}.modelOption,.moreModels{height:42px}}
@@ -82,3 +80,7 @@ dialog.photoEditor[open]{display:flex;flex-direction:column;position:fixed;inset
 .insertText input{max-width:26%;min-width:0;accent-color:#54d7bf}
 .insertText .ic{height:38px;width:38px;color:#191a1b;background:#54d7bf}
 .editorTools .spread button{min-width:0;flex:1}
+.modelSource{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;font-size:13px;min-height:32px}
+.modelSource span{color:var(--mid)}
+.modelSource strong{font-weight:550;overflow-wrap:anywhere}
+.modelSource button{margin-left:auto}

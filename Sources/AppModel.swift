@@ -268,6 +268,13 @@ final class AppModel: ObservableObject {
 
     private var authorizedIDs: Set<Int> { Set(slots.filter(\.hasAuthorization).map(\.id)) }
 
+    var remoteAccountIssue: String? {
+        guard let id = currentSlot, let record = state.accounts[id] else { return nil }
+        if slots.first(where: { $0.id == id })?.authorizationExpired == true { return "当前账号授权失效，请重新授权或切换账号" }
+        guard AccountRecommendation.currentIsExhausted(record, at: .now) else { return nil }
+        return record.spendRestricted == true ? "当前工作区用量受限" : "当前账号额度已用尽，可等待重置或切换账号"
+    }
+
     private func automaticDestination(from id: Int, at now: Date) -> AccountRecommendation? {
         AccountRecommendation.automatic(currentID: id, accounts: state.accounts, authorized: authorizedIDs, at: now)
     }

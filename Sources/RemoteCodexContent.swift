@@ -84,11 +84,39 @@ enum RemoteCodexContent {
         }
     }
 
-    static func atCapacity(_ error: Object) -> Bool {
-        let info = error["codexErrorInfo"] as? String ?? error["codex_error_info"] as? String
-        let message = (error["message"] as? String ?? "").lowercased()
-        return info == "serverOverloaded" || info == "server_overloaded" ||
-            message.contains("model is at capacity") || message.contains("server_overloaded")
+    enum SubmissionIssue: Sendable {
+        case quota, capacity, login
+
+        var message: String {
+            switch self {
+            case .quota: "本轮账号额度已用尽，请切换账号或等待额度重置"
+            case .capacity: "当前模型繁忙"
+            case .login: "桌面登录已失效，请在 Mac 重新登录"
+            }
+        }
+    }
+
+    static func submissionIssue(_ error: Object) -> SubmissionIssue? {
+        let info = error["codexErrorInfo"] ?? error["codex_error_info"]
+        let codes = [info, error["code"], error["type"]].compactMap { $0 as? String }
+            .map { $0.lowercased().replacingOccurrences(of: "_", with: "") }
+        let text = clip(error["message"], 4096).lowercased()
+        if codes.contains(where: { ["usagelimitexceeded", "insufficientquota", "quotaexceeded"].contains($0) }) ||
+            text.contains("usage_limit_exceeded") || text.contains("insufficient_quota") ||
+            text.contains("hit your usage limit") || text.contains("exceeded your current quota") {
+            return .quota
+        }
+        if codes.contains("tokenrevoked") || codes.contains("invalidgrant") { return .login }
+        if codes.contains("serveroverloaded") || text.contains("model is at capacity") || text.contains("server_overloaded") {
+            return .capacity
+        }
+        return nil
+    }
+
+    static func failureMessage(_ error: Object) -> String {
+        if let issue = submissionIssue(error) { return issue.message }
+        let message = clip(error["message"], 1200)
+        return message.isEmpty ? "任务执行失败" : message
     }
 
     static func state(_ thread: Object, latestTurn: Object? = nil) -> String {

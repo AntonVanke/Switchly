@@ -12,7 +12,10 @@ struct RemoteComposerWindowChecks {
     static let draft = "桌面 123 🚀\n\n保留此行  "
 
     @MainActor static func main() async throws {
-        guard CommandLine.arguments.count == 2 else { throw RemoteCodexError.detail("Expected Electron executable") }
+        let modesOnly = CommandLine.arguments.last == "--modes-only"
+        guard CommandLine.arguments.count == (modesOnly ? 3 : 2) else {
+            throw RemoteCodexError.detail("Expected Electron executable [--modes-only]")
+        }
         let physical = realpath(FileManager.default.temporaryDirectory.path, nil)!
         defer { free(physical) }
         let home = URL(fileURLWithPath:String(cString:physical)).appendingPathComponent(UUID().uuidString)
@@ -41,16 +44,49 @@ struct RemoteComposerWindowChecks {
         <div role="group" class="ComposerLayoutBody-test">
           <div id="draft" class="ProseMirror" role="textbox" aria-multiline="true" contenteditable>\(draft)</div>
           <button class="h-token-button-composer">添加文件等内容</button>
-          <button aria-haspopup="menu" class="h-token-button-composer">GPT-6.3 Astra   持续</button>
+          <button id="picker" aria-haspopup="menu" aria-expanded="false" class="h-token-button-composer"
+            onclick="showMenu(options.hidden)">GPT-6.3 Astra   持续</button>
+          <button id="project" class="h-token-button-composer" hidden>GPT20X</button>
           <button id="attachment" hidden>移除图片</button>
           <button class="size-token-button-composer" id="submit">发送</button>
         </div></main>
         <aside><button onclick="mode('跟随')">queue</button><button onclick="mode('引导')">steer</button>
           <button onclick="mode('发送')">send</button><button onclick="attachment.hidden=false">attach</button>
           <button onclick="attachment.hidden=true">detach</button>
+          <button onclick="location.hash='/';project.hidden=false">new-project</button>
         </aside>
+        <div id="options" role="menu" hidden>
+          <div id="levels">
+            <button role="menuitem" onclick="levels.hidden=true;models.hidden=false">选择模型</button>
+            <button role="menuitem" class="SliderKeyboardControl-test" id="slider">推理强度</button>
+            <button role="menuitem" onclick="updateDepth(6);showMenu(false)">持续</button>
+            <button role="menuitem" id="speed" onclick="toggleSpeed()">启用快速模式</button>
+          </div>
+          <div id="models" hidden>
+            <button role="menuitem" onclick="switchTo('GPT-6.2 Sol')">GPT-6.2 Sol</button>
+            <button role="menuitem" onclick="switchTo('GPT-6.3 Astra')">GPT-6.3 Astra</button>
+          </div>
+        </div>
         <script>
         const input=document.querySelector('#draft'),submit=document.querySelector('#submit')
+        const depths=['低','中','高','超高','最大','Ultra','持续']
+        let model='GPT-6.3 Astra',depth=6,fast=false
+        function showMenu(show) {
+          picker.setAttribute('aria-expanded',String(show))
+          options.hidden=!show; levels.hidden=false; models.hidden=true
+        }
+        function switchTo(name) { model=name; updateDepth(1); showMenu(false) }
+        function updateDepth(position) {
+          depth=position
+          picker.textContent=model+' · '+depths[depth]+(fast?' 快速':'')
+        }
+        function toggleSpeed() {
+          fast=!fast; speed.textContent=fast?'启用标准模式':'启用快速模式'
+          updateDepth(depth); showMenu(false)
+        }
+        slider.onkeydown=e=>{
+          if(e.key==='ArrowLeft'||e.key==='ArrowRight') updateDepth(depth+(e.key==='ArrowRight'?1:-1))
+        }
         let count=0
         function mode(title){submit.textContent=title}
         function navigateQA(){document.title='switched';location.hash='/local/\(other)'}
@@ -116,6 +152,68 @@ struct RemoteComposerWindowChecks {
                 try C.press(node, issue:name)
                 try await Task.sleep(for:.milliseconds(140))
             }
+            let astra = "gpt-6.3-astra", sol = "gpt-6.2-sol"
+            let catalog: [RemoteModelOptions.Object] = [
+                ["id":astra,"name":"GPT-6.3-Astra","depths":["max","ultra","persistent"],"fast":true],
+                ["id":sol,"name":"GPT-6.2-Sol","depths":["medium","high"],"fast":true]
+            ]
+            func change(_ target: C.Composer, _ model: String, _ depth: String, fast: Bool? = nil) async throws {
+                var params: RemoteModelOptions.Object = ["model":model, "depth":depth]
+                params["fast"] = fast
+                let requested = try RemoteModelOptions.Choice(params,models:catalog)!
+                let result = try await target.switchModel(requested,models:catalog) {}
+                precondition(result["model"] as? String == model && result["depth"] as? String == depth)
+                if let fast { precondition(result["fast"] as? Bool == fast) }
+                precondition(value() == draft && title() == "ready")
+                precondition(C.search(web,key:"AXButtonSearchKey",text:"移除图片").count == 1)
+            }
+            precondition(RemoteModelOptions.selection("GPT-6.3 Astra disabled",models:catalog) == nil)
+            precondition(RemoteModelOptions.selection("GPT-6.3 Astra Extra high",models:catalog)?["depth"] as? String == "xhigh")
+            precondition(RemoteModelOptions.selection("GPT-6.3 Astra 持续",models:catalog+catalog) == nil)
+            precondition(C.currentModel(app,home:home,models:catalog,thread:other) == nil)
+            precondition(C.currentModel(app,home:home,models:catalog,thread:thread)?["depth"] as? String == "persistent")
+            precondition(C.matchingComposer(app,home:home,thread:nil,project:nil) == nil)
+            try await mode("attach")
+            let open = C.search(web,key:"AXButtonSearchKey",text:"GPT-6.3").first!
+            let request = try RemoteModelOptions.Choice(["model":sol,"depth":"high"],models:catalog)!
+            try C.press(open, issue:"fixture picker")
+            try await Task.sleep(for:.milliseconds(150))
+            do {
+                _ = try await editor.switchModel(request,models:catalog) {}
+                preconditionFailure("preexisting Mac menu was changed")
+            } catch RemoteCodexError.detail(let message) { precondition(message.contains("菜单")) }
+            precondition(C.attribute(open,kAXExpandedAttribute) == true)
+            try C.press(open, issue:"fixture picker")
+            try await Task.sleep(for:.milliseconds(150))
+            do {
+                _ = try await editor.switchModel(request,models:catalog) {
+                    if C.attribute(open,kAXExpandedAttribute) == true { throw RemoteCodexError.disconnected }
+                }
+                preconditionFailure("revoked picker operation")
+            } catch RemoteCodexError.disconnected {}
+            try await Task.sleep(for:.milliseconds(150))
+            precondition(C.attribute(open,kAXExpandedAttribute) == false)
+            precondition(C.currentModel(app,home:home,models:catalog)?["depth"] as? String == "persistent")
+            try await change(editor,astra,"ultra")
+            try await change(editor,astra,"max")
+            try await change(editor,sol,"high",fast:true)
+            precondition(C.currentModel(app,home:home,models:catalog)?["model"] as? String == sol)
+            try await change(editor,astra,"persistent",fast:false)
+            print("Model menu, slider, Persistent, speed, thread isolation and unchanged draft with attachment passed")
+            if modesOnly {
+                let update = "UPDATE settings SET value='\"/\"' WHERE key='desktop-last-route-v1'"
+                precondition(sqlite3_exec(db,update,nil,nil,nil) == SQLITE_OK)
+                precondition(C.matchingComposer(app,home:home,thread:nil,project:nil) == nil)
+                try await mode("new-project")
+                precondition(C.currentModel(app,home:home,models:catalog,thread:thread) == nil)
+                precondition(C.currentModel(app,home:home,models:catalog)?["depth"] as? String == "persistent")
+                precondition(C.matchingComposer(app,home:home,thread:nil,project:"wrong") == nil)
+                let new = try await C.select(app,home:home,thread:nil,project:"GPT20X") {}
+                try await change(new,sol,"medium")
+                print("Matching new project reused without navigation or submission")
+                return
+            }
+            try await mode("detach")
             var recovered = [String]()
             let choice = try RemoteModelOptions.Choice(["model":"astra","depth":"persistent"],models:[
                 ["id":"astra","name":"GPT-6.3-Astra","depths":["persistent"]]

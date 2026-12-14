@@ -28,6 +28,7 @@ struct RemoteCodexChecks {
         try await uploadFixture(scratch)
         try groupedReplies()
         try terminalQuestions()
+        try retryScope()
         try await activitySummary(scratch)
         try await desktopFixture(scratch, active: false)
         try await desktopFixture(scratch, active: true)
@@ -204,6 +205,52 @@ struct RemoteCodexChecks {
         }
     }
 
+    static func retryScope() throws {
+        typealias Content = RemoteCodexContent
+        let capacity: Object = ["message":"Selected model is at capacity. Please try a different model."]
+        let quota: Object = ["codex_error_info":"usage_limit_exceeded", "message":"private details"]
+        precondition(Content.submissionIssue(capacity) == .capacity)
+        precondition(Content.submissionIssue(["codexErrorInfo":"serverOverloaded"]) == .capacity)
+        precondition(Content.submissionIssue(["codexErrorInfo":"usageLimitExceeded", "message":capacity["message"]!]) == .quota)
+        precondition(Content.submissionIssue(["code":"insufficient_quota"]) == .quota)
+        precondition(Content.submissionIssue(["message":"429 Too Many Requests"]) == nil)
+        precondition(Content.submissionIssue(["message":"401 Unauthorized"]) == nil)
+        precondition(Content.submissionIssue(["code":"token_revoked"]) == .login)
+        var timeline = DesktopTimeline()
+        func record(_ type: String, _ id: String = turn, _ error: Object? = nil, age: Double = 0) throws {
+            var payload: Object = ["type":type, "turn_id":id]
+            payload["error"] = error
+            let row: Object = ["type":"event_msg", "payload":payload, "timestamp":Date().timeIntervalSince1970 - age]
+            timeline.consume(try JSONSerialization.data(withJSONObject:row), end:timeline.revision + 1)
+        }
+        try record("task_started")
+        try record("stream_error", "other", capacity)
+        precondition(timeline.pauseReason == nil && timeline.state == "running")
+        try record("stream_error", turn, capacity, age: 120)
+        precondition(!timeline.modelBusy && timeline.pauseReason == nil)
+        try record("stream_error", turn, capacity)
+        precondition(timeline.modelBusy && timeline.pauseReason != nil)
+        timeline.expireRetry(at: Date().addingTimeInterval(120))
+        precondition(!timeline.modelBusy && timeline.pauseReason == nil)
+        try record("stream_error", turn, capacity)
+        try record("item_started")
+        precondition(timeline.pauseReason == nil && timeline.state == "running")
+        try record("stream_error", turn, quota)
+        precondition(!timeline.modelBusy && timeline.pauseReason?.contains("额度") == true)
+        try record("task_complete", turn, quota)
+        precondition(!timeline.open && timeline.pauseReason == nil && timeline.failureMessage?.contains("额度") == true)
+        precondition(timeline.failureMessage?.contains("private") == false)
+        try record("task_started", "next")
+        precondition(timeline.failureMessage == nil)
+        try record("stream_error", "next", capacity)
+        timeline.reconcile([turn, "failed", "", "", #"{"codexErrorInfo":"usageLimitExceeded"}"#])
+        precondition(timeline.open && timeline.modelBusy)
+        timeline.reconcile(["next", "failed", "", "", #"{"codexErrorInfo":"usageLimitExceeded"}"#])
+        precondition(!timeline.open && !timeline.modelBusy && timeline.pauseReason == nil)
+        precondition(timeline.failureMessage?.contains("额度") == true)
+        print("Turn-scoped retry, stale retry, recovery and quota classification checks passed")
+    }
+
     @MainActor private static func activitySummary(_ root: URL) async throws {
         let folder = root.appendingPathComponent("status")
         let sessions = folder.appendingPathComponent("sessions")
@@ -222,7 +269,7 @@ struct RemoteCodexChecks {
         let state = "state_5.sqlite", history = DesktopIndex.history
         execute(state, "CREATE TABLE threads(id,rollout_path,originator,thread_source,archived)")
         execute(history, """
-            CREATE TABLE thread_turns(thread_id,turn_id,rollout_ordinal,status);
+            CREATE TABLE thread_turns(thread_id,turn_id,rollout_ordinal,status,started_at,duration_ms,error_json);
             CREATE TABLE thread_items(thread_id,turn_id,rollout_ordinal,item_type,item_id,item_json);
             """)
         let alias = UUID().uuidString
@@ -235,10 +282,10 @@ struct RemoteCodexChecks {
                 INSERT INTO threads VALUES('\(id)','\(files[i].path.replacingOccurrences(of:"'", with:"''"))',
                   'Codex Desktop','\(i == 2 ? "subagent" : "user")',\(i == 3 ? 1 : 0))
                 """)
-            execute(history, "INSERT INTO thread_turns VALUES('\(i == 0 ? alias : id)','\(turn)',1,'inProgress')")
+            execute(history, "INSERT INTO thread_turns VALUES('\(i == 0 ? alias : id)','\(turn)',1,'inProgress',1,NULL,NULL)")
             try event("task_started").write(to: files[i])
         }
-        execute(history, "INSERT INTO thread_turns VALUES('\(names[4])','closed',2,'completed')")
+        execute(history, "INSERT INTO thread_turns VALUES('\(names[4])','closed',2,'completed',1,10,NULL)")
         let monitor = DesktopMonitor(home: folder)
         func verify(_ expected: DesktopActivity) async {
             let summary = await monitor.activity()
@@ -276,8 +323,22 @@ struct RemoteCodexChecks {
         precondition(DesktopIndex(home:folder).activeQuestions(alias).isEmpty)
         execute(state, "UPDATE threads SET archived=1 WHERE id='\(names[1])'")
         await verify(.init(executing: 1))
-        execute(history, "UPDATE thread_turns SET status='completed' WHERE thread_id='\(alias)'")
+        let retry: Object = ["type":"stream_error", "turn_id":turn, "codex_error_info":"server_overloaded"]
+        try output.write(contentsOf: JSONSerialization.data(withJSONObject: ["type":"event_msg","payload":retry]) + [10])
+        let busy = await monitor.timeline(thread)
+        precondition(busy?.modelBusy == true)
+        execute(history, """
+            UPDATE thread_turns SET status='failed', error_json='{"codexErrorInfo":"usageLimitExceeded"}'
+            WHERE thread_id='\(alias)'
+            """)
+        let ended = await monitor.timeline(thread)
+        precondition(ended?.state == "failed" && ended?.pauseReason == nil && ended?.failureMessage?.contains("额度") == true)
         await verify(.init())
+        let replacement = sessions.appendingPathComponent("rollout-resumed-\(thread).jsonl")
+        try event("task_started").write(to: replacement)
+        execute(state, "UPDATE threads SET rollout_path='\(replacement.path.replacingOccurrences(of:"'", with:"''"))' WHERE id='\(thread)'")
+        let resumed = await monitor.timeline(thread)
+        precondition(resumed?.open == true && resumed?.pauseReason == nil && resumed?.failureMessage == nil)
         print("Read-only activity checks passed: running, waiting, resume IDs, partial logs, large results, archives and completion.")
     }
 
@@ -368,6 +429,22 @@ struct RemoteCodexChecks {
             let index = try await call("threads")
             precondition((index["threads"] as? [Object])?.first?["state"] as? String == "idle")
             precondition(!bridge.hasStandaloneWork && bridge.cards.isEmpty)
+            database("logs_2.sqlite", """
+                CREATE TABLE logs(ts,ts_nanos,id,thread_id,target,feedback_log_body);
+                INSERT INTO logs VALUES(unixepoch(),0,1,'another','codex_core::responses_retry','server_overloaded');
+                """)
+            bridge.desktopTasksEnabled = true
+            let options = try await bridge.handle(["method":"options"])
+            precondition((options["blockedReason"] as? String)?.contains("繁忙") != true)
+            try handle.write(contentsOf: line("task_started"))
+            let failure: Object = ["type":"task_complete", "turn_id":turn,
+                                   "error":["codex_error_info":"usage_limit_exceeded", "message":"private details"]]
+            try handle.write(contentsOf: JSONSerialization.data(withJSONObject: ["type":"event_msg","payload":failure]) + [10])
+            let failed = try await call("thread")
+            let detail = (failed["items"] as? [Object])?.last
+            precondition(failed["state"] as? String == "failed" && failed["modelBusy"] == nil)
+            precondition((failed["blockedReason"] as? String)?.contains("繁忙") != true)
+            precondition(detail?["kind"] as? String == "error" && (detail?["text"] as? String)?.contains("额度") == true)
         }
         let replies = try RemoteCodexContent.replies(questions: [q], answers: ["0": ["手机"]])
         let reply = try RemoteCodexContent.replyText(call: "call_fixture", replies: replies)

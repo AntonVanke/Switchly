@@ -214,7 +214,13 @@ struct DesktopTimeline: Sendable {
     var startedAt: Double?
     var durationMs: Int?
     var open = false
-    private(set) var modelBusy = false
+    private var retry: (issue: RemoteCodexContent.SubmissionIssue, expires: Date)?
+    private(set) var failureMessage: String?
+    var modelBusy: Bool { retry?.issue == .capacity && pauseReason != nil }
+    var pauseReason: String? {
+        guard open, state == "reconnecting", questions.isEmpty, let retry else { return nil }
+        return retry.issue == .capacity ? "当前模型繁忙，Mac 正在重试" : retry.issue.message
+    }
     var revision: UInt64 = 0
     private var rows: [(String, Data)] = []
     private(set) var questions = Set<String>()
@@ -230,7 +236,37 @@ struct DesktopTimeline: Sendable {
         questions = pending
     }
 
-    mutating func consume(_ line: Data, end: UInt64, statusOnly: Bool = false) {
+    mutating func expireRetry(at now: Date = .now) {
+        if let retry, retry.expires <= now { self.retry = nil }
+    }
+
+    mutating func reconcile(_ latest: [String]) {
+        guard turn == nil || turn == latest[0] else { return }
+        startedAt = startedAt ?? Double(latest[2])
+        let missing = turn == nil
+        turn = latest[0]
+        if missing || (open && latest[1] != "inProgress") {
+            durationMs = Int(latest[3])
+            open = latest[1] == "inProgress"
+            switch latest[1] {
+            case "completed": state = "idle"
+            case "failed": state = "failed"
+            case "interrupted": state = "paused"
+            case "inProgress": state = "running"
+            default: break
+            }
+            if !open {
+                retry = nil
+                questions.removeAll()
+            }
+        }
+        if state == "failed" || state == "paused", failureMessage == nil, !latest[4].isEmpty,
+           let error = try? JSONSerialization.jsonObject(with: Data(latest[4].utf8)) as? Object {
+            failureMessage = RemoteCodexContent.failureMessage(error)
+        }
+    }
+
+    mutating func consume(_ line: Data, end: UInt64, statusOnly: Bool = false, modified: Date = .now) {
         guard line.range(of: Data("\"event_msg\"".utf8)) != nil || line.range(of: Data("\"turn_context\"".utf8)) != nil,
               let record = (try? JSONSerialization.jsonObject(with: line)) as? Object,
               let event = record["payload"] as? Object else { return }
@@ -250,7 +286,8 @@ struct DesktopTimeline: Sendable {
         let tid = event["turn_id"] as? String
         switch type {
         case "task_started":
-            modelBusy = false
+            retry = nil
+            failureMessage = nil
             turn = tid
             startedAt = RemoteTaskClock.seconds(event["started_at"]) ?? RemoteTaskClock.seconds(record["timestamp"])
             durationMs = nil
@@ -259,7 +296,8 @@ struct DesktopTimeline: Sendable {
             questions.removeAll()
         case "turn_aborted", "task_complete":
             if let turn, let tid, turn != tid { return }
-            modelBusy = false
+            retry = nil
+            failureMessage = (event["error"] as? Object).map(RemoteCodexContent.failureMessage)
             turn = tid ?? turn
             startedAt = RemoteTaskClock.seconds(event["started_at"]) ?? startedAt
             durationMs = event["duration_ms"] as? Int ?? RemoteTaskClock.elapsed(startedAt,
@@ -268,21 +306,30 @@ struct DesktopTimeline: Sendable {
             questions.removeAll()
             state = type == "turn_aborted" ? "paused" : event["error"] is Object ? "failed" : "idle"
         case "stream_error" where open:
-            guard tid == nil || turn == tid else { return }
-            modelBusy = RemoteCodexContent.atCapacity(event["error"] as? Object ?? event)
+            guard let turn, tid == nil || turn == tid else { return }
+            // Retry evidence belongs to this turn only. A silent or exited desktop must not lock it indefinitely.
+            let timestamp = RemoteTaskClock.seconds(record["timestamp"]) ?? modified.timeIntervalSince1970
+            let expires = Date(timeIntervalSince1970: min(timestamp, modified.timeIntervalSince1970) + 60)
+            retry = RemoteCodexContent.submissionIssue(event["error"] as? Object ?? event).map { ($0, expires) }
+            expireRetry()
             state = "reconnecting"
+        case "item_started" where open && state == "reconnecting":
+            guard tid == nil || turn == tid else { return }
+            retry = nil
+            state = "running"
         case "item_completed":
             guard let item = event["item"] as? Object, let kind = item["type"] as? String,
                   let id = item["id"] as? String else { return }
             if let tid, turn != tid {
                 turn = tid
+                failureMessage = nil
                 startedAt = nil
                 durationMs = nil
                 open = true
                 questions.removeAll()
             }
             if open {
-                modelBusy = false
+                retry = nil
                 state = kind == "Reasoning" ? "thinking" : "running"
             }
             if statusOnly && kind != "UserMessage" && kind != "AgentMessage" { return }
@@ -434,21 +481,11 @@ actor DesktopMonitor {
             var start = data.startIndex
             while let end = data[start...].firstIndex(of: 10) {
                 offset = base + UInt64(end + 1)
-                if !skipLine { timeline.consume(data[start..<end], end: offset, statusOnly: activity != nil) }
+                if !skipLine { timeline.consume(data[start..<end], end: offset, statusOnly: activity != nil, modified: date) }
                 skipLine = false
                 start = end + 1
             }
         }
-    }
-
-    private var checkedAt = Date.distantPast
-    private var pause: String?
-    func pauseReason(fresh: Bool = false) -> String? {
-        if fresh || checkedAt.timeIntervalSinceNow < -2 {
-            pause = DesktopIndex(home: home).pauseReason()
-            checkedAt = Date()
-        }
-        return pause
     }
 
     private var readers: [String: Reader] = [:]
@@ -486,36 +523,30 @@ actor DesktopMonitor {
 
     func clearActivity() { activityReaders.removeAll() }
 
-    func timeline(_ id: String) -> DesktopTimeline? {
-        if readers[id] == nil {
-            guard let file = DesktopIndex(home: home).file(id) else { return nil }
-            readers[id] = Reader(file: file)
+    func timeline(_ id: String, refreshPath: Bool = true) -> DesktopTimeline? {
+        // Resuming can replace the rollout while the old file still exists.
+        if refreshPath || readers[id] == nil {
+            guard let file = DesktopIndex(home: home).file(id) else {
+                readers[id] = nil
+                return nil
+            }
+            if readers[id]?.file != file { readers[id] = Reader(file: file) }
         }
         do { try readers[id]?.update() } catch { readers[id] = nil }
-        guard var timeline = readers[id]?.timeline else { return nil }
-        if let latest = DesktopIndex(home: home).latest(id), timeline.turn == nil || timeline.turn == latest[0] {
-            timeline.startedAt = timeline.startedAt ?? Double(latest[2])
-            let missing = timeline.turn == nil
-            timeline.turn = latest[0]
-            if missing || (timeline.open && latest[1] != "inProgress") {
-                timeline.durationMs = Int(latest[3])
-                timeline.open = latest[1] == "inProgress"
-                switch latest[1] {
-                case "completed": timeline.state = "idle"
-                case "failed": timeline.state = "failed"
-                case "interrupted": timeline.state = "paused"
-                case "inProgress": timeline.state = "running"
-                default: break
-                }
-            }
-        }
+        guard let reader = readers[id] else { return nil }
+        var timeline = reader.timeline
+        timeline.expireRetry()
+        let name = reader.file.deletingPathExtension().lastPathComponent
+        let suffix = String(name.suffix(36))
+        let historyID = name.hasSuffix("-" + id + "_" + suffix) && UUID(uuidString: suffix) != nil ? suffix : id
+        if let latest = DesktopIndex(home: home).latest(historyID) { timeline.reconcile(latest) }
         return timeline
     }
 
     func watch(_ ids: Set<String>) -> [String: DesktopTimeline] {
         readers = readers.filter { ids.contains($0.key) }
         var result = [String:DesktopTimeline]()
-        for id in ids { result[id] = timeline(id) }
+        for id in ids { result[id] = timeline(id, refreshPath: false) }
         return result
     }
 
@@ -528,14 +559,19 @@ extension DesktopProjects {
         return UUID(uuidString: String(path.dropFirst(7)))?.uuidString.lowercased()
     }
 
-    static func route(home: URL) -> String? {
+    static func ownerScope(home: URL) -> String? {
         let db = DesktopIndex(home: home)
         let query = "SELECT value FROM settings WHERE scope='global' AND key='electron-renderer-content-owner'"
         guard let value = db.rows(DesktopIndex.settings, query).first?.first,
-              let owner = try? JSONDecoder().decode(String.self, from: Data(value.utf8)),
-              let route = db.rows(DesktopIndex.settings,
+              let owner = try? JSONDecoder().decode(String.self, from: Data(value.utf8)), !owner.isEmpty else { return nil }
+        return "electron-owner-atoms:" + owner
+    }
+
+    static func route(home: URL) -> String? {
+        guard let scope = ownerScope(home: home),
+              let route = DesktopIndex(home: home).rows(DesktopIndex.settings,
                 "SELECT value FROM settings WHERE scope=? AND key='desktop-last-route-v1'",
-                "electron-owner-atoms:" + owner).first?.first,
+                scope).first?.first,
               let json = try? JSONSerialization.jsonObject(with: Data(route.utf8), options: .fragmentsAllowed),
               let path = (json as? String) ?? (json as? [String: Any])?["route"] as? String,
               let url = URLComponents(string: path), url.host == nil, url.scheme == nil,

@@ -437,6 +437,7 @@ private func checkDownloadRetries(in directory: URL) async throws {
         try await wait { !model.refreshing }
         try check(model.slots[1].state == .exhausted && browser.opens == 3, "Refresh updates independent quota without a browser")
 
+        try check(model.remoteAccountIssue == nil, "Another account cannot suspend phone conversations")
         try fm.removeItem(at: consent)
         browser.grantsConsent = false
         model.addAccount(using: .systemDefault)
@@ -501,6 +502,7 @@ private func checkDownloadRetries(in directory: URL) async throws {
         model.switchAccount(2)
         try await wait { !model.busy }
         try check(lifecycle.quits == 1 && model.notice?.contains("当前") == true, "The current account gives feedback without a redundant restart")
+        try check(model.remoteAccountIssue?.contains("额度已用尽") == true, "Phone reports exhausted quota on the active account")
         let formerLogin = FixtureAccount(user: "user-2").snapshot()
         try activeTask.prepare(source: formerLogin)
         let ticket = await handoff.capture(login: formerLogin, process: lifecycle.process!)
@@ -581,6 +583,7 @@ private func checkDownloadRetries(in directory: URL) async throws {
                   "No confirmation or recovery step may enqueue or start a message")
         try check(model.currentSlot == 10 && lifecycle.quits == 2 && lifecycle.launches == 2,
                   "Switch through the view model, verify the captured target, and reopen exactly once")
+        try check(model.remoteAccountIssue == nil, "Switching to an available account releases the previous quota notice")
         let savedCurrent = try store.load()
         try check(savedCurrent.profileID(for: 9) != nil, "Switching away must preserve the original login for return")
         model.switchAccount(9)

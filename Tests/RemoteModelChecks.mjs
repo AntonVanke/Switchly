@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {composerModel,modelDepths} from '../Remote/web/src/modelOptions.ts'
+import {composerModel,modelDepths,confirmedSelection} from '../Remote/web/src/modelOptions.ts'
 
 const model='gpt-6.3-astra'
 const depths=['low','medium','high','xhigh','max']
@@ -29,3 +29,17 @@ assert.equal(composerModel({...draft,model:'other'},history,[{...current,id:'oth
 assert.equal(history.depth,'persistent')
 assert.equal(draft.depth,'ultra')
 console.log('Persistent, Ultra, saved drafts and active desktop settings passed')
+
+const desktop={model,depth:'medium',fast:false,source:'composer'}
+assert.equal(composerModel({},history,[current],false,desktop).depth,'medium')
+assert.equal(composerModel({},undefined,[current],false,desktop).depth,'medium')
+assert.equal(composerModel({},history,[current],true,desktop).depth,'persistent')
+assert.equal(composerModel(draft,history,[current],false,desktop).depth,'ultra')
+assert.equal(composerModel({},undefined,[current],false).model,undefined)
+assert.deepEqual(confirmedSelection({model,depth:'medium'},{selection:desktop}),desktop)
+assert.equal(confirmedSelection(draft,{deferred:true}),undefined)
+for(const selection of [undefined,desktop,{...draft,source:'recent'},{...draft,source:'composer',fast:true},
+  {...draft,model:'other',source:'composer'}]){
+  assert.throws(()=>confirmedSelection(draft,{selection}),/核实/)
+}
+console.log('Live composer, current turn, pending choice and verified Mac confirmations passed')

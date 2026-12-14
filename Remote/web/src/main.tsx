@@ -3,7 +3,7 @@ import {createRoot} from 'react-dom/client'
 import {androidApp,installed,checkForUpdates,UpdateSheet,useAndroidUpdate,useTaskAlerts} from "./Android"
 import {ArrowLeftRight,Bell,Camera,Download,ChartNoAxesColumn,ChevronDown,CloudOff,Folder,ImageMinus,MessagesSquare,Monitor,Moon,SquarePen,RefreshCw,ScanLine,Settings2,Sun,Unlink,Wifi} from 'lucide-react'
 import {client} from './transport'
-import {type Accounts, type Draft, type Options, HistoryCache,useQuery,useThreads} from './data'
+import {type Accounts, type Draft, HistoryCache,useQuery,useThreads} from './data'
 import type {SendMode} from './sendMode'
 import {Problem,Row,Sheet,Segments,errorText} from './ui'
 import {Conversations,newSelection,type Selection} from './Conversations'
@@ -214,7 +214,6 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
   const users=useQuery<Accounts>('accounts',online,tab===1||tab===2?10000:60000)
   const threads=useThreads(online,target?.id)
   const selected=target?.id?threads.rows.find(t=>t.id===target.id):undefined
-  const options=useQuery<Options>('models',online&&!!target,0,60000)
   const account=users.value?.accounts.find(a=>a.current)
   const expiredCount=users.value?.accounts.filter(a=>a.authorizationExpired).length??0
   const remaining=account?.quotas['7d']?.remaining
@@ -321,7 +320,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
         <button className="foldNew" disabled={!online} onClick={()=>setShow('new')}><SquarePen/>新建对话</button>
       </div>}
       {target&&drafts.has(draftsKey)&&<div className="base chatScreen" inert={leaving}>
-        <Chat key={draftsKey} mode={mode} target={selected?{...selected,sentFrom:target.sentFrom}:target} cache={cache} options={options} online={online} back={back} open={open} refresh={()=>void threads.refresh()}
+        <Chat key={draftsKey} mode={mode} target={selected?{...selected,sentFrom:target.sentFrom}:target} cache={cache} accounts={()=>go(1)} online={online} back={back} open={open} refresh={()=>void threads.refresh()}
           usage={()=>go(2)} sessionUsage={users.value&&!!users.value.sessionUsage} sidebar={split?sidebar:undefined} toggleSidebar={toggleSidebar}
           host={host} connection={connection[status]} offline={disconnected&&!online} device={device}
           draft={drafts.get(draftsKey)!} change={changeDraft} draftError={draftIssues.get(draftsKey)}/>

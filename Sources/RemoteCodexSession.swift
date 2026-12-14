@@ -83,24 +83,4 @@ extension DesktopIndex {
             FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1
             """, thread).first
     }
-
-    // Return only a reason. Never export log bodies, identifiers or account data to the phone.
-    func pauseReason() -> String? {
-        let since = Int(rows(Self.history, """
-            SELECT max(completed_at) FROM thread_turns WHERE status='completed' AND final_agent_item_id IS NOT NULL
-            """).first?.first ?? "") ?? 0
-        let signal = rows("logs_2.sqlite", """
-            SELECT ts,CASE WHEN target='codex_core::responses_retry' THEN 'capacity' ELSE 'login' END
-            FROM logs WHERE ts>=\(since) AND (
-              (target='codex_core::responses_retry' AND (instr(feedback_log_body,'server_overloaded')>0
-                OR instr(feedback_log_body,'serverOverloaded')>0 OR instr(feedback_log_body,'model is at capacity')>0))
-              OR (target IN ('codex_models_manager::manager','codex_http_client::client','codex_core::client')
-                AND (instr(feedback_log_body,'token_revoked')>0 OR instr(feedback_log_body,'invalid_grant')>0
-                     OR instr(feedback_log_body,'401 Unauthorized')>0)))
-            ORDER BY ts DESC,ts_nanos DESC,id DESC LIMIT 1
-            """).first
-        guard let signal else { return nil }
-        if signal[1] == "login" { return "桌面登录状态异常，手机已暂停提交，请在 Mac 核对登录" }
-        return "模型服务繁忙，手机已暂停提交，等待桌面任务恢复"
-    }
 }

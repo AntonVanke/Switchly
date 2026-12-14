@@ -92,6 +92,7 @@ final class RemoteControl {
         codex.desktopAnswersEnabled = state.desktopAnswersEnabled
         state.desktopTasksEnabled = defaults.bool(forKey: "remoteDesktopTasks")
         codex.desktopTasksEnabled = state.desktopTasksEnabled
+        codex.accountIssue = { [weak model] in model?.remoteAccountIssue }
         codex.pressResume = { application, thread, verify in
             guard let process = try? DesktopProcess.current(pid: application.processIdentifier) else { return false }
             return DesktopResumeControl.press(in: process, threadID: thread, stillSelected: verify)
@@ -505,7 +506,7 @@ final class RemoteControl {
             var result = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             result["revision"] = dashboard.speedRevision
             return result
-        case "threads", "thread", "threadActions", "options", "servers", "goal", "send", "enqueue", "queued", "stop", "answer", "resource", "continueTask":
+        case "threads", "thread", "threadActions", "options", "setModel", "servers", "goal", "send", "enqueue", "queued", "stop", "answer", "resource", "continueTask":
             guard !model.isSwitching else {
                 throw RemoteFailure.message("正在切换账号")
             }

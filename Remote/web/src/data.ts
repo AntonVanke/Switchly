@@ -18,10 +18,11 @@ export type Item = {
 export type History = TaskTime & {
   items:Item[], partial?:boolean, gaps?:{before:string,cursor:string}[], state:Phase, modelBusy?:boolean, turnId?:string, cursor?:string, project?:string, revision?:string,
   model?:string, fast?:boolean, depth?:string, canQueue?:boolean, canSteer?:boolean, steerTurnId?:string, resumeTurnId?:string, queued?:string[]
-  lastTurnId?:string,blockedReason?:string,canStop?:boolean,sendReceipts?:boolean,queueItems?:{token:string,text:string,canSteer:boolean,canEdit:boolean,canReorder?:boolean,canCancel?:boolean,canStart?:boolean}[]
+  lastTurnId?:string,accountBlocked?:boolean,blockedReason?:string,canStop?:boolean,sendReceipts?:boolean,queueItems?:{token:string,text:string,canSteer:boolean,canEdit:boolean,canReorder?:boolean,canCancel?:boolean,canStart?:boolean}[]
 }
 export type Tool = {id:string,name:string,description?:string,category?:'app'|'skill'|'plugin'|'mcp',server?:string,action?:string}
-export type Options = {desktopOnly?:boolean,blockedReason?:string,sessionInactive?:boolean,plan?:boolean,models:{id:string, name:string, depths:string[], fast:boolean, isDefault?:boolean}[], tools?:Tool[]}
+export type DesktopSelection = {model:string,depth?:string,fast?:boolean,source:'composer'|'desktop'|'recent'}
+export type Options = {selection?:DesktopSelection,modelSwitch?:boolean,accountBlocked?:boolean,desktopOnly?:boolean,blockedReason?:string,sessionInactive?:boolean,plan?:boolean,models:{id:string, name:string, depths:string[], fast:boolean, isDefault?:boolean}[], tools?:Tool[]}
 export type Unit = '5h'|'7d'|'month'
 export type Account = {
   id:number, name:string, plan:string, current:boolean, authorized:boolean, authorizationExpired?:boolean, recommended:boolean, expiresAt?:number,
@@ -51,7 +52,8 @@ export function useQuery<T>(method:string, enabled:boolean, period = 0, cacheMs 
     const seq = ++serial.current
     setBusy(true)
     try {
-      const data:T = await (name==='models'?client.request('options',{modelsOnly:true}):client.request(name,threadId?{...params,threadId}:cwd?{...params,cwd}:params))
+      const args=threadId?{...params,threadId}:cwd?{...params,cwd}:params
+      const data:T = await (name==='models'?client.request('options',{...args,modelsOnly:true},8000):client.request(name,args))
       if(seq === serial.current){ setValue(data); fetched.current=Date.now(); setError('') }
       return data
     } catch(e) {
@@ -71,7 +73,12 @@ export function useQuery<T>(method:string, enabled:boolean, period = 0, cacheMs 
     const id = setTimeout(()=>{if (!document.hidden) void run()}, period)
     return () => clearTimeout(id)
   },[period, enabled, busy, run])
-  return {value, error, busy, run}
+  const accept=(next:T)=>{
+    serial.current++
+    fetched.current=Date.now()
+    setValue(next);setBusy(false);setError('')
+  }
+  return {value, error, busy, run, accept}
 }
 
 function merge<T extends {id:string}>(prior:T[], next:T[]) {

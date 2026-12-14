@@ -37,9 +37,9 @@ export function errorText(e: unknown) {
   return e instanceof Error ? e.message : '未能完成操作'
 }
 
-export function Problem({message, retry}: {message: string, retry?: () => void}) {
+export function Problem({message, retry, action='重试'}: {message: string, retry?: () => void, action?:string}) {
   return <div role="alert" className="notice"><span className="grow">{message}</span>
-    {retry && <button className="link" onClick={retry}>重试</button>}</div>
+    {retry && <button className="link" onClick={retry}>{action}</button>}</div>
 }
 
 export function shortTime(unix: number) {

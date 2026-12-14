@@ -9,7 +9,7 @@ export function routeSend(mode:SendMode, active:boolean, canQueue:boolean, canSt
 }
 
 export function actionRoute(mode:SendMode,active:boolean,live?:History){
-  if(live?.blockedReason||live?.modelBusy)return 'unavailable'
+  if(live?.blockedReason||active&&live?.modelBusy)return 'unavailable'
   const turn=live?.turnId??live?.steerTurnId
   return routeSend(mode,active,!!live?.canQueue,!!turn&&!!(live?.canSteer??live?.turnId),!!live?.queued?.length)
 }
@@ -34,7 +34,11 @@ export function beginSend(draft:Draft,id:string,route:Route):Draft{
 
 export function updateSend(draft:Draft,id:string,patch?:Partial<Outgoing>):Draft{
   if(draft.outgoing?.id!==id)return draft
-  return {...draft,outgoing:patch?{...draft.outgoing,...patch}:undefined}
+  const sent=draft.outgoing
+  if(!patch&&sent.route==='send'&&sent.model&&sent.model===draft.model&&sent.depth===draft.depth&&sent.fast===draft.fast){
+    return {...draft,outgoing:undefined,model:undefined,depth:undefined,fast:undefined}
+  }
+  return {...draft,outgoing:patch?{...sent,...patch}:undefined}
 }
 
 export function restoreSend(draft:Draft):Draft{

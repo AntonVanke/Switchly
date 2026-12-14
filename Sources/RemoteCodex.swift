@@ -29,6 +29,7 @@ final class RemoteCodex {
     private(set) var cards = [String: Card]()
     var desktopAnswersEnabled = false
     var desktopTasksEnabled = false
+    var accountIssue: (() -> String?)?
     var pressResume: ((NSRunningApplication, String, () -> Bool) -> Bool)?
     var hasStandaloneWork: Bool { false }
 
@@ -69,33 +70,30 @@ final class RemoteCodex {
         case "resource": return try await resources.fetch(params)
         case "threads": return try await list(params)
         case "thread", "threadActions": return try await history(try thread(params), params, actionsOnly: method == "threadActions")
-        case "options":
-            var result: Object = ["models":RemoteModelOptions.models(home: home), "desktopOnly":true]
-            result["blockedReason"] = await blocked()
-            if DesktopQuestionControl.sessionIssue != nil { result["sessionInactive"] = true }
-            return result
+        case "options": return try await options(params)
         case "goal" where params["objective"] == nil:
             let id = try thread(params).id
             guard let row = index.rows("goals_1.sqlite", "SELECT objective,status FROM thread_goals WHERE thread_id=?", id).first else {
                 return [:]
             }
             return ["goal":["objective":row[0],"status":row[1]]]
-        case "send","enqueue","stop","continueTask","answer","queued":
+        case "setModel","send","enqueue","stop","continueTask","answer","queued":
             guard operation == nil else { throw RemoteCodexError.detail("Mac 正在处理另一项操作") }
             let ticket = epoch
             operation = ticket
             defer { operation = nil }
             let answer = method == "answer"
-            let stopping = method == "stop"
+            let settings = method == "setModel"
             guard let owner = DesktopOwner.current() else { throw RemoteCodexError.detail("请先在 Mac 打开 ChatGPT 和 Codex") }
             func validate() async throws {
                 try Task.checkCancellation()
-                if let reason = await blocked(answer: answer, allowStop: stopping, fresh: true) {
+                if let reason = blocked(answer: answer, submitting: method != "stop" && !settings) {
                     throw RemoteCodexError.detail(reason)
                 }
                 guard epoch == ticket, owner == DesktopOwner.current() else { throw RemoteCodexError.disconnected }
             }
             try await validate()
+            if settings { return try await setModel(params, owner: owner, validate: validate) }
             if method == "send" || method == "enqueue" {
                 do { return try await compose(method, params, owner: owner, validate: validate) }
                 catch RemoteCodexError.unconfirmed(let reason) { return ["unconfirmed":reason] }
@@ -106,15 +104,14 @@ final class RemoteCodex {
         }
     }
 
-    private func blocked(answer: Bool = false, allowStop: Bool = false, fresh: Bool = false) async -> String? {
+    private func blocked(answer: Bool = false, submitting: Bool = true) -> String? {
         guard answer ? desktopAnswersEnabled : desktopTasksEnabled else {
             return answer ? "请在 Mac 的「手机控制」允许操作桌面提问卡片" : "请在 Mac 的「手机控制」允许手机操作桌面对话"
         }
         if let issue = DesktopQuestionControl.sessionIssue { return issue }
         guard AXIsProcessTrusted() else { return "请在 Mac 的「隐私与安全性 → 辅助功能」允许 Switchly" }
         guard DesktopOwner.current() != nil else { return "请先在 Mac 打开 ChatGPT 和 Codex" }
-        if allowStop { return nil }
-        return await monitor.pauseReason(fresh: fresh)
+        return submitting ? accountIssue?() : nil
     }
 
     private func state(_ timeline: DesktopTimeline?) -> String {
@@ -141,7 +138,8 @@ final class RemoteCodex {
         guard !Task.isCancelled else { return }
         let before = observed
         observed = snapshots
-        for (id, fresh) in snapshots where before[id]?.revision != fresh.revision || state(before[id]) != state(fresh) {
+        for (id, fresh) in snapshots where before[id]?.revision != fresh.revision
+            || state(before[id]) != state(fresh) || before[id]?.pauseReason != fresh.pauseReason {
             versions[id] = nil
             var change: Object = ["event":"thread","threadId":id,"state":state(fresh),"refresh":true]
             change["turnId"] = fresh.open ? fresh.turn : nil
@@ -158,7 +156,7 @@ final class RemoteCodex {
     private func addClock(_ page: inout Object, _ timeline: DesktopTimeline?) {
         page["startedAt"] = timeline?.startedAt
         page["durationMs"] = timeline?.durationMs
-        if timeline?.modelBusy == true { page["modelBusy"] = true }
+        if timeline?.modelBusy == true, accountIssue?() == nil { page["modelBusy"] = true }
     }
 
     private func list(_ params: Object) async throws -> Object {
@@ -199,8 +197,12 @@ final class RemoteCodex {
         if first && !prefetch {
             addClock(&page, timeline)
             let active = timeline?.open == true ? timeline?.turn : nil
-            var reason = await blocked()
-            if timeline?.modelBusy == true { reason = "模型服务繁忙，手机已暂停提交，等待桌面任务恢复" }
+            var reason = blocked(submitting: false)
+            if reason == nil, let issue = accountIssue?() {
+                reason = issue
+                page["accountBlocked"] = true
+            }
+            reason = reason ?? timeline?.pauseReason
             if timeline?.turn == nil && reason == nil { reason = "等待 Mac 同步当前轮次" }
             page["blockedReason"] = reason
             page["turnId"] = active
@@ -210,8 +212,9 @@ final class RemoteCodex {
             page["canSteer"] = active != nil && reason == nil && current != "waiting"
             page["canStop"] = active != nil && desktopTasksEnabled && DesktopQuestionControl.sessionIssue == nil && AXIsProcessTrusted()
             page["sendReceipts"] = true
-            page["model"] = timeline?.model ?? row.model
-            page["depth"] = timeline?.depth ?? row.depth
+            let model = timeline?.model ?? row.model
+            page["model"] = model
+            page["depth"] = timeline?.depth ?? (model == row.model ? row.depth : nil)
             page["fast"] = timeline?.fast
             if current == "paused" || current == "failed" { page["resumeTurnId"] = timeline?.turn }
             let queue = index.queue(id)
@@ -223,7 +226,8 @@ final class RemoteCodex {
             page["queueItems"] = queue.map { $0.desktopSummary(active: active != nil && reason == nil) }
             if actionsOnly { return page }
         }
-        let stamp = "\(epoch)-\(timeline?.revision ?? 0)-\(try JSONSerialization.data(withJSONObject: page, options: .sortedKeys).hashValue)"
+        let failure = (current == "failed" || current == "paused") ? timeline?.failureMessage : nil
+        let stamp = "\(epoch)-\(timeline?.revision ?? 0)-\(failure?.hashValue ?? 0)-\(try JSONSerialization.data(withJSONObject: page, options: .sortedKeys).hashValue)"
         if first, !prefetch, params["revision"] as? String == stamp, versions[id] == stamp {
             return ["unchanged":true,"revision":stamp]
         }
@@ -249,10 +253,8 @@ final class RemoteCodex {
                 cards[key] = Card(thread:id, call:call, turn:turn, questions:questions)
                 items[index]["requestId"] = key
             }
-            if current == "failed", let latest = index.latest(id), latest[0] == timeline?.turn,
-               let error = try? JSONSerialization.jsonObject(with: Data(latest[4].utf8)) as? Object {
-                items.append(["id":"failure-" + latest[0], "kind":"error",
-                              "text":Content.atCapacity(error) ? "当前模型繁忙" : Content.clip(error["message"],1200)])
+            if let turn = timeline?.turn, let message = failure {
+                items.append(["id":"failure-" + turn, "kind":"error", "text":message])
             }
             versions[id] = stamp
             page["revision"] = stamp
@@ -289,6 +291,75 @@ final class RemoteCodex {
 }
 
 extension RemoteCodex {
+    private func options(_ params: Object) async throws -> Object {
+        let models = RemoteModelOptions.models(home: home)
+        var result: Object = ["models":models, "desktopOnly":true, "modelSwitch":true]
+        let access = blocked(submitting: false)
+        if let access { result["blockedReason"] = access }
+        else if let issue = accountIssue?() {
+            result["blockedReason"] = issue
+            result["accountBlocked"] = true
+        }
+        if DesktopQuestionControl.sessionIssue != nil { result["sessionInactive"] = true }
+        guard params["modelsOnly"] as? Bool == true, !models.isEmpty else { return result }
+        let row = params["threadId"] == nil ? nil : try thread(params)
+        if let row {
+            if await monitor.timeline(row.id)?.open == true || DesktopProjects.selected(home: home) != row.id { return result }
+        }
+        if access == nil, operation == nil, let app = try? DesktopOwner.current()?.application(),
+           var selection = DesktopQuestionControl.currentModel(app, home: home, models: models, thread: row?.id) {
+            selection["source"] = row == nil && DesktopProjects.selected(home: home) != nil ? "desktop" : "composer"
+            result["selection"] = selection
+        } else if row == nil {
+            result["selection"] = RemoteModelOptions.recent(home: home, models: models)
+        }
+        return result
+    }
+
+    private func setModel(_ params: Object, owner: DesktopOwner, validate: () async throws -> Void) async throws -> Object {
+        let models = RemoteModelOptions.models(home: home)
+        guard let choice = try RemoteModelOptions.Choice(params, models: models) else {
+            throw RemoteCodexError.detail("请选择模型")
+        }
+        let row = params["threadId"] == nil ? nil : try thread(params)
+        let project = try await projectName(params, row: row)
+        func current() async throws {
+            if let row {
+                guard let expected = params["lastTurnId"] as? String,
+                      let latest = await monitor.timeline(row.id), latest.turn == expected,
+                      !latest.open, index.queue(row.id).isEmpty else {
+                    throw RemoteCodexError.detail("桌面任务已变化，请核对最新进度")
+                }
+            }
+            try await validate()
+        }
+        try await current()
+        let app = try owner.application()
+        // Selecting on a phone must never navigate away from a different Mac draft.
+        guard app.isActive, !app.isHidden,
+              let composer = DesktopQuestionControl.matchingComposer(app, home: home, thread: row?.id, project: project) else {
+            return ["deferred":true]
+        }
+        var selection = try await composer.switchModel(choice, models: models) {
+            try await current()
+            guard app.isActive else { throw RemoteCodexError.detail("Mac 已切换窗口，请重新核对模型") }
+        }
+        selection["source"] = "composer"
+        return ["selection":selection]
+    }
+
+    private func projectName(_ params: Object, row: DesktopIndex.Thread?) async throws -> String? {
+        if row == nil, let cwd = params["cwd"] as? String, !cwd.isEmpty {
+            let available = await monitor.projects()
+            guard let key = available.roots[DesktopProjects.normalized(cwd)], let value = available.byID[key],
+                  Set(available.byID.values.filter { $0.name == value.name }.map(\.id)).count == 1 else {
+                throw RemoteCodexError.detail("请重新选择项目")
+            }
+            return value.name
+        }
+        return nil
+    }
+
     private func compose(_ method: String, _ params: Object, owner: DesktopOwner,
                          validate: () async throws -> Void) async throws -> Object {
         typealias Action = DesktopQuestionControl.Action
@@ -305,15 +376,7 @@ extension RemoteCodex {
         guard params["tool"] == nil, params["plan"] as? Bool != true else {
             throw RemoteCodexError.detail("请在 Mac 设置工具或计划模式后移除手机端标签")
         }
-        var project: String?
-        if row == nil, let cwd = params["cwd"] as? String, !cwd.isEmpty {
-            let available = await monitor.projects()
-            guard let key = available.roots[DesktopProjects.normalized(cwd)], let value = available.byID[key],
-                  Set(available.byID.values.filter { $0.name == value.name }.map(\.id)).count == 1 else {
-                throw RemoteCodexError.detail("请重新选择项目")
-            }
-            project = value.name
-        }
+        let project = try await projectName(params, row: row)
         let choice = action == .send ? try RemoteModelOptions.Choice(params, models: RemoteModelOptions.models(home: home)) : nil
         let prior: DesktopTimeline?
         if let row { prior = await monitor.timeline(row.id) } else { prior = nil }
@@ -330,8 +393,9 @@ extension RemoteCodex {
             guard let row else { return }
             guard index.file(row.id) != nil, let fresh = await monitor.timeline(row.id),
                   fresh.turn != nil, fresh.turn == prior?.turn, fresh.open == (action != .send),
-                  !fresh.modelBusy, !fresh.open || fresh.questions.isEmpty, index.queue(row.id).map(\.token) == queued,
+                  !fresh.open || fresh.questions.isEmpty, index.queue(row.id).map(\.token) == queued,
                   action != .send || queued.isEmpty else { throw stale }
+            if let reason = fresh.pauseReason { throw RemoteCodexError.detail(reason) }
         }
         try await current()
         let app = try owner.application()
@@ -409,8 +473,8 @@ extension RemoteCodex {
 
         func current() async throws {
             try await validate()
-            guard index.file(id) != nil, let fresh = await monitor.timeline(id), fresh.turn == turn, fresh.open == before.open,
-                  method == "stop" || !fresh.modelBusy else { throw issue }
+            guard index.file(id) != nil, let fresh = await monitor.timeline(id), fresh.turn == turn, fresh.open == before.open else { throw issue }
+            if method != "stop", let reason = fresh.pauseReason { throw RemoteCodexError.detail(reason) }
             if method == "answer" {
                 guard let card, fresh.questions.contains(card.call), cards[request]?.turn == turn else { throw issue }
             }

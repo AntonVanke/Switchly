@@ -18,6 +18,7 @@ import {DeliveryStatus,MessageQueue} from './SendControls'
 import {StructuredText} from './StructuredText'
 import {IconButton, Problem, Row, Sheet, errorText} from './ui'
 
+import {confirmedSelection,type Selection as ModelChoice} from './modelOptions'
 import {ModelChooser,modelLabel,composerModel} from './ModelChooser'
 import {PhotoEditor,photoTypes,useFileURL} from './PhotoEditor'
 import {PhotoPicker,Screenshot,useScreenshot} from './PhotoPicker'
@@ -85,8 +86,8 @@ function displayItems(items:Item[]){
 }
 
 type Props={mode:SendMode,online:boolean,offline:boolean, target:Selection, back:()=>void, draft:Draft, draftError?:string, change:ChangeDraft, open:(s:Selection)=>void, refresh:()=>void,
-  usage:()=>void,sessionUsage?:boolean,sidebar?:boolean,toggleSidebar:()=>void,host:string, connection:string, device:()=>void, cache:HistoryCache, options:ReturnType<typeof useQuery<Options>>}
-export function Chat({mode,online,offline,target,back,draft,draftError,change,open,refresh,cache,options,usage,sessionUsage,sidebar,toggleSidebar,host,connection,device}:Props){
+  usage:()=>void,sessionUsage?:boolean,sidebar?:boolean,toggleSidebar:()=>void,host:string, connection:string, device:()=>void, cache:HistoryCache, accounts:()=>void}
+export function Chat({mode,online,offline,target,back,draft,draftError,change,open,refresh,cache,accounts,usage,sessionUsage,sidebar,toggleSidebar,host,connection,device}:Props){
   const {id:threadId,cwd}=target
   const history=useHistory(threadId,online,cache)
   const project=history.data?.project??target.project
@@ -94,7 +95,14 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const {id:shotId,shot,setShot}=useScreenshot()
   const [editor,setEditor]=useState<{file:File,replace?:number}>()
   const [activityId,setActivityId]=useState<string>()
-  const [working,setWorking]=useState(false)
+  const [acting,setWorking]=useState(false)
+  const [switching,setSwitching]=useState(false)
+  const [switchError,setSwitchError]=useState('')
+  const working=acting||switching
+  const options=useQuery<Options>('models',online&&!switching,5000,0,threadId,cwd)
+  useEffect(()=>{
+    if(sheet==='model'&&online&&!options.busy)void options.run()
+  },[sheet,online,options.run])
   const [sendMode,setSendMode]=useState<SendMode>(mode)
   const [submitted,setSubmitted]=useState('')
   const [answering,setAnswering]=useState('')
@@ -156,6 +164,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const queued=online&&history.synced?history.data?.queued??[]:[]
   const route=actionRoute(sendMode,active,actions)
   const enqueue=route==='enqueue'||active&&sendMode==='follow'
+  const accountBlocked=threadId?actions?.accountBlocked:options.value?.accountBlocked
   const reason=online?(!client.desktopOnly?'请先将 Mac 上的 Switchly 更新至 0.30.0 或更高版本':
     (threadId?actions?.blockedReason:options.value?.blockedReason)):''
   // An earlier failed attempt must not mask the current desktop status.
@@ -164,13 +173,47 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const ready=!!(draft.text.trim()||draft.files.length)
   const needsReply=ready&&phase==='waiting'&&!reason&&!error&&!draft.outgoing
   const models=options.value?.models||[]
-  const current=composerModel(draft,task,models,active)
-  const chosen=current?.model?models.find(m=>m.id===current.model):models.find(m=>m.isDefault)||models[0]
-  const modelName=current.model&&(draft.model||active)?(chosen?.name||current.model):undefined
+  const inTurn=active||phase==='waiting'
+  const desktop=options.value?.selection
+  const current=composerModel(draft,task,models,inTurn,desktop)
+  const chosen=models.find(m=>m.id===current.model)
+  const modelName=chosen?.name||current.model
+  const nextChoice=inTurn&&draft.model?composerModel(draft,task,models,false):current
+  const nextModel=models.find(m=>m.id===nextChoice.model)
+  const macChoice=desktop&&modelLabel(models.find(m=>m.id===desktop.model)?.name||desktop.model)
+  const source=inTurn?'本轮':draft.model?'下次发送':desktop?.source==='recent'?'最近使用':
+    desktop?'Mac 当前':current.model?'上次使用':''
   const catalog=useQuery<Options>('options',online&&(sheet==='add'||sheet==='commands'||!!draft.tool),0,45000,threadId,cwd)
   const tool=catalog.value?.tools?.find(t=>t.id===draft.tool)?.name||draft.toolName||draft.tool?.replace(/^\w+:\/\//,'')
   const quick=()=>setSheet('commands')
   const patch=(d:Partial<Draft>)=>change(prev=>({...prev,...d}))
+  const inheritModel=()=>patch({model:undefined,depth:undefined,fast:undefined})
+  const switchModel=async(choice:ModelChoice)=>{
+    const config=options.value
+    if(working||!online||!choice.model||!config||draft.outgoing)return
+    setSwitchError('')
+    const pending={...choice,fast:choice.fast??(choice.model===draft.model?draft.fast:undefined)}
+    if(inTurn||!config.modelSwitch){
+      patch(pending)
+      return
+    }
+    setSwitching(true)
+    try{
+      const result=await client.request('setModel',{
+        ...(threadId?{threadId,lastTurnId:actions?.lastTurnId}:{cwd}),...pending
+      },15000)
+      if(!mounted.current)return
+      const selection=confirmedSelection(pending,result)
+      if(selection){
+        options.accept({...config,selection})
+        inheritModel()
+      }else patch(pending)
+    }catch(e){
+      if(mounted.current)setSwitchError(errorText(e))
+    }finally{
+      if(mounted.current)setSwitching(false)
+    }
+  }
   const saved=Object.entries(draft.replies||{})
   const acknowledged=([id,entry]:typeof saved[number])=>entry.requestId===submitted||
     items.some(i=>i.id===id&&i.answered!==undefined)
@@ -481,7 +524,8 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
           <button className="link" disabled={working} onClick={()=>finishRecovery(true)}>放入草稿</button>
           <IconButton icon={X} label="丢弃未提交的回答" disabled={working} onClick={()=>finishRecovery(false)}/>
         </div>}
-        {reason&&!draft.outgoing&&<Problem message={reason} retry={threadId?sync:()=>void options.run()}/>}
+        {reason&&!draft.outgoing&&<Problem message={reason} action={accountBlocked?'查看账号':'重试'} retry={accountBlocked?accounts:threadId?sync:()=>void options.run()}/>}
+        {switchError&&sheet!=='model'&&<Problem message={switchError} action="查看" retry={()=>setSheet('model')}/>}
         {online&&threadId&&!actions&&!reason&&!error&&!draft.outgoing&&(history.data||history.error||ready)&&
           (history.error?<Problem message={history.error} retry={sync}/>:<div role="status" className="notice live">正在同步任务…</div>)}
         {error&&!reason&&<Problem message={error} retry={online&&!!threadId&&!actions?sync:undefined}/>}
@@ -517,7 +561,8 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
             </div>}
             <div className="grow"/>
             <button className="model" onClick={()=>setSheet('model')} disabled={working} aria-label="模型、速度和思考深度">
-              <span className="txt">{modelLabel(modelName||'沿用 Mac')}</span>{modelName&&current?.fast&&<Zap/>}{modelName&&current?.depth&&<i>{normalizeDepth(current.depth)}</i>}<ChevronDown/>
+              <span className="txt">{switching?'正在切换…':modelName?modelLabel(modelName):options.busy?'正在同步…':'模型与思考'}</span>
+              {!switching&&modelName&&current.fast&&<Zap/>}{!switching&&current.depth&&<i>{normalizeDepth(current.depth)}</i>}<ChevronDown/>
             </button>
             {canStop&&!ready&&!draft.outgoing?<IconButton kind="circle stop" icon={Square} label="停止执行" disabled={working||!online} onClick={stop}/>
               :<IconButton kind="circle send" icon={active&&!enqueue?CornerDownRight:ArrowUp} label={enqueue?'跟随发送':active?'发送引导':'发送'} onClick={send} disabled={!online||!ready||working||phase==='waiting'||!!reason||!!draft.outgoing}/>}
@@ -541,17 +586,26 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
         else if(key==='draw'){close();void newSketch().then(file=>setEditor({file})).catch(e=>setError(errorText(e)))}
         else if(key==='activity')showActivity()
         else if(key==='usage'){close();usage()}
-        else if(key==='fast'){patch({model:chosen?.id,fast:!current?.fast,depth:current?.depth});close()}
+        else if(key==='fast'){void switchModel({model:chosen?.id,fast:!current.fast,depth:current.depth});close()}
         else setSheet(key)
       }}/>}
     {sheet==='goal'&&<GoalMenu threadId={threadId} close={close}/>}
     {sheet==='model'&&<Sheet title="模型与思考" close={close}>
-      {active?<div className="details">跟随和引导沿用当前任务的设置</div>:
-        <button className="link" onClick={()=>patch({model:undefined,depth:undefined,fast:undefined})}>沿用 Mac 输入框设置</button>}
+      {modelName&&<div className="modelSource" aria-live="polite">
+        <span>{switching?'正在切换…':source}</span>
+        <strong>{modelLabel(modelName)}{current.depth&&' · '+normalizeDepth(current.depth)}</strong>
+        {draft.model&&!inTurn&&<button className="link" disabled={switching} onClick={inheritModel}>跟随 Mac</button>}
+      </div>}
+      {draft.model&&!inTurn&&desktop&&<div className="modelSource">
+        <span>{desktop.source==='recent'?'最近使用':'Mac 当前'}</span>
+        <strong>{macChoice}{desktop.depth&&' · '+normalizeDepth(desktop.depth)}</strong>
+      </div>}
+      {inTurn&&<div className="details">跟随和引导沿用本轮设置。下方选择用于下一轮。{draft.model&&<button className="link" onClick={inheritModel}>取消预选</button>}</div>}
+      {switchError&&<Problem message={switchError} action="重新同步" retry={()=>{setSwitchError('');void options.run()}}/>}
       {options.error&&<Problem message={options.error} retry={()=>void options.run()}/>}
       {!models.length&&!options.error&&<div className="details">{options.busy?'正在读取…':'使用 Mac 当前设置'}</div>}
-      {!!models.length&&<ModelChooser models={models} chosen={chosen} depth={current?.depth} fast={current?.fast}
-        disabled={active} update={patch}/>}
+      {!!models.length&&<ModelChooser models={models} chosen={nextModel} depth={nextChoice.depth} fast={nextChoice.fast}
+        disabled={!online||working||!!draft.outgoing||!!threadId&&!actions} update={switchModel}/>}
     </Sheet>}
     {sheet==='more'&&<Sheet title={target.title} close={close}>
       <Row icon={Command} title="快捷指令" onClick={quick}/>

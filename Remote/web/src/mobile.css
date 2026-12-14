@@ -369,7 +369,8 @@ dialog.zoomImage[open]{position:fixed;inset:0;width:100%;height:100%;max-width:n
   .tools:has(.sendModes) .model .lucide-chevron-down{display:none}
 }
 @container (max-width:303px){
-  .tools:has(.sendModes) .model i{display:none}
+  .tools:has(.sendModes) .model{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 2px}
+  .tools:has(.sendModes) .model i{grid-column:1/-1;font-size:11px;line-height:14px}
 }
 .delivery>span:first-child{flex:none}
 .delivery progress{min-width:0;max-width:28vw}

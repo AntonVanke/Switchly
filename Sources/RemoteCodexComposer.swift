@@ -109,6 +109,8 @@ extension DesktopQuestionControl {
             guard windowArea(app) == web, label(button) == title else { throw issue }
             try press(button, issue: "请在 Mac 打开目标对话")
         } else if thread == nil {
+            // Opening another new chat can replace an existing project draft.
+            if Composer(app:app,home:home,web:web,thread:nil,project:project)?.matches() == true { return }
             let names = project.map { ["在 \($0) 中开始新聊天","Start new chat in \($0)","New chat in \($0)"] }
                 ?? ["新聊天","新对话","New chat"]
             let candidates = search(web, key: "AXButtonSearchKey", visibleOnly: false).filter {
@@ -133,13 +135,26 @@ extension DesktopQuestionControl {
         throw issue
     }
 
+    static func currentModel(_ app: NSRunningApplication, home: URL, models: [RemoteModelOptions.Object],
+                             thread: String? = nil) -> RemoteModelOptions.Object? {
+        guard !models.isEmpty, let web = windowArea(app),
+              let editor = Composer(app:app,home:home,web:web,thread:thread,project:nil),
+              thread == nil || editor.matches() else { return nil }
+        return editor.selection(models:models)
+    }
+
+    static func matchingComposer(_ app: NSRunningApplication, home: URL, thread: String?, project: String?) -> Composer? {
+        guard let web = windowArea(app),
+              let composer = Composer(app:app,home:home,web:web,thread:thread,project:project),
+              composer.matches() else { return nil }
+        return composer
+    }
+
     static func select(_ app: NSRunningApplication, home: URL, thread: DesktopIndex.Thread?, project: String?,
                        validate: () async throws -> Void) async throws -> Composer {
         try await navigate(app,home:home,thread:thread,project:project,validate:validate)
         for _ in 0..<28 {
-            if let current = windowArea(app),
-               let composer = Composer(app: app, home: home, web: current, thread: thread?.id, project: project),
-               composer.matches() {
+            if let composer = matchingComposer(app,home:home,thread:thread?.id,project:project) {
                 try await Task.sleep(for: .milliseconds(140))
                 if composer.matches() { return composer }
             }
@@ -197,11 +212,15 @@ extension DesktopQuestionControl {
                 return DesktopProjects.selected(home: home) == thread && desktopArea(app, thread: thread) == web
             }
             guard windowArea(app) == web, let path = DesktopProjects.route(home: home),
-                  ["/", "/new", "/new-thread", "/home"].contains(path) else { return false }
+                  ["/", "/new", "/new-thread", "/home"].contains(path),
+                  // The settings database can advance before the web view leaves the previous thread.
+                  matchesThread(web, thread: "") else { return false }
             let labels = search(web, key: "AXControlSearchKey").filter { inConversation($0, web: web) }.map(label)
-            if let project { return labels.contains(project) || labels.contains("项目 " + project) }
-            let known = Set(DesktopProjects(home: home).byID.values.map(\.name))
-            return known.isDisjoint(with: labels)
+            func showsProject(_ name: String) -> Bool {
+                ["","项目 ","專案 ","Project "].contains { labels.contains($0 + name) }
+            }
+            if let project { return showsProject(project) }
+            return !DesktopProjects(home: home).byID.values.contains { showsProject($0.name) }
         }
 
         private func buttons() -> [AXUIElement] { search(panel, key: "AXButtonSearchKey", visibleOnly: false) }
@@ -273,23 +292,19 @@ extension DesktopQuestionControl {
             let list = buttons().filter {
                 let name = label($0).lowercased()
                 return classes($0).contains("h-token-button-composer") &&
-                    (name.contains("gpt-") || name.contains("gpt ") || ["选择模型","模型","select model"].contains(name))
+                    (name.hasPrefix("gpt-") || name.hasPrefix("gpt‑") || name.hasPrefix("gpt ") ||
+                     ["选择模型","選擇模型","模型","select model"].contains(name))
             }
             return list.count == 1 ? list.first : nil
         }
-        private func compact(_ text: String) -> String {
-            text.lowercased().filter { !$0.isWhitespace && $0 != "-" && $0 != "·" }
+        fileprivate func selection(models: [RemoteModelOptions.Object]) -> RemoteModelOptions.Object? {
+            guard let button = picker() else { return nil }
+            return RemoteModelOptions.selection(label(button),models:models)
         }
+
         private func check(_ choice: RemoteModelOptions.Choice, depth: Bool) -> Bool {
-            guard let button = picker() else { return false }
-            let title = compact(label(button))
-            let model = compact(choice.name)
-            guard title.hasPrefix(model) else { return false }
-            let suffix = String(title.dropFirst(model.count))
-            if depth, let level = choice.depth {
-                return RemoteModelOptions.levels[level]?.contains { compact($0) == suffix } == true
-            }
-            return suffix.isEmpty || RemoteModelOptions.levels.values.joined().contains { compact($0) == suffix }
+            guard let current = selection(models:[["id":choice.id,"name":choice.name]]) else { return false }
+            return !depth || choice.depth == nil || current["depth"] as? String == choice.depth
         }
 
         // Electron puts menus in a portal at the end of the page. A search from
@@ -318,13 +333,15 @@ extension DesktopQuestionControl {
             return result
         }
 
-        private func choose(_ labels: [String], issue: String) async throws {
-            let names = Set(labels.map(compact))
+        private func choose(_ labels: [String], issue: String, validate: () async throws -> Void) async throws {
+            let names = Set(labels.map(RemoteModelOptions.compact))
             for _ in 0..<10 {
                 try await Task.sleep(for: .milliseconds(80))
                 guard matches() else { throw changed }
-                let targets = menu().filter { names.contains(compact(label($0))) }
+                let targets = menu().filter { names.contains(RemoteModelOptions.compact(label($0))) }
                 if targets.count == 1, let target = targets.first {
+                    try await validate()
+                    guard matches(), names.contains(RemoteModelOptions.compact(label(target))) else { throw changed }
                     try press(target, issue: issue)
                     try await Task.sleep(for: .milliseconds(220))
                     return
@@ -333,31 +350,27 @@ extension DesktopQuestionControl {
             throw RemoteCodexError.detail(issue)
         }
 
-        private func openPicker() async throws {
-            guard matches(), let button = picker() else { throw changed }
-            if attribute(button,kAXExpandedAttribute) == true { return }
-            guard menu().isEmpty else { throw RemoteCodexError.detail("请先关闭 Mac 上的菜单") }
-            try press(button, issue: "请在 Mac 打开模型选择器")
-            try await Task.sleep(for: .milliseconds(180))
-        }
-
-        private func adjustSlider(_ choice: RemoteModelOptions.Choice, target: String, issue: String) async throws {
+        private func adjustSlider(_ choice: RemoteModelOptions.Choice, target: String, issue: String,
+                                  validate: () async throws -> Void) async throws {
             let order = ["none","minimal","low","medium","high","xhigh","max","ultra","persistent"]
             guard let goal = order.firstIndex(of:target) else { throw RemoteCodexError.detail(issue) }
             var prior: Int?
             for _ in order {
-                guard matches(), check(choice, depth:false), let button = picker(),
-                      let current = order.firstIndex(where: { level in
-                          let title = compact(label(button))
-                          return RemoteModelOptions.levels[level]?.contains { title == compact(choice.name) + compact($0) } == true
-                      }), prior != current else { throw RemoteCodexError.detail(issue) }
+                guard matches(), let button = picker(),
+                      let currentDepth = selection(models:[["id":choice.id,"name":choice.name]])?["depth"] as? String,
+                      let current = order.firstIndex(of:currentDepth), prior != current else {
+                    throw RemoteCodexError.detail(issue)
+                }
                 if current == goal { return }
                 prior = current
                 let controls = menu().filter { node in
                     classes(node).contains(where: { $0.hasPrefix("SliderKeyboardControl-") }) &&
-                        !["持续","持續","Persistent"].contains(label(node))
+                        RemoteModelOptions.levels["persistent"]?.contains(label(node)) != true
                 }
                 guard controls.count == 1, let control = controls.first else { throw RemoteCodexError.detail(issue) }
+                try await validate()
+                guard matches(), picker() == button, attribute(button,kAXExpandedAttribute) == true else { throw changed }
+                if !app.isActive { _ = app.activate(options: []) }
                 _ = AXUIElementSetAttributeValue(control,kAXFocusedAttribute as CFString,kCFBooleanTrue)
                 try await Task.sleep(for:.milliseconds(80))
                 guard matches(), app.isActive, attribute(control,kAXFocusedAttribute) == true,
@@ -369,22 +382,48 @@ extension DesktopQuestionControl {
             throw RemoteCodexError.detail(issue)
         }
 
-        private func configure(_ choice: RemoteModelOptions.Choice) async throws {
+        private func configure(_ choice: RemoteModelOptions.Choice, validate: () async throws -> Void) async throws {
             let issue = "未能确认所选模型和思考深度，请在 Mac 输入框选择后再操作"
+            guard matches(), let initial = picker() else { throw changed }
+            guard attribute(initial,kAXExpandedAttribute) != true, menu().isEmpty else {
+                throw RemoteCodexError.detail("请先关闭 Mac 上的菜单")
+            }
+            if check(choice,depth:true), choice.fast == nil { return }
+            var opened: AXUIElement?
+            func openPicker() async throws {
+                try await validate()
+                guard matches(), let button = picker() else { throw changed }
+                if attribute(button,kAXExpandedAttribute) == true {
+                    guard button == opened else { throw changed }
+                    return
+                }
+                guard menu().isEmpty else { throw RemoteCodexError.detail("请先关闭 Mac 上的菜单") }
+                try press(button, issue: "请在 Mac 打开模型选择器")
+                opened = button
+                try await Task.sleep(for: .milliseconds(180))
+            }
+            defer {
+                if let opened, picker() == opened, matches(), attribute(opened,kAXExpandedAttribute) == true {
+                    _ = AXUIElementPerformAction(opened, kAXPressAction as CFString)
+                }
+            }
             if !check(choice, depth: false) {
                 try await openPicker()
-                if !menu().contains(where: { compact(label($0)) == compact(choice.name) }) {
-                    try await choose(["选择模型","選擇模型","Select model","更多模型","More models"], issue: issue)
+                let names = [choice.name,choice.id].map(RemoteModelOptions.compact)
+                if !menu().contains(where: { names.contains(RemoteModelOptions.compact(label($0))) }) {
+                    try await choose(["选择模型","選擇模型","Select model","更多模型","More models"], issue:issue,validate:validate)
                 }
-                try await choose([choice.name], issue: issue)
+                try await choose([choice.name,choice.id], issue:issue,validate:validate)
+                guard check(choice,depth:false) else { throw RemoteCodexError.detail(issue) }
             }
             if let depth = choice.depth, !check(choice, depth: true) {
                 try await openPicker()
                 let names = RemoteModelOptions.levels[depth] ?? []
-                if depth == "persistent" || menu().contains(where: { names.contains(label($0)) }) {
-                    try await choose(names, issue: issue)
+                let aliases = names.map(RemoteModelOptions.compact)
+                if depth == "persistent" || menu().contains(where: { aliases.contains(RemoteModelOptions.compact(label($0))) }) {
+                    try await choose(names, issue:issue,validate:validate)
                 } else {
-                    try await adjustSlider(choice, target: depth, issue: issue)
+                    try await adjustSlider(choice, target:depth, issue:issue, validate:validate)
                 }
             }
             if let fast = choice.fast {
@@ -396,6 +435,8 @@ extension DesktopQuestionControl {
                     throw RemoteCodexError.detail("请在 Mac 输入框核对速度设置")
                 }
                 if on.contains(label(toggle)) == fast {
+                    try await validate()
+                    guard matches(), (fast ? on : off).contains(label(toggle)) else { throw changed }
                     try press(toggle, issue: "未能切换速度")
                     try await Task.sleep(for: .milliseconds(180))
                     try await openPicker()
@@ -404,11 +445,31 @@ extension DesktopQuestionControl {
                     }
                 }
             }
-            if let button = picker(), matches(), attribute(button,kAXExpandedAttribute) == true {
-                try press(button, issue: issue)
+            if let opened, picker() == opened, matches(), attribute(opened,kAXExpandedAttribute) == true {
+                try press(opened, issue: issue)
                 try await Task.sleep(for: .milliseconds(140))
             }
-            guard check(choice, depth: true), menu().isEmpty else { throw RemoteCodexError.detail(issue) }
+            guard matches(), check(choice, depth: true), menu().isEmpty else { throw RemoteCodexError.detail(issue) }
+        }
+
+        func switchModel(_ choice: RemoteModelOptions.Choice, models: [RemoteModelOptions.Object],
+                         validate: () async throws -> Void) async throws -> RemoteModelOptions.Object {
+            try await validate()
+            guard matches(), let draft = value() else { throw changed }
+            let files = attachments().map(label)
+            func unchanged() async throws {
+                try await validate()
+                guard matches(), draft == value(), files == attachments().map(label) else { throw changed }
+            }
+            try await configure(choice, validate:unchanged)
+            try await unchanged()
+            guard var result = selection(models:models), result["model"] as? String == choice.id,
+                  choice.depth == nil || result["depth"] as? String == choice.depth else { throw changed }
+            if let fast = choice.fast {
+                guard (result["fast"] as? Bool ?? fast) == fast else { throw changed }
+                result["fast"] = fast
+            }
+            return result
         }
 
         private func key(_ code: CGKeyCode, flags: CGEventFlags) throws {
@@ -537,7 +598,7 @@ extension DesktopQuestionControl {
                     try await Task.sleep(for: .milliseconds(160))
                 }
                 guard app.isActive else { throw changed }
-                try await configure(choice)
+                try await configure(choice, validate:validate)
             }
             try await validate()
             try await focus()
