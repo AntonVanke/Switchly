@@ -54,8 +54,8 @@ struct DesktopProjects: Sendable {
         return "/" + parts.joined(separator: "/")
     }
 
-    static func matchesRoute(_ url: URL?, threadID: String) -> Bool {
-        guard let url else { return true }
+    static func matchesRoute(_ url: URL?, threadID: String, requireExplicit: Bool = false) -> Bool {
+        guard let url else { return !requireExplicit }
         if url.scheme == "codex", url.host == "threads" {
             return url.path.lowercased() == "/" + threadID
         }
@@ -65,7 +65,7 @@ struct DesktopProjects: Sendable {
                 return parts.dropFirst(route + 1).first?.lowercased() == threadID
             }
         }
-        return true
+        return !requireExplicit
     }
 
     struct Project: Sendable {

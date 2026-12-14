@@ -88,7 +88,7 @@ struct WorkspaceSettingsView: View {
             }.disabled(!canRemove(account))
             Button("取消", role: .cancel) {}
         } message: { account in
-            Text("将清除 \(model.displayName(for: account)) 在 Switchly 中的授权、网页数据、用量缓存及验证器密钥。ChatGPT 的双重验证仍然有效。")
+            Text("将清除 \(model.displayName(for: account)) 在 Switchly 中的授权、网页数据、用量缓存及验证器密钥。请先备份验证器密钥。不会注销 ChatGPT 账号或关闭双重验证。")
         }
     }
 
@@ -187,7 +187,13 @@ struct WorkspaceSettingsView: View {
             avatar(account)
             VStack(alignment: .leading, spacing: 2) {
                 Text(name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                HStack(spacing: 6) {
+                    if account.authorizationExpired == true {
+                        Label("授权失效", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption.bold()).foregroundStyle(.red).fixedSize()
+                    }
+                    if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                }
             }
             if account.current { CurrentAccountBadge() }
             Spacer()

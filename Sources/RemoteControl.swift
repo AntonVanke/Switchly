@@ -63,6 +63,7 @@ final class RemoteControl {
     private var links = [String: RemoteConnection]()
     private var answering = Set<String>()
     private let uploads = RemoteUploads()
+    private var removals = AccountRemovalConfirmations()
     private var relayToken: String?
     private lazy var codex = RemoteCodex { [weak self] event in self?.broadcast(event) }
     private var pending: (id: String, originalHost: String)?
@@ -189,6 +190,7 @@ final class RemoteControl {
         link.onDisconnect = { [weak self, weak link] in
             guard let self, let link, self.links[id] === link, let i = self.index(id) else { return }
             self.state.devices[i].online = false
+            self.removals.cancel(id)
             self.state.devices[i].lastSeen = Date()
             self.persist()
             self.releaseIfIdle(reconnecting: true)
@@ -261,6 +263,7 @@ final class RemoteControl {
             state.pairingDevice = nil
             if let previous, let i = index(previous) {
                 let old = state.devices[i]
+                removals.cancel(previous)
                 links.removeValue(forKey: previous)?.stop()
                 Task { [uploads] in await uploads.release(previous) }
                 state.devices[i] = RemoteDeviceState(id: id, name: old.name, renamed: old.renamed, lastSeen: old.lastSeen)
@@ -308,6 +311,7 @@ final class RemoteControl {
         }
         guard let i = index(id) else { return }
         if state.pairingDevice == id { revoke(nil) }
+        removals.cancel(id)
         links.removeValue(forKey: id)?.revoke(replyTo: replyTo)
         Task { [uploads] in await uploads.release(id) }
         state.devices.remove(at: i)
@@ -331,6 +335,7 @@ final class RemoteControl {
     }
 
     func shutdown() {
+        removals.removeAll()
         revoke(nil)
         links.values.forEach { $0.stop() }
         links.removeAll()
@@ -366,19 +371,21 @@ final class RemoteControl {
                 "id": slot.id, "name": slot.displayName(hideAddress: defaults.bool(forKey: "hideAccountAddresses"), abbreviate: true),
                 "plan": slot.planLabel, "current": model.currentSlot == slot.id,
                 "authorized": slot.hasAuthorization && slot.state != .expired,
+                "authorizationExpired": slot.authorizationExpired,
                 "recommended": model.recommendation?.accountID == slot.id, "quotas": quotas
             ]
             account["expiresAt"] = slot.subscriptionExpiresAt?.timeIntervalSince1970
             return account
         }
         var result: [String: Any] = [
-            "desktopOnly": true, "accountActions": true, "accounts": rows, "busy": model.busy,
+            "desktopOnly": true, "accountActions": true, "accountRemoval": true, "accounts": rows, "busy": model.busy,
             "refreshing": model.refreshing, "progress": model.switchProgress,
             "autoSwitch": defaults.bool(forKey: "switchOnQuotaStop"),
             "resumeEnabled": defaults.bool(forKey: "resumeAfterSwitch"),
             "host": Host.current().localizedName ?? "Mac"
         ]
         result["notice"] = model.notice
+        if model.removalNotice != nil { result["removalNotice"] = "有账号数据未能清理，请在 Mac 查看详情" }
         return result
     }
 
@@ -399,6 +406,26 @@ final class RemoteControl {
             return ["offset": try await uploads.append(key, device: device, offset: offset, data: data)]
         case "accessibility": return ["trusted": AXIsProcessTrusted()]
         case "accounts": return accounts()
+        case "prepareAccountRemoval", "removeAccount":
+            guard !model.busy, !model.updater.state.installing else { throw RemoteFailure.message("Mac 正在处理其他操作") }
+            guard let id = args["account"] as? Int, let target = model.removalTarget(id),
+                  let slot = model.slots.first(where: { $0.id == id }) else {
+                throw RemoteFailure.message("账号列表已变化，请重新选择")
+            }
+            if method == "prepareAccountRemoval" {
+                let confirmation = removals.prepare(target, device: device)
+                let hidden = defaults.bool(forKey: "hideAccountAddresses")
+                let name = slot.displayName(hideAddress: hidden, abbreviate: true)
+                return ["confirmation": confirmation, "account": id, "current": target.current,
+                        "name": name == "账号 " + slot.number ? name : name + " · 账号 " + slot.number]
+            }
+            guard let confirmation = args["confirmation"] as? String,
+                  removals.consume(confirmation, target: target, device: device) else {
+                throw RemoteFailure.message("删除确认已失效，请重新核对账号")
+            }
+            model.removeAccount(id)
+            guard model.removalTarget(id) == nil else { throw RemoteFailure.message("删除失败，请在 Mac 核对账号") }
+            return accounts()
         case "refresh":
             guard !model.busy else { throw RemoteFailure.message("Mac 正在处理账号操作，请稍后刷新") }
             if !model.refreshing { model.refresh() }

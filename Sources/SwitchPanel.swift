@@ -34,6 +34,7 @@ struct PanelSlot: Identifiable, Equatable {
     var secondary: PanelQuota? = nil
     var state: PanelSlotState = .unknown
     var hasAuthorization = false
+    var authorizationExpired: Bool { hasAuthorization && state == .expired }
     var avatarURL: URL? = nil
     var webAvatarBadge: WebAvatarBadge? = nil
     var webStatus: WebSignInStatus = .unknown
@@ -133,6 +134,31 @@ struct SwitchPanel: View {
 
     @PanelState private var collapsedSlot: Int?
     @PanelState private var dropTarget: Int?
+    @PanelState private var removal: AccountRemovalTarget?
+
+    private var expired: [PanelSlot] { orderedSlots.filter(\.authorizationExpired) }
+
+    @ViewBuilder private var expirationNotice: some View {
+        if let first = expired.first {
+            Button {
+                let index = expired.firstIndex { $0.id == model.selectedSlot }
+                let slot = index.map { expired[($0 + 1) % expired.count] } ?? first
+                collapsedSlot = nil
+                model.selectSlot(slot.id)
+            } label: {
+                HStack {
+                    Label("\(expired.count) 个账号授权失效", systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout.bold())
+                    Spacer()
+                    Text("查看账号").font(.caption)
+                    Image(systemName: "chevron.right").font(.caption)
+                }
+                .foregroundStyle(.red).padding(.horizontal, 10).padding(.vertical, 7)
+                .background(.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain).disabled(model.busy)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -140,6 +166,7 @@ struct SwitchPanel: View {
             if model.slots.isEmpty {
                 emptyState
             } else {
+                expirationNotice
                 if let recommendation = model.recommendation,
                    let slot = model.slots.first(where: { $0.id == recommendation.accountID }) {
                     recommendationButton(recommendation, slot: slot)
@@ -157,6 +184,9 @@ struct SwitchPanel: View {
                 .padding(.horizontal, 4)
             }
             Divider()
+            if let issue = model.removalNotice {
+                Text(issue).foregroundStyle(.red).font(.caption).lineLimit(3)
+            }
             footer
         }
         .padding(13)
@@ -165,6 +195,18 @@ struct SwitchPanel: View {
         .background(PanelKeyboardInput { handleKey($0) }.frame(width: 0, height: 0))
         .onChange(of: model.selectedSlot) { _, _ in collapsedSlot = nil }
         .accessibilityIdentifier("gpt20x.switchPanel")
+        .alert("从 Switchly 删除账号？", isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } }
+        ), presenting: removal) { target in
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) {
+                guard model.removalTarget(target.id) == target else { return }
+                model.removeAccount(target.id)
+            }.disabled(model.busy || model.removalTarget(target.id) != target)
+        } message: { target in
+            let name = model.slots.first { $0.id == target.id }?.displayName(hideAddress: hideAccountAddresses)
+            Text("将删除 \(name ?? "该账号") 在 Switchly 中的授权、网页数据、用量缓存和验证器密钥。请先备份验证器密钥。不会注销 ChatGPT 账号或关闭双重验证。")
+        }
     }
 
     private var header: some View {
@@ -420,6 +462,10 @@ struct SwitchPanel: View {
                 } label: {
                     Label(pinned ? "取消置顶" : "置顶", systemImage: pinned ? "pin.slash" : "pin")
                 }
+                Divider()
+                Button(role: .destructive) { removal = model.removalTarget(slot.id) } label: {
+                    Label("从 Switchly 删除…", systemImage: "trash")
+                }
             }
             .dropDestination(for: AccountDrag.self) { payload, _ in
                 guard let id = payload.first?.id, id != slot.id, !followsLogin,
@@ -586,10 +632,10 @@ private struct AccountRow: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var metadata: String {
-        let access = current ? "" : slot.hasAuthorization && slot.state != .expired ? "已授权" : "已记录"
+        let access = current || slot.authorizationExpired ? "" : slot.hasAuthorization ? "已授权" : "已记录"
         let status = switch slot.state {
         case .exhausted: "额度用尽"
-        case .expired: "授权失效"
+        case .expired: "请重新授权"
         default: slot.subtitle == "可用" ? "" : slot.subtitle
         }
         return [showPlan ? slot.planLabel : "", access, status].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -622,6 +668,7 @@ private struct AccountRow: View {
 
     private var spokenDetails: String {
         var parts = [String]()
+        if slot.authorizationExpired { parts.append("授权失效") }
         for value in [slot.primary, slot.secondary].compactMap({ $0 }) {
             parts.append("\(value.window)剩余 \(value.remaining)%")
             if let reset = value.reset { parts.append("重置于 " + SwitchPanel.monthDayTime(reset)) }
@@ -630,13 +677,28 @@ private struct AccountRow: View {
         return parts.joined(separator: "，")
     }
 
+    @ViewBuilder private var quotaStatus: some View {
+        if slot.authorizationExpired {
+            Label("授权失效", systemImage: "exclamationmark.triangle.fill")
+                .font(.caption.bold()).foregroundStyle(.red).fixedSize()
+        } else {
+            QuotaCell(quota: quota, showPeriod: showQuotaPeriod, showResetTime: showResetTime, updatedAt: slot.updatedAt)
+        }
+    }
+
+    private var rowBackground: Color {
+        if slot.authorizationExpired { return Color.red.opacity(selected ? 0.12 : 0.065) }
+        if selected { return Color.accentColor.opacity(0.10) }
+        if hovered { return Color.secondary.opacity(0.09) }
+        return current ? Color.green.opacity(0.075) : .clear
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Button(action: activate) {
                 HStack(spacing: 9) {
                     identity
-                    QuotaCell(quota: quota, showPeriod: showQuotaPeriod, showResetTime: showResetTime, updatedAt: slot.updatedAt)
-                        .frame(width: quotaWidth, alignment: .leading)
+                    quotaStatus.frame(width: quotaWidth, alignment: .leading)
                     if dateWidth > 0 { subscriptionCell.frame(width: dateWidth, alignment: .leading) }
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
@@ -662,9 +724,7 @@ private struct AccountRow: View {
                 .padding(.horizontal, 12).padding(.vertical, 8)
             }
         }
-        .background(selected ? Color.accentColor.opacity(0.10) : hovered ? Color.secondary.opacity(0.09) :
-                    current ? Color.green.opacity(0.075) : .clear,
-                    in: RoundedRectangle(cornerRadius: 9))
+        .background(rowBackground, in: RoundedRectangle(cornerRadius: 9))
         .overlay {
             if selected {
                 RoundedRectangle(cornerRadius: 9)
@@ -692,7 +752,7 @@ private struct AccountRow: View {
         } else {
             HStack(spacing: 8) {
                 Button("打开网页版", action: openWebsite)
-                LoginMenu(title: authorized ? "重新授权…" : "授权此账号…",
+                LoginMenu(title: authorized || slot.authorizationExpired ? "重新授权…" : "授权此账号…",
                           symbol: "person.badge.key", browsers: browsers, use: authorize)
                 if !current && authorized {
                     Spacer(minLength: 0)

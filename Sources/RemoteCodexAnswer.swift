@@ -61,9 +61,13 @@ enum DesktopQuestionControl {
               attribute(window, kAXMinimizedAttribute) != true,
               (attribute(window, "AXSheets") as [AXUIElement]?)?.isEmpty != false,
               let web = area(window) else { return nil }
+        return matchesThread(web, thread: thread) ? web : nil
+    }
+
+    static func matchesThread(_ web: AXUIElement, thread: String, requireExplicit: Bool = false) -> Bool {
         let location: AnyObject? = attribute(web, kAXURLAttribute)
         let url = (location as? URL) ?? (location as? String).flatMap { URL(string: $0) }
-        return DesktopProjects.matchesRoute(url, threadID: thread) ? web : nil
+        return DesktopProjects.matchesRoute(url, threadID: thread, requireExplicit: requireExplicit)
     }
 
     static let steerLabels: Set<String> = ["引导", "引導", "Steer", "Steer now", "立即引导", "立即引導"]

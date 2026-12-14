@@ -277,6 +277,12 @@ final class AppModel: ObservableObject {
             var row = Self.present(id: id, record: record)
             row.pinned = state.pinnedAccounts.contains(id)
             row.hasAuthorization = authorized
+            if authorized && !record.signedIn { row.state = .expired }
+            if row.authorizationExpired {
+                row.primary = nil
+                row.secondary = nil
+                row.subtitle = "请重新授权"
+            }
             if historical && row.state == .ready { row.subtitle = "上次可用" }
             return row
         }
@@ -557,6 +563,10 @@ final class AppModel: ObservableObject {
                 done.resume(with: Result { try operation(vault) })
             }
         }
+    }
+
+    func removalTarget(_ id: Int) -> AccountRemovalTarget? {
+        storageHealthy ? AccountRemovalTarget(id, in: state, currentSlot: currentSlot) : nil
     }
 
     func removeAccount(_ id: Int) {
@@ -1054,7 +1064,8 @@ final class AppModel: ObservableObject {
                                         email: record.email?.trimmingCharacters(in: .whitespacesAndNewlines),
                                         badge: hidden ? nil : slot.webAvatarBadge, planLabel: slot.planLabel,
                                         webIdentityMismatch: record.browserAppearance?.mismatched == true,
-                                        subscriptionDay: slot.subscriptionDay, subscriptionIsRenewal: slot.subscriptionIsRenewal)
+                                        subscriptionDay: slot.subscriptionDay, subscriptionIsRenewal: slot.subscriptionIsRenewal,
+                                        authorizationExpired: slot.authorizationExpired)
         }
     }
 

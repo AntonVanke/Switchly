@@ -157,6 +157,21 @@ input::placeholder,textarea::placeholder{color:var(--dim)}
 .track>div{height:100%;border-radius:inherit;background:var(--tone,var(--teal))}
 .acrow{min-height:73px;gap:11px;display:flex;align-items:center;width:100%;padding:10px 0}
 .acrow+.acrow{border-top:1px solid var(--line)}
+.tabs .expiredCount{position:absolute;top:0;left:calc(50% + 6px);min-width:17px;height:17px;padding:0 4px;line-height:17px;border-radius:10px;text-align:center;color:var(--paper);background:var(--bad);font-size:10px;font-weight:680;box-shadow:0 0 0 2px var(--paper)}
+.expiredSummary,.expiredInfo,.removeWarning{background:color-mix(in srgb,var(--bad) 8%,var(--paper));color:var(--bad);border-radius:13px;--is:17px;font-size:13px}
+.expiredSummary{min-height:44px;flex:none;margin:10px var(--space,18px) 0;padding:9px 12px;gap:7px}
+.expiredSummary .grow{text-align:left}
+.expiredSummary svg:last-child{--is:14px}
+.expiredInfo{display:flex;gap:9px;align-items:flex-start;margin:14px 0;padding:13px}
+.expiredInfo strong{font-size:15px}.expiredInfo strong+div{margin-top:4px;color:var(--mid)}
+.expiredAccount .tiny{margin-top:6px}
+.expiredLabel{display:inline-flex;gap:4px;align-items:center;flex:none;font-size:12px;font-weight:640;color:var(--bad);background:color-mix(in srgb,var(--bad) 9%,transparent);padding:4px 7px;border-radius:8px;--is:14px}
+.expanded .accountList .expiredAccount[aria-current]{border-color:color-mix(in srgb,var(--bad) 38%,transparent);background:color-mix(in srgb,var(--bad) 5%,transparent)}
+.removeEntry{margin-top:16px;border-top:1px solid var(--line);padding-top:6px}
+.removeEntry .link{gap:7px;min-height:44px;width:100%;color:var(--bad)}
+.removeWarning{margin-top:15px;overflow-wrap:anywhere;padding:14px}
+.removeWarning strong{font-size:15px}.removeWarning p{margin:8px 0;color:var(--ink)}
+.removeWarning .danger{color:var(--paper);background:var(--bad)}
 .quota{background:var(--soft);border-radius:18px;padding:15px;margin:7px 0 10px}
 .number{font-size:29px;font-weight:660;letter-spacing:-.65px;line-height:1.25;font-variant-numeric:tabular-nums}
 .kpi{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:6px 0 12px}

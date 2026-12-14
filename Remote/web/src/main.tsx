@@ -215,6 +215,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
   const selected=target?.id?threads.rows.find(t=>t.id===target.id):undefined
   const options=useQuery<Options>('models',online&&!!target,0,60000)
   const account=users.value?.accounts.find(a=>a.current)
+  const expiredCount=users.value?.accounts.filter(a=>a.authorizationExpired).length??0
   const remaining=account?.quotas['7d']?.remaining
   const host=users.value?.host||'Mac'
   const go=(page:number)=>{navigated.current=true;setShow('');setTarget(undefined);setTab(page);setScope(undefined)}
@@ -306,7 +307,8 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
           </div>
         </>}
         <nav className="tabs">{tabs.map(([name,Icon],i)=><button key={name} onClick={()=>go(i)} className={tab===i?'sel':''} aria-current={tab===i?'page':undefined}>
-          <Icon/>{name}{i===3&&latest&&<span className="updateDot" aria-label="有新版本"/>}
+          <Icon/>{name}{i===1&&expiredCount>0&&<span className="expiredCount" aria-label={expiredCount+' 个账号授权失效'}>{expiredCount}</span>}
+          {i===3&&latest&&<span className="updateDot" aria-label="有新版本"/>}
         </button>)}</nav>
       </div>
       {split&&!target&&<div className="foldStart">

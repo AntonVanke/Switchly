@@ -24,11 +24,11 @@ export type Tool = {id:string,name:string,description?:string,category?:'app'|'s
 export type Options = {desktopOnly?:boolean,blockedReason?:string,plan?:boolean,models:{id:string, name:string, depths:string[], fast:boolean, isDefault?:boolean}[], tools?:Tool[]}
 export type Unit = '5h'|'7d'|'month'
 export type Account = {
-  id:number, name:string, plan:string, current:boolean, authorized:boolean, recommended:boolean, expiresAt?:number,
+  id:number, name:string, plan:string, current:boolean, authorized:boolean, authorizationExpired?:boolean, recommended:boolean, expiresAt?:number,
   quotas:Partial<Record<Unit, {remaining:number, resetAt?:number}>>
 }
 export type Accounts = {
-  accounts:Account[], accountActions?:boolean, refreshing?:boolean, busy:boolean, progress:string,
+  accounts:Account[], accountActions?:boolean, accountRemoval?:boolean, removalNotice?:string, refreshing?:boolean, busy:boolean, progress:string,
   notice?:string, autoSwitch:boolean, resumeEnabled:boolean, host:string
 }
 export type Usage = {series:{id:number, daily:Record<string,number>}[], loading:boolean, localToday?:number}

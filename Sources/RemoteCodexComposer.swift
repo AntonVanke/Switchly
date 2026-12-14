@@ -17,6 +17,50 @@ extension DesktopQuestionControl {
 
     static func classes(_ node: AXUIElement) -> [String] { attribute(node, "AXDOMClassList") ?? [] }
 
+    // Only explicit desktop actions may restore a window. Polling the desktop never changes focus.
+    static func restoreWindow(_ app: NSRunningApplication, thread: String?,
+                              validate: () async throws -> Void) async throws {
+        try checkAccess()
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.35)
+        let windows: [AXUIElement] = attribute(root, kAXWindowsAttribute) ?? []
+        func selected() -> AXUIElement? {
+            attribute(root, kAXFocusedWindowAttribute) ?? attribute(root, kAXMainWindowAttribute)
+        }
+        let issue = RemoteCodexError.detail("无法确认 ChatGPT 窗口，请在 Mac 打开目标对话")
+        let matches = windows.count > 1 ? windows.filter { window in
+            guard let thread, let web = area(window) else { return false }
+            return matchesThread(web, thread: thread, requireExplicit: true)
+        } : []
+        guard matches.count <= 1, let window = matches.first ?? selected() ?? (windows.count == 1 ? windows.first : nil),
+              (attribute(window, "AXSheets") as [AXUIElement]?)?.isEmpty != false else { throw issue }
+        let minimized = attribute(window, kAXMinimizedAttribute) == true
+        if !minimized && !app.isHidden && window == selected() { return }
+        guard windows.count <= 1 || matches.count == 1 || (!minimized && window == selected()) else { throw issue }
+        try await validate()
+        guard !app.isTerminated, (attribute(root, kAXWindowsAttribute) as [AXUIElement]?)?.contains(window) == true else {
+            throw issue
+        }
+        if app.isHidden { _ = app.unhide() }
+        if minimized {
+            let result = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            guard result == .success || result == .cannotComplete else { throw issue }
+        }
+        _ = app.activate(options: [])
+        _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        for _ in 0..<30 {
+            try await Task.sleep(for: .milliseconds(100))
+            guard !app.isTerminated else { throw issue }
+            if app.isActive, selected() == window, attribute(window, kAXMinimizedAttribute) == false,
+               (attribute(window, "AXSheets") as [AXUIElement]?)?.isEmpty != false, area(window) != nil {
+                try await validate()
+                guard app.isActive, selected() == window else { throw issue }
+                return
+            }
+        }
+        throw RemoteCodexError.detail("ChatGPT 窗口未能恢复，请在 Mac 查看")
+    }
+
     static func windowArea(_ app: NSRunningApplication) -> AXUIElement? {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.35)
@@ -38,7 +82,7 @@ extension DesktopQuestionControl {
     // which can relaunch ChatGPT if the target process exits.
     static func select(_ app: NSRunningApplication, home: URL, thread: DesktopIndex.Thread?, project: String?,
                        validate: () async throws -> Void) async throws -> Composer {
-        try checkAccess()
+        try await restoreWindow(app, thread: thread?.id, validate: validate)
         let issue = RemoteCodexError.detail("请在 Mac 展开目标对话并保持输入框可见")
         guard let web = windowArea(app) else { throw issue }
         if thread == nil || DesktopProjects.selected(home: home) != thread?.id,

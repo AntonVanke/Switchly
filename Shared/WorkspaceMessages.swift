@@ -14,6 +14,7 @@ struct WorkspaceAccountItem: Codable, Identifiable, Equatable, Sendable {
     var webIdentityMismatch: Bool? = nil
     var subscriptionDay: String? = nil
     var subscriptionIsRenewal: Bool? = nil
+    var authorizationExpired: Bool? = nil
 }
 
 struct UpdateDownloadProgress: Codable, Sendable, Equatable {

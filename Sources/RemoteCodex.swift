@@ -422,6 +422,8 @@ extension RemoteCodex {
         let app = try owner.application()
         if DesktopProjects.selected(home: home) != id {
             _ = try await DesktopQuestionControl.select(app, home:home, thread:row, project:nil, validate:current)
+        } else {
+            try await DesktopQuestionControl.restoreWindow(app, thread:id, validate:selected)
         }
         try await selected()
         switch method {
