@@ -28,6 +28,7 @@ final class RemoteCodex {
     private var operation: UUID?
     private var pendingReceipts = [UUID: ReceiptProof]()
     private var confirmed = [String: String]()
+    private var latestReceipt = [String: String]()
     private(set) var cards = [String: Card]()
     var desktopAnswersEnabled = false
     var desktopTasksEnabled = false
@@ -54,6 +55,7 @@ final class RemoteCodex {
         deltas.removeAll()
         cards.removeAll()
         confirmed.removeAll()
+        latestReceipt.removeAll()
         pendingReceipts.removeAll()
         resources.clear()
     }
@@ -230,7 +232,7 @@ final class RemoteCodex {
             if actionsOnly { return page }
         }
         let failure = (current == "failed" || current == "paused") ? timeline?.failureMessage : nil
-        let stamp = "\(epoch)-\(timeline?.revision ?? 0)-\(failure?.hashValue ?? 0)-\(try JSONSerialization.data(withJSONObject: page, options: .sortedKeys).hashValue)"
+        let stamp = "\(epoch)-\(timeline?.revision ?? 0)-\(latestReceipt[id] ?? "")-\(failure?.hashValue ?? 0)-\(try JSONSerialization.data(withJSONObject: page, options: .sortedKeys).hashValue)"
         if first, !prefetch, params["revision"] as? String == stamp, versions[id] == stamp {
             return ["unchanged":true,"revision":stamp]
         }
@@ -419,8 +421,12 @@ extension RemoteCodex {
                                  directory:params["cwd"] as? String, priorTurn:prior?.turn, previous:previous,
                                  existing:existing, queued:Set(queued), since:submittedAt,
                                  digest:RemoteQueueEntry.digest(text), files:files)
-        for _ in 0..<60 {
-            do { try await Task.sleep(for: .milliseconds(180)) } catch { throw RemoteCodexError.unconfirmed(uncertain) }
+        for attempt in 0..<60 {
+            // Draft restoration may have already taken longer than the local history write.
+            if attempt > 0 {
+                do { try await Task.sleep(for: .milliseconds(attempt < 5 ? 75 : 190)) }
+                catch { throw RemoteCodexError.unconfirmed(uncertain) }
+            }
             guard epoch == proof.epoch, DesktopOwner.current() == owner else { throw RemoteCodexError.unconfirmed(uncertain) }
             if let result = await receipt(proof) { return result }
         }
@@ -493,7 +499,8 @@ extension RemoteCodex {
             }
             if entries.count == 1, let entry = entries.first {
                 versions[id] = nil
-                emit(["event":"thread","threadId":id,"refresh":true])
+                emit(["event":"thread","threadId":id,"refresh":true,
+                      "confirmedClientMessageId":proof.client,"confirmedQueueToken":entry.token])
                 return ["threadId":id, "queued":entry.token]
             }
         }
@@ -520,10 +527,14 @@ extension RemoteCodex {
               index.file(id) == file else { return nil }
         let keyPath = id + "/" + key
         if let other = confirmed[keyPath], other != proof.client { return nil }
-        if confirmed.count >= 256 { confirmed.removeAll() }
+        if confirmed.count >= 256 {
+            confirmed.removeAll()
+            latestReceipt.removeAll()
+        }
         confirmed[keyPath] = proof.client
+        latestReceipt[id] = proof.client
         versions[id] = nil
-        emit(["event":"thread","threadId":id,"refresh":true])
+        emit(["event":"thread","threadId":id,"refresh":true,"confirmedClientMessageId":proof.client])
         return ["threadId":id, "turnId":turn]
     }
 
@@ -568,9 +579,18 @@ extension RemoteCodex {
             guard let card, let answers = params["answers"] as? [String:[String]] else { throw issue }
             let replies = try Content.replies(questions:card.questions, answers:answers)
             try await DesktopQuestionControl.submit(app, home:home, thread:id, replies:replies, validate:selected)
-            for _ in 0..<36 {
-                try await Task.sleep(for:.milliseconds(160))
-                if let snapshot = await monitor.timeline(id), Content.received(replies, call:card.call, in:snapshot.items) {
+            for attempt in 0..<36 {
+                try await Task.sleep(for:.milliseconds(attempt < 4 ? 80 : 170))
+                guard let snapshot = await monitor.timeline(id), let file = index.file(id),
+                      DesktopOwner.current() == owner else { break }
+                var received = Content.received(replies, call:card.call, in:snapshot.items)
+                if !received, attempt % 4 == 3 {
+                    // The active history can commit the reply before its rollout is visible.
+                    let history = DesktopIndex.historyID(id, rollout:file)
+                    let items = index.answerItems(history, turn:turn)
+                    received = Content.received(replies, call:card.call, in:items)
+                }
+                if received {
                     cards[request] = nil
                     versions[id] = nil
                     emit(["event":"thread","threadId":id,"resolved":request,"state":state(snapshot),"refresh":true])

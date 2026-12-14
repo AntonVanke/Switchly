@@ -26,6 +26,16 @@ export type Outgoing=Pick<Draft,'text'|'files'|'tool'|'toolName'|'plan'|'model'|
   id:string,route:Route,state:'upload'|'sending'|'uncertain'|'failed',issue?:string,relinked?:boolean
 }
 
+// A new chat has no bound thread yet. Only its request response or status lookup can choose that thread.
+export function confirmedReceipt(threadId:string,sent:Pick<Outgoing,'id'|'state'|'route'|'relinked'>,event:Record<string,unknown>){
+  if(!threadId||event.event!=='thread'||event.threadId!==threadId||sent.relinked||
+     !sent.id||event.confirmedClientMessageId!==sent.id||
+     (sent.state!=='sending'&&sent.state!=='uncertain'))return
+  const queued=event.confirmedQueueToken
+  if(queued===undefined)return {threadId}
+  if(sent.route==='enqueue'&&typeof queued==='string'&&queued)return {threadId,queued}
+}
+
 export function beginSend(draft:Draft,id:string,route:Route):Draft{
   const {text,files,tool,toolName,plan,model,depth,fast}=draft
   return {text:'',files:[],model,depth,fast,replies:draft.replies,

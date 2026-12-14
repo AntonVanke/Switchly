@@ -12,6 +12,7 @@ extension RemoteCodexContent {
         let question: String
         let text: String
         let isOption: Bool
+        var options: [String] = []
     }
 
     static let opening = "<send_user_message_question_reply>"
@@ -105,9 +106,11 @@ extension RemoteCodexContent {
                   choices.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.utf8.count <= 32_000 }) else {
                 throw RemoteCodexError.detail("请回答所有问题")
             }
-            let option = (question["options"] as? [Object] ?? []).contains { $0["label"] as? String == choices[0] }
+            let options = (question["options"] as? [Object] ?? []).compactMap { $0["label"] as? String }
+            let option = options.contains(choices[0])
             guard choices.count == 1 || option else { throw RemoteCodexError.detail("请核对回答选项") }
-            return Reply(question: title, text: choices.joined(separator: "\n"), isOption: option && choices.count == 1)
+            return Reply(question: title, text: choices.joined(separator: "\n"),
+                         isOption: option && choices.count == 1, options: options)
         }
     }
 

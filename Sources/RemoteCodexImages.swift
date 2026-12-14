@@ -13,6 +13,7 @@ actor DesktopImageArchive {
     private struct Index {
         var inode: ino_t
         var offset: UInt64 = 0
+        var partial = false
         var previous: Range<UInt64>?
         var viewed = [String]()
         var images: [String: Location] = [:]
@@ -41,9 +42,22 @@ actor DesktopImageArchive {
         var index = indexes.removeValue(forKey: thread) ?? Index(inode: info.st_ino)
         let end = UInt64(info.st_size)
         if index.inode != info.st_ino || index.offset > end { index = Index(inode: info.st_ino) }
-        if index.images[message] == nil && index.offset < end {
-            do { try scan(handle, to: end, index: &index) } catch { return nil }
-        }
+        // A long conversation can contain hundreds of MB of earlier media.
+        // Start with the newest records, then build a full index only for a miss.
+        do {
+            let window: UInt64 = 6 << 20
+            if index.offset == 0, end > window {
+                index.offset = end - window
+                index.partial = true
+            }
+            if index.images[message] == nil && index.offset < end {
+                try scan(handle, to:end, index:&index)
+            }
+            if index.images[message] == nil && index.partial {
+                index = Index(inode:info.st_ino)
+                try scan(handle, to:end, index:&index)
+            }
+        } catch { return nil }
         if indexes.count >= 8 { indexes.removeValue(forKey: indexes.keys.first!) }
         indexes[thread] = index
         guard let ref = index.images[message], position >= 0, position < ref.count, ref.range.count <= maxLine,
@@ -108,6 +122,7 @@ actor DesktopImageArchive {
         try handle.seek(toOffset: index.offset)
         var base = index.offset
         var line = Data()
+        var skipFirst = index.partial && index.previous == nil
 
         while base < end {
             try Task.checkCancellation()
@@ -115,11 +130,17 @@ actor DesktopImageArchive {
             var from = chunk.startIndex
             while let stop = chunk[from...].firstIndex(of: 10) {
                 let next = base + UInt64(stop)
-                if next - index.offset <= maxLine {
+                if skipFirst {
+                    // Never pair an attachment with bytes from a truncated first line.
+                    skipFirst = false
+                } else if next - index.offset <= maxLine {
                     line.append(chunk[from..<stop])
                     record(line, range: index.offset..<next, index: &index)
-                } else { index.viewed.removeAll() }
-                index.previous = index.offset..<next
+                    index.previous = index.offset..<next
+                } else {
+                    index.viewed.removeAll()
+                    index.previous = nil
+                }
                 index.offset = next + 1
                 line.removeAll(keepingCapacity: false)
                 from = stop + 1

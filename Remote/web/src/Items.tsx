@@ -146,7 +146,7 @@ const markdownComponents:Components={
   table:({children})=><div className="tableScroll"><table>{children}</table></div>
 }
 
-export const Message=memo(function Message({item}:{item:Item}){
+export const Message=memo(function Message({item,localPhotos}:{item:Item,localPhotos?:File[]}){
   const previous=useRef('')
   const ref=useRef<HTMLDivElement>(null)
   const growing=item.streaming&&!reducedMotion.matches&&item.text.startsWith(previous.current)
@@ -158,7 +158,7 @@ export const Message=memo(function Message({item}:{item:Item}){
     previous.current=item.text
   },[item.streaming,item.text])
   if(item.kind==='user')return <div className="sent">
-    {item.attachments&&<Gallery files={item.attachments.map((file,i)=>({...file,picture:'user/'+item.id+'/'+i}))}/>}
+    {item.attachments&&<Gallery files={item.attachments.map((file,i)=>({...file,picture:'user/'+item.id+'/'+i,local:localPhotos?.[i]}))}/>}
     {item.text&&<div className="bubble">{item.text}</div>}
   </div>
   if(item.kind==='error')return <Problem message={item.text||item.title||'执行失败'}/>

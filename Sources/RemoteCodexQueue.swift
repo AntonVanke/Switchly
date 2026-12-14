@@ -43,7 +43,7 @@ struct RemoteQueueEntry {
             }
             if !client.isEmpty && key == client { return true }
             guard allowText, !text.isEmpty, let content = item["content"] as? [Object] else { return false }
-            return content.compactMap { $0["text"] as? String }.joined(separator: "\n") == text &&
+            return Self.digest(content.compactMap { $0["text"] as? String }.joined(separator: "\n")) == Self.digest(text) &&
                 inputs.filter(Self.image).count == content.filter(Self.image).count
         }
     }
@@ -60,7 +60,11 @@ struct RemoteQueueEntry {
     }
 
     static func digest(_ text: String) -> SHA256.Digest {
-        SHA256.hash(data: Data(text.precomposedStringWithCanonicalMapping.utf8))
+        // The desktop editor can append a paragraph break even to a one-line draft.
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        return SHA256.hash(data: Data(body.precomposedStringWithCanonicalMapping.utf8))
     }
 
     static func matches(_ content: [Object], digest expected: SHA256.Digest, files: [URL]) -> Bool {

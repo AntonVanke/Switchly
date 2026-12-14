@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import type {Draft,History} from './data'
-import {beginSend,restoreSend,updateSend,type Outgoing} from './sendMode'
+import {beginSend,confirmedReceipt,restoreSend,updateSend,type Outgoing} from './sendMode'
 import {client,DeliveryUncertain} from './transport'
 import {errorText} from './ui'
 import {uploadFiles} from './upload'
@@ -11,6 +11,8 @@ type Props={
   threadId:string,history?:History,online:boolean,draft:Draft,change:ChangeDraft,
   received:(sent:Outgoing,threadId:string,queued:boolean)=>void,failed:(reason:string)=>void
 }
+
+const statusDelays=[1000,2000,4000,8000,16000]
 
 export function useDelivery({threadId,history,online,draft,change,received,failed}:Props){
   const sent=draft.outgoing
@@ -32,8 +34,14 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
       received(message,id,!!result.queued)
     }
   }
-  const uncertain=(message:Outgoing,issue=message.issue||'Mac 尚未确认，请核对原对话')=>{
-    change(d=>updateSend(d,message.id,{state:'uncertain',issue}))
+  const uncertain=(message:Outgoing,reason?:string)=>{
+    change(d=>{
+      const current=d.outgoing
+      if(current?.id!==message.id||current.relinked||current.state==='failed')return d
+      const issue=reason||current.issue||'Mac 尚未确认，请核对原对话'
+      if(current.state==='uncertain'&&current.issue===issue)return d
+      return updateSend(d,message.id,{state:'uncertain',issue})
+    })
   }
   const reject=(message:Outgoing,issue:string)=>{
     let restored=false
@@ -45,7 +53,14 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
     })
     if(changed)failed(restored?issue:'')
   }
-  const delivered=sent&&history?.items.some(i=>i.kind==='user'&&i.clientMessageId===sent.id)
+  const delivered=!!(threadId&&sent?.id&&history?.items.some(i=>i.kind==='user'&&i.clientMessageId===sent.id))
+  useEffect(()=>{
+    if(!online||!threadId||!sent||sent.relinked||sent.state==='upload'||sent.state==='failed')return
+    return client.subscribe(event=>{
+      const receipt=confirmedReceipt(threadId,sent,event)
+      if(receipt)complete(sent,receipt)
+    })
+  },[online,threadId,sent?.id,sent?.state,sent?.relinked])
   useEffect(()=>{
     if(!sent||sent.relinked||sent.state==='failed')return
     if(sent.state==='upload'){
@@ -67,26 +82,30 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
     let attempts=0
     const lookup=async()=>{
       let note='尚未确认发送，原消息已保留'
+      let retry=false
       try{
         const result:Receipt=await client.request('sendStatus',{clientMessageId:sent.id},7000)
         if(!active)return
-        if(manual&&result.pending)note='Mac 仍在处理，原消息已保留'
-        else if(result.pending&&++attempts<8){
-          timer=window.setTimeout(lookup,Math.min(5000,1000*attempts))
-        }else if(result.pending)uncertain(sent)
-        else complete(sent,result)
+        if(result.pending){
+          note='Mac 仍在处理，原消息已保留'
+          retry=true
+        }else complete(sent,result)
       }catch(e){
         if(!active)return
+        retry=true
         if(e instanceof DeliveryUncertain&&e.fromMac)uncertain(sent,errorText(e))
-        else if(manual)note='未收到核对结果，原消息已保留'
-        else uncertain(sent)
-      }finally{
-        if(active&&manual)setCheckNote(note)
+        else note='未收到核对结果，原消息已保留'
       }
+      if(manual)setCheckNote(note)
+      // A delayed desktop index may catch up even after the first inconclusive lookup.
+      // Only observe the original UUID. Never submit again.
+      if(!retry)return
+      if(attempts<statusDelays.length)timer=window.setTimeout(lookup,statusDelays[attempts++])
+      else if(sent.state==='sending')uncertain(sent)
     }
-    let timer=window.setTimeout(lookup,sent.state==='uncertain'?0:1800)
+    let timer=window.setTimeout(lookup,sent.state==='uncertain'?0:1200)
     return ()=>{active=false;clearTimeout(timer)}
-  },[online,sent?.id,sent?.state,sent?.relinked,delivered,canCheck,check])
+  },[online,threadId,sent?.id,sent?.state,sent?.relinked,delivered,canCheck,check])
 
   const submit=async(route:Outgoing['route'],params:Record<string,unknown>)=>{
     const staged=beginSend(draft,crypto.randomUUID(),route)

@@ -22,6 +22,7 @@ import {canApplyModel,confirmedSelection,preselectModel,type Selection as ModelC
 import {ModelChooser,modelLabel,composerModel} from './ModelChooser'
 import {PhotoEditor,photoTypes,useFileURL} from './PhotoEditor'
 import {PhotoPicker,Screenshot,useScreenshot} from './PhotoPicker'
+import {keepPhotos,recentPhotos} from './recentPhotos'
 
 function Attachment({file,remove,edit}:{file:File,remove:()=>void,edit:()=>void}) {
   const image=photoTypes.split(',').includes(file.type)
@@ -381,16 +382,22 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       else setWorking(false)
     }
   }
+  const photoDevice=client.local
   const delivery=useDelivery({draft,change,online,threadId,history:actions?{...actions,items}:history.data,
     received:(message,id,inQueue)=>{
+      if(!inQueue&&photoDevice===client.local)keepPhotos(photoDevice,id,message.id,message.files)
       if(!mounted.current)return
       if(inQueue)pending.current=undefined
       if(!threadId&&window.history.state?.chat){
         open({...target,id,sentFrom:pending.current?.top,
           title:message.text.trim().slice(0,48)||message.files[0]?.name||'新对话'})
       }
+      if(threadId){
+        // Fetch the new turn's controls before the transcript and conversation list.
+        void history.syncActions()
+        void history.refresh(undefined,true)
+      }
       refresh()
-      void history.refresh()
     },
     failed:issue=>{
       pending.current=undefined
@@ -503,7 +510,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
           if(i.kind==='question'||i.kind==='approval')return <Prompt item={i} key={i.id} saved={draft.replies?.[i.id]} edit={entry=>saveAnswer(i,entry)}
             ended={ended} submitting={i.requestId===answering} disabled={!online||working||!history.synced||i.requestId===submitted}
             answer={a=>void run('answer',{requestId:i.requestId,...a})}/>
-          return <Message item={i} key={i.id}/>
+          return <Message item={i} key={i.id} localPhotos={recentPhotos(photoDevice,threadId,i)}/>
         })}
         {active&&!history.data?.cachedAt&&<div className="block">
           <button className="activity status" onClick={()=>showActivity()}><Status state={phase} modelBusy={modelBusy}/>{phase==='running'&&last?.title&&last.text==='执行中'&&<span className="txt">· {last.title}</span>}<ChevronRight/></button>

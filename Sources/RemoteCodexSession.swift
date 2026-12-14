@@ -64,6 +64,17 @@ extension DesktopIndex {
             """, id)
     }
 
+    func answerItems(_ id: String, turn: String) -> [[String:Any]] {
+        rows(Self.history, """
+            SELECT item_json FROM thread_items
+            WHERE thread_id=? AND turn_id=? AND item_type='userMessage'
+              AND length(item_json)<1048576 AND instr(item_json,'send_user_message_question_reply')>0
+            ORDER BY rollout_ordinal DESC LIMIT 16
+            """, id, turn).compactMap {
+                try? JSONSerialization.jsonObject(with: Data($0[0].utf8)) as? [String:Any]
+            }
+    }
+
     func queue(_ id: String, since: Int64? = nil, through: Int64 = .max) -> [RemoteQueueEntry] {
         let period = since.map { "AND created_at_ms BETWEEN \($0) AND \(through)" } ?? ""
         return rows("queue_1.sqlite", """

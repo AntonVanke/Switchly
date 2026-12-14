@@ -20,6 +20,11 @@ compiler=(/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library -target "$(un
 "$scratch/remote-project-check"
 "${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteShortcutChecks.swift -o "$scratch/remote-shortcut-check"
 "$scratch/remote-shortcut-check"
+"${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteQuestionLabelChecks.swift -o "$scratch/remote-question-label-check"
+"$scratch/remote-question-label-check"
+if command -v node >/dev/null && node -e 'process.exit(process.features.typescript ? 0 : 1)'; then
+    node Tests/RemoteReceiptChecks.mjs
+fi
 "${compiler[@]}" Shared/LoginItemState.swift Sources/LoginItemController.swift Tests/LoginItemChecks.swift -o "$scratch/login-item-check"
 "$scratch/login-item-check"
 "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteSteerChecks.swift -o "$scratch/remote-steer-check"
