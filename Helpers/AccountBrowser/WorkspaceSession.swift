@@ -497,7 +497,9 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
             if let remote = command.remote { settingsModel.remote = remote }
             settingsModel.removalNotice = command.removalNotice
         case "snapshot":
-            selection.snapshot = command.snapshot
+            var update = command.snapshot
+            if update?.sessions == nil { update?.sessions = selection.snapshot?.sessions }
+            selection.snapshot = update
         case "accounts":
             guard let list = command.accounts else { return }
             let retired = Set(accounts.compactMap(\.profile)).subtracting(list.compactMap(\.profile))

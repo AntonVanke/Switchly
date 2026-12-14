@@ -1,5 +1,5 @@
 .dashHead{border-bottom:1px solid var(--line);min-height:78px}
-.dashHead .seg{width:135px}
+.dashHead .seg{width:min(56%,190px)}
 .speed{font-variant-numeric:tabular-nums;overflow-x:hidden}
 .speedEmpty{text-align:center;margin-top:20vh}
 .speed section{padding:16px 18px 18px;min-width:0}

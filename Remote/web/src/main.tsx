@@ -316,7 +316,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
       </div>}
       {target&&drafts.has(draftsKey)&&<div className="base chatScreen" inert={leaving}>
         <Chat key={draftsKey} mode={mode} target={selected?{...selected,sentFrom:target.sentFrom}:target} cache={cache} options={options} online={online} back={back} open={open} refresh={()=>void threads.refresh()}
-          usage={()=>go(2)} sidebar={split?sidebar:undefined} toggleSidebar={toggleSidebar}
+          usage={()=>go(2)} sessionUsage={users.value&&!!users.value.sessionUsage} sidebar={split?sidebar:undefined} toggleSidebar={toggleSidebar}
           host={host} connection={connection[status]} offline={disconnected&&!online} device={device}
           draft={drafts.get(draftsKey)!} change={changeDraft} draftError={draftIssues.get(draftsKey)}/>
       </div>}

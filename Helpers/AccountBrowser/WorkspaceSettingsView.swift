@@ -133,6 +133,12 @@ struct WorkspaceSettingsView: View {
 
     @ViewBuilder private var displaySections: some View {
         Section {
+            Picker("菜单栏显示", selection: model.binding(\.showStatusBarSpeed, change: WorkspaceSettingChange.showStatusBarSpeed)) {
+                Text("账号图标").tag(false)
+                Text("实时速度").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .help("显示最近的生成速度（Token/s），≈ 表示估算，空闲时显示 –。")
             Picker("额度周期", selection: model.binding(\.quotaPeriod, change: WorkspaceSettingChange.quotaPeriod)) {
                 ForEach(QuotaPeriod.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
             }

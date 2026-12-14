@@ -354,13 +354,13 @@ class RemoteClient {
     const id=crypto.randomUUID(), bytes=enc.encode(JSON.stringify({id,method,params}))
     if(bytes.length>16*1024*1024-16)return Promise.reject(new Error('附件过大，请分批发送'))
     return new Promise((resolve,reject)=>{
-      const read=method==='thread'||method==='threads'||method==='threadActions'||method==='options'
+      const read=method==='sessionUsage'||method==='thread'||method==='threads'||method==='threadActions'||method==='options'
       const start=Date.now()
       const timer=window.setTimeout(()=>{
         this.waiting.delete(id)
         if(read){
           if(this.active===s&&this.lastReceived<=start)this.probe()
-          reject(new Error(method==='threads'?'对话列表同步超时':method==='options'?'读取模型和工具超时':'对话同步超时'))
+          reject(new Error(method==='sessionUsage'?'会话用量同步超时':method==='threads'?'对话列表同步超时':method==='options'?'读取模型和工具超时':'对话同步超时'))
         }else reject(new DeliveryUncertain('未收到回复，请核对最新进度'))
       },timeout??(method==='threads'?12000:method==='thread'&&!params.cursor?15000:45000))
       this.waiting.set(id,{resolve,reject,timer,read})

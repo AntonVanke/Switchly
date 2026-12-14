@@ -378,7 +378,7 @@ final class RemoteControl {
             return account
         }
         var result: [String: Any] = [
-            "desktopOnly": true, "accountActions": true, "accountRemoval": true, "accounts": rows, "busy": model.busy,
+            "desktopOnly": true, "sessionUsage": true, "accountActions": true, "accountRemoval": true, "accounts": rows, "busy": model.busy,
             "refreshing": model.refreshing, "progress": model.switchProgress,
             "autoSwitch": defaults.bool(forKey: "switchOnQuotaStop"),
             "resumeEnabled": defaults.bool(forKey: "resumeAfterSwitch"),
@@ -454,6 +454,14 @@ final class RemoteControl {
             guard model.isSwitching else { throw RemoteFailure.message(model.notice ?? "未开始切换，请检查 Mac") }
             return accounts()
         case "usage": return usage()
+        case "sessionUsage":
+            let reading = await model.makeUsageDashboard().sessionMeter.read()
+            if args["revision"] as? String == reading.revision { return ["unchanged": true] }
+            let data = try JSONEncoder().encode(reading.report)
+            guard data.count < 15 << 20 else { throw RemoteFailure.message("会话记录过多，请在 Mac 仪表盘查看") }
+            var result = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+            result["revision"] = reading.revision
+            return result
         case "speed":
             let dashboard = model.makeUsageDashboard()
             let reading = await dashboard.sampleSpeed()

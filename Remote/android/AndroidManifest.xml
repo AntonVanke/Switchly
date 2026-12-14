@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.antonvanke.switchly"
-    android:versionCode="52" android:versionName="0.31.0">
+    android:versionCode="53" android:versionName="0.32.0">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -34,7 +34,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity android:name=".ScannerActivity" android:exported="false"
+        <activity android:name=".ScannerActivity" android:exported="false" android:resizeableActivity="true"
             android:theme="@android:style/Theme.Material.NoActionBar" />
     </application>
 </manifest>

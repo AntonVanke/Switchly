@@ -1,5 +1,6 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
-import {ArrowUp,Clock3,CloudOff,ClipboardList,PanelLeftClose,PanelLeftOpen,ChevronDown,ChevronLeft,ChevronRight,Command,CornerDownRight,Ellipsis,Folder,Layers,ListChecks,Paperclip,Plus,Play,RefreshCw,Square,SquarePen,X,Zap} from 'lucide-react'
+import {ChartNoAxesColumn,ArrowUp,Clock3,CloudOff,ClipboardList,PanelLeftClose,PanelLeftOpen,ChevronDown,ChevronLeft,ChevronRight,Command,CornerDownRight,Ellipsis,Folder,Layers,ListChecks,Paperclip,Plus,Play,RefreshCw,Square,SquarePen,X,Zap} from 'lucide-react'
+import {SessionUsage} from './SessionUsage'
 import {ToolMenu,GoalMenu,newSketch} from './ToolMenu'
 import {client} from './transport'
 import {type Draft,type Options,type HistoryCache,type Item,running,useHistory,useQuery} from './data'
@@ -60,12 +61,12 @@ function displayItems(items:Item[]){
 }
 
 type Props={mode:SendMode,online:boolean,offline:boolean, target:Selection, back:()=>void, draft:Draft, draftError?:string, change:ChangeDraft, open:(s:Selection)=>void, refresh:()=>void,
-  usage:()=>void,sidebar?:boolean,toggleSidebar:()=>void,host:string, connection:string, device:()=>void, cache:HistoryCache, options:ReturnType<typeof useQuery<Options>>}
-export function Chat({mode,online,offline,target,back,draft,draftError,change,open,refresh,cache,options,usage,sidebar,toggleSidebar,host,connection,device}:Props){
+  usage:()=>void,sessionUsage?:boolean,sidebar?:boolean,toggleSidebar:()=>void,host:string, connection:string, device:()=>void, cache:HistoryCache, options:ReturnType<typeof useQuery<Options>>}
+export function Chat({mode,online,offline,target,back,draft,draftError,change,open,refresh,cache,options,usage,sessionUsage,sidebar,toggleSidebar,host,connection,device}:Props){
   const {id:threadId,cwd}=target
   const history=useHistory(threadId,online,cache)
   const project=history.data?.project??target.project
-  const [sheet,setSheet]=useState<'more'|'activity'|'model'|'add'|'commands'|'goal'|'queue'|'photos'|''>('')
+  const [sheet,setSheet]=useState<'more'|'session'|'activity'|'model'|'add'|'commands'|'goal'|'queue'|'photos'|''>('')
   const {id:shotId,shot,setShot}=useScreenshot()
   const [editor,setEditor]=useState<{file:File,replace?:number}>()
   const [activityId,setActivityId]=useState<string>()
@@ -175,12 +176,15 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     patch({text})
   }
   const scrollEnd=()=>{const el=feed.current;if(el){el.scrollTop=el.scrollHeight;follow.current=true;setJump(false)}}
-  useLayoutEffect(()=>{
-    const ta=text.current!
-    const oldHeight=ta.offsetHeight
+  const fitText=(ta:HTMLTextAreaElement)=>{
     textResize.current?.cancel()
     ta.style.height='auto'
     ta.style.height=ta.scrollHeight+'px'
+  }
+  useLayoutEffect(()=>{
+    const ta=text.current!
+    const oldHeight=ta.offsetHeight
+    fitText(ta)
     const height=ta.offsetHeight
     if(didLayout.current&&height!==oldHeight){
       textResize.current=animate(ta,[{height:oldHeight+'px'},{height:height+'px'}],210)
@@ -223,7 +227,13 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   useLayoutEffect(()=>{
     const el=feed.current!
     const bar=footer.current!
+    const ta=text.current!
+    let width=ta.clientWidth
     const resize=()=>{
+      if(width!==ta.clientWidth){
+        width=ta.clientWidth
+        fitText(ta)
+      }
       el.style.setProperty('--footer-height',bar.offsetHeight+'px')
       if(follow.current&&!el.contains(document.activeElement))scrollEnd()
     }
@@ -473,11 +483,15 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     </Sheet>}
     {sheet==='more'&&<Sheet title={target.title} close={close}>
       <Row icon={Command} title="快捷指令" onClick={quick}/>
+      {threadId&&<Row icon={ChartNoAxesColumn} title="查看本会话用量" onClick={()=>setSheet('session')}/>}
       <Row icon={ListChecks} title="活动详情" onClick={()=>showActivity()}/>
       <Row icon={Layers} title="模型与思考" desc={modelName} onClick={()=>setSheet('model')}/>
       {canStop&&<Row icon={Square} title="停止执行" disabled={!online||working} onClick={()=>{close();stop()}}/>}
       <Row icon={SquarePen} title="新建对话" desc={project||'未归入项目'} onClick={()=>{close();open(newSelection(project,cwd))}}/>
       {threadId&&<Row icon={RefreshCw} title="同步最新消息" onClick={()=>{close();sync()}}/>}
+    </Sheet>}
+    {sheet==='session'&&threadId&&<Sheet title="会话用量" close={close}>
+      <SessionUsage online={online} thread={threadId} supported={sessionUsage}/>
     </Sheet>}
     {sheet==='activity'&&<Activity state={status} target={target} history={task} models={models}
       logs={activityId?groups.find(group=>group.some(item=>item.id===activityId))??logs:logs}

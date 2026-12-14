@@ -9,6 +9,8 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var item: NSStatusItem?
     private var subscriptions = Set<AnyCancellable>()
     private var avatarTask: Task<Void, Never>?
+    private var statusSpeedTask: Task<Void, Never>?
+    private var statusSummary = ""
     private var deferredQuit: AnyCancellable?
     private var displayedAccount: PanelSlot?
     private var displayedURL: URL?
@@ -61,11 +63,11 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self?.displayedAccount = slots.first { $0.id == current }
             self?.expiryAlerts = slots.filter { $0.subscriptionReminder(on: .now) != nil }.count
             self?.webAlerts = slots.filter { $0.webStatus.requiresLogin }.count
-            self?.updateStatusAvatar()
+            self?.updateStatusItem()
         }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
             .receive(on: RunLoop.main).sink { [weak self] _ in
-                self?.updateStatusAvatar()
+                self?.updateStatusItem()
                 self?.workspaceWindow.restoreMissingPortraits()
             }
             .store(in: &subscriptions)
@@ -90,6 +92,7 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         anchor.stop()
         avatarTask?.cancel()
+        statusSpeedTask?.cancel()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         model.stopMonitoring()
         model.remote.shutdown()
@@ -111,23 +114,35 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func refreshExpiryReminders() {
         expiryAlerts = model.slots.filter { $0.subscriptionReminder(on: .now) != nil }.count
-        updateStatusAvatar()
+        updateStatusItem()
     }
 
-    private func updateStatusAvatar() {
-        guard let button = item?.button else { return }
+    private func updateStatusItem() {
+        guard let item, let button = item.button else { return }
         let hidden = UserDefaults.standard.bool(forKey: "hideAccountAddresses")
         let accountName = displayedAccount?.displayName(hideAddress: hidden)
         var title = accountName.map { "Switchly · 当前账号 " + $0 } ?? "Switchly · 账号切换"
         let alert = webAlerts > 0 || expiryAlerts > 0
         if expiryAlerts > 0 { title += " · \(expiryAlerts) 个账号有订阅提醒" }
         if webAlerts > 0 { title += " · \(webAlerts) 个账号需处理网页登录" }
+        if UserDefaults.standard.bool(forKey: "showStatusBarSpeed") {
+            showStatusSpeed(item, button: button, title: title, alert: alert)
+            return
+        }
+        let restoringIcon = statusSpeedTask != nil
+        if restoringIcon {
+            statusSpeedTask?.cancel()
+            statusSpeedTask = nil
+            item.length = NSStatusItem.squareLength
+            button.title = ""
+            button.imagePosition = .imageOnly
+        }
         button.toolTip = title
         button.setAccessibilityLabel(title)
         let url = hidden ? nil : displayedAccount?.avatarURL
         let badge = hidden ? nil : displayedAccount?.webAvatarBadge
         let changedURL = displayedURL != url
-        guard changedURL || renderedAlert != alert || displayedBadge != badge else { return }
+        guard restoringIcon || changedURL || renderedAlert != alert || displayedBadge != badge else { return }
         renderedAlert = alert
         displayedBadge = badge
         if changedURL {
@@ -143,6 +158,50 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             displayedPhoto = image
             button.image = AccountAvatars.shared.statusIcon(for: image ?? displayedBadge?.image(size: 19), webAlert: webAlerts > 0 || expiryAlerts > 0)
             if image == nil { displayedURL = nil } // A future account refresh can retry after the image cache's backoff.
+        }
+    }
+
+    private func showStatusSpeed(_ item: NSStatusItem, button: NSStatusBarButton, title: String, alert: Bool) {
+        statusSummary = title
+        let dashboard = model.makeUsageDashboard()
+        if statusSpeedTask == nil || renderedAlert != alert {
+            renderedAlert = alert
+            let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+            button.font = font
+            button.image = alert ? NSImage(systemSymbolName: "exclamationmark.circle.fill", accessibilityDescription: "账号提醒") : nil
+            button.imagePosition = alert ? .imageLeading : .noImage
+            // Reserve three digits and a decimal so each sample leaves adjacent items in place.
+            let width = ("≈000.0 t/s" as NSString).size(withAttributes: [.font: font]).width
+            item.length = ceil(width) + 14 + (alert ? NSStatusBar.system.thickness : 0)
+        }
+        displaySpeed(StatusBarSpeed(dashboard.speed))
+        guard statusSpeedTask == nil else { return }
+        avatarTask?.cancel()
+        displayedURL = nil
+        displayedPhoto = nil
+        statusSpeedTask = Task { [weak self, model] in
+            while !Task.isCancelled {
+                let report: GenerationSpeed?
+                if model.panelVisible || dashboard.samplingSpeedOnMac {
+                    report = dashboard.speed
+                } else {
+                    report = await dashboard.sampleSpeed()
+                }
+                guard !Task.isCancelled else { return }
+                let reading = StatusBarSpeed(report)
+                self?.displaySpeed(reading)
+                try? await Task.sleep(for: reading.sampleInterval)
+            }
+        }
+    }
+
+    private func displaySpeed(_ reading: StatusBarSpeed) {
+        guard let button = item?.button else { return }
+        if button.title != reading.title { button.title = reading.title }
+        let title = statusSummary + " · " + reading.description
+        if button.toolTip != title {
+            button.toolTip = title
+            button.setAccessibilityLabel(title)
         }
     }
 

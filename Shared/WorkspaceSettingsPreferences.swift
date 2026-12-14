@@ -23,6 +23,7 @@ enum QuotaPeriod: String, CaseIterable, Sendable {
 }
 
 enum WorkspaceSettingChange: Codable, Sendable {
+    case showStatusBarSpeed(Bool)
     case quotaPeriod(String)
     case showResetTime(Bool)
     case showExpiryDate(Bool)
@@ -36,6 +37,7 @@ enum WorkspaceSettingChange: Codable, Sendable {
 }
 
 struct WorkspaceSettingsPreferences: Codable, Equatable, Sendable {
+    var showStatusBarSpeed = false
     var quotaPeriod = QuotaPeriod.automatic.rawValue
     var showResetTime = true
     var showExpiryDate = true
@@ -50,6 +52,7 @@ struct WorkspaceSettingsPreferences: Codable, Equatable, Sendable {
     init() {}
 
     init(defaults: UserDefaults) {
+        showStatusBarSpeed = defaults.bool(forKey: "showStatusBarSpeed")
         if let raw = defaults.string(forKey: "quotaPeriod"), let period = QuotaPeriod(rawValue: raw) {
             quotaPeriod = period.rawValue
         }
@@ -73,6 +76,7 @@ struct WorkspaceSettingsPreferences: Codable, Equatable, Sendable {
             return true
         }
         switch change {
+        case .showStatusBarSpeed(let value): return set(&showStatusBarSpeed, value, "showStatusBarSpeed")
         case .quotaPeriod(let value):
             guard QuotaPeriod(rawValue: value) != nil else { return false }
             return set(&quotaPeriod, value, "quotaPeriod")

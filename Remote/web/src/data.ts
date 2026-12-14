@@ -28,6 +28,7 @@ export type Account = {
   quotas:Partial<Record<Unit, {remaining:number, resetAt?:number}>>
 }
 export type Accounts = {
+  sessionUsage?:boolean
   accounts:Account[], accountActions?:boolean, accountRemoval?:boolean, removalNotice?:string, refreshing?:boolean, busy:boolean, progress:string,
   notice?:string, autoSwitch:boolean, resumeEnabled:boolean, host:string
 }

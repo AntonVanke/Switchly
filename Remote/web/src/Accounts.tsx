@@ -193,7 +193,7 @@ export function UsagePage({users,online,scope,setScope}:{users:UserData,online:b
   const choose=(id?:number)=>{setScope(id);setChoosing(false)}
   return <>
     <div className="heading spread"><b>统计账号</b>
-      <button className="secondary sm" onClick={()=>setChoosing(true)}>{current?.name||'全部账号'} <ChevronDown/></button>
+      <button className="secondary sm" onClick={()=>setChoosing(true)}><span className="txt">{current?.name||'全部账号'}</span><ChevronDown/></button>
     </div>
     <Segments inset options={['近 7 天','近 30 天','近 90 天']} current={range} select={r=>{setRange(r);setIndex(r?5:6)}}/>
     <div className="scroll pad">

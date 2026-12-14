@@ -339,8 +339,11 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
     private func updateSnapshot() {
         let snapshot = dashboard.presentation(model: model)
         if lastSnapshot != snapshot {
+            // Speed updates arrive much more often than the session list changes.
+            var update = snapshot
+            if lastSnapshot?.sessions == snapshot.sessions { update.sessions = nil }
             lastSnapshot = snapshot
-            connection?.send(WorkspaceDisplayCommand(kind: "snapshot", snapshot: snapshot))
+            connection?.send(WorkspaceDisplayCommand(kind: "snapshot", snapshot: update))
         }
     }
 

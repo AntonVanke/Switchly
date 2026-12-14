@@ -126,6 +126,8 @@ public final class MainActivity extends Activity {
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
+        getWindow().getDecorView().requestApplyInsets();
+        page.requestLayout();
         updateBars(pageDark);
     }
 

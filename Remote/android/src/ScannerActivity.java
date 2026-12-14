@@ -35,7 +35,9 @@ import java.util.Arrays;
 import java.util.Comparator;
 
 public final class ScannerActivity extends Activity implements SurfaceHolder.Callback {
+    private FrameLayout viewport;
     private SurfaceView preview;
+    private float previewRatio;
     private CameraDevice camera;
     private HandlerThread worker;
     private Handler decoder;
@@ -49,9 +51,12 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         FrameLayout layout = new FrameLayout(this);
         layout.setBackgroundColor(Color.BLACK);
         layout.setFitsSystemWindows(true);
+        viewport = new FrameLayout(this);
+        layout.addView(viewport);
         preview = new SurfaceView(this);
         preview.getHolder().addCallback(this);
-        layout.addView(preview);
+        viewport.addView(preview);
+        viewport.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> resizePreview());
 
         int inset = Math.round(24 * getResources().getDisplayMetrics().density);
         TextView label = new TextView(this);
@@ -84,6 +89,13 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {}
     @Override public void surfaceDestroyed(SurfaceHolder holder) { stop(); }
 
+    private void resizePreview() {
+        if (previewRatio == 0) return;
+        int w = viewport.getWidth(), h = viewport.getHeight();
+        preview.setLayoutParams(new FrameLayout.LayoutParams(Math.max(w, Math.round(h * previewRatio)),
+                Math.max(h, Math.round(w / previewRatio)), Gravity.CENTER));
+    }
+
     private void start() {
         if (opening || camera != null) return;
         CameraManager manager = getSystemService(CameraManager.class);
@@ -101,10 +113,8 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
                 int display = getWindowManager().getDefaultDisplay().getRotation() * 90;
                 boolean swap = (sensor - display) % 180 != 0;
                 float ratio = (float) size.getWidth() / size.getHeight();
-                if (swap) ratio = 1 / ratio;
-                int w = preview.getWidth(), h = preview.getHeight();
-                preview.setLayoutParams(new FrameLayout.LayoutParams(Math.max(w, Math.round(h * ratio)),
-                        Math.max(h, Math.round(w / ratio)), Gravity.CENTER));
+                previewRatio = swap ? 1 / ratio : ratio;
+                resizePreview();
                 preview.getHolder().setFixedSize(size.getWidth(), size.getHeight());
                 worker = new HandlerThread("QR");
                 worker.start();

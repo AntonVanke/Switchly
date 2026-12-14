@@ -21,9 +21,13 @@ final class UsageDashboard: ObservableObject {
 
     private let accounts: CodexAccounts
     private let meter: LocalUsageMeter
+    let sessionMeter: SessionUsageMeter
+    private var sessionTask: Task<Void, Never>?
+    @Published private(set) var sessions: SessionUsageReport?
     private let speedMeter: GenerationSpeedMeter
     private var streams = GenerationStream()
     private var speedTask: Task<Void, Never>?
+    var samplingSpeedOnMac: Bool { speedTask != nil }
     @Published private(set) var speed: GenerationSpeed?
     private(set) var speedRevision = UUID().uuidString
     private let cacheURL: URL
@@ -35,6 +39,7 @@ final class UsageDashboard: ObservableObject {
 
     init(accounts: CodexAccounts, home: URL?, directory: URL) {
         self.accounts = accounts
+        sessionMeter = SessionUsageMeter(home: home)
         meter = LocalUsageMeter(home: home, cacheURL: directory.appendingPathComponent("local-usage-v1.json"))
         local = meter.cachedReading
         speedMeter = GenerationSpeedMeter(home: home, cache: directory.appendingPathComponent("speed-v2.json"))
@@ -83,6 +88,17 @@ final class UsageDashboard: ObservableObject {
             speedTask = Task { [weak self] in
                 while !Task.isCancelled, let reading = await self?.sampleSpeed() {
                     do { try await Task.sleep(for: reading.sampleInterval) }
+                    catch { return }
+                }
+            }
+        }
+        if !mobile && sessionTask == nil {
+            sessionTask = Task(priority: .utility) { [weak self, sessionMeter] in
+                while !Task.isCancelled {
+                    let report = await sessionMeter.read().report
+                    guard !Task.isCancelled else { return }
+                    if self?.sessions != report { self?.sessions = report }
+                    do { try await Task.sleep(for: .seconds(8)) }
                     catch { return }
                 }
             }
@@ -174,6 +190,8 @@ final class UsageDashboard: ObservableObject {
     func stop(mobile: Bool = false) {
         if mobile { visibleOnPhone = false } else { visibleOnMac = false }
         if !visibleOnMac {
+            sessionTask?.cancel()
+            sessionTask = nil
             speedTask?.cancel()
             speedTask = nil
         }
@@ -231,7 +249,7 @@ extension UsageDashboard {
         }
         return UsagePresentation(today: today, loading: loading, isSwitching: model.isSwitching,
                                  localTokens: reading?.tokens, localHelp: localHelp, accounts: rows,
-                                 all: .init(combined), allSeries: combined.series, currentAccountID: model.currentSlot, speed: speed)
+                                 all: .init(combined), allSeries: combined.series, currentAccountID: model.currentSlot, speed: speed, sessions: sessions)
     }
 }
 

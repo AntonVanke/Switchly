@@ -5,6 +5,8 @@ private typealias UsageState<T> = SwiftUI.State<T>
 
 private enum UsageScope: Hashable { case all, account(Int) }
 
+private enum DashboardTab: String, CaseIterable { case speed = "速度", usage = "用量", sessions = "会话" }
+
 private enum ActivityMode: String, CaseIterable { case daily = "每日", weekly = "每周", cumulative = "区间累计" }
 
 private func monthDay(_ key: String) -> String {
@@ -55,6 +57,7 @@ struct UsagePresentation: Codable, Equatable, Sendable {
     let allSeries: [UsageAccountSeries]
     var currentAccountID: Int? = nil
     var speed: GenerationSpeed? = nil
+    var sessions: SessionUsageReport? = nil
 }
 
 @MainActor
@@ -65,7 +68,7 @@ struct UsagePresentationView: View {
     @UsageState private var scope: UsageScope? = .all
     @UsageState private var mode = ActivityMode.daily
     @UsageState private var period = 30
-    @UsageState private var showSpeed = true
+    @UsageState private var tab = DashboardTab.speed
 
     init(snapshot: UsagePresentation, account: Binding<Int?>? = nil, refresh: @escaping () -> Void) {
         self.snapshot = snapshot
@@ -83,28 +86,45 @@ struct UsagePresentationView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("仪表盘").font(.title2.bold())
-                    if showSpeed {
-                        Text("本机 · 全部账号").font(.callout).foregroundStyle(.secondary)
+            GeometryReader { bounds in
+                HStack(spacing: 0) {
+                    header.frame(maxWidth: .infinity)
+                    if tab == .sessions, bounds.size.width >= SessionUsageView.splitWidth,
+                       snapshot.sessions?.sessions.isEmpty == false {
+                        Divider()
+                        Text("会话用量").font(.headline).frame(maxWidth: .infinity)
                     }
                 }
-                Spacer()
-                if showSpeed && snapshot.speed?.indexing == true {
-                    ProgressView().controlSize(.small).help("正在统计生成速度")
-                }
-                Picker("仪表盘", selection: $showSpeed) {
-                    Text("速度").tag(true)
-                    Text("用量").tag(false)
-                }
-                .labelsHidden().pickerStyle(.segmented).frame(width: 148)
+                .frame(maxHeight: .infinity)
             }
-            .padding(.horizontal, 20).frame(height: 72)
+            .frame(height: 72)
             Divider()
-            if showSpeed { GenerationSpeedView(report: snapshot.speed) }
-            else { usage }
+            switch tab {
+            case .speed: GenerationSpeedView(report: snapshot.speed)
+            case .usage: usage
+            case .sessions: SessionUsageView(report: snapshot.sessions).equatable()
+            }
         }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("仪表盘").font(.title2.bold())
+                if tab == .speed {
+                    Text("本机 · 全部账号").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if tab == .speed && snapshot.speed?.indexing == true {
+                ProgressView().controlSize(.small).help("正在统计生成速度")
+            }
+            Picker("仪表盘", selection: $tab) {
+                ForEach(DashboardTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .labelsHidden().pickerStyle(.segmented).fixedSize()
+        }
+        .padding(.horizontal, 20)
     }
 
     private var usage: some View {

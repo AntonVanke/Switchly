@@ -4,6 +4,7 @@ import {UsagePage} from './Accounts'
 import {client} from './transport'
 import {IconButton,Problem,Segments,Sheet,errorText} from './ui'
 import type {Accounts,useQuery} from './data'
+import {SessionUsage} from './SessionUsage'
 import './dashboard.css'
 
 type Totals={tokens:number,milliseconds:number,segments:number}
@@ -215,8 +216,8 @@ export function Dashboard({users,online,initial}:{users:ReturnType<typeof useQue
   return <>
     <div className="heading spread dashHead">
       <div><h1 className="pageTitle">仪表盘</h1>{!view&&<div className="tiny muted">本机 · 全部账号</div>}</div>
-      <Segments options={['速度','用量']} current={view} select={setView}/>
+      <Segments options={['速度','用量','会话']} current={view} select={setView}/>
     </div>
-    {view?<UsagePage users={users} online={online} scope={scope} setScope={setScope}/>:<Speed online={online}/>}
+    {view===2?<SessionUsage online={online} supported={users.value&&!!users.value.sessionUsage}/>:view?<UsagePage users={users} online={online} scope={scope} setScope={setScope}/>:<Speed online={online}/>}
   </>
 }

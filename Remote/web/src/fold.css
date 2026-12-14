@@ -23,20 +23,11 @@
 .split .homeScreen .search{padding-inline:9px}
 .split .homeScreen .search input::placeholder{font-size:12px}
 .split .homeScreen .quick{font-size:12px}
-.split .composer{max-height:60dvh}
 @media(min-width:680px){
   dialog.sheet{width:min(94vw,540px);max-height:88dvh;margin: auto auto max(18px,env(safe-area-inset-bottom));border-radius:26px}
   dialog.sheet:has(.previewBody){width:min(96vw,1080px);height:92dvh}
   .split .chatBody .composerWrap{padding-inline:16px}
   .split .feed{padding-inline:20px}
-}
-@media(horizontal-viewport-segments:2){
-  .split:not(.collapsed){--rail:env(viewport-segment-width 0 0, 34%);--hinge:calc(env(viewport-segment-left 1 0, 34%) - env(viewport-segment-right 0 0, 34%))}
-}
-@media(vertical-viewport-segments:2){
-  .chatBody .composerWrap{max-height:calc(env(viewport-segment-height 0 1, 48dvh) - 12px)}
-  .chatBody .feed{max-height:calc(env(viewport-segment-height 0 0, 50dvh) - 68px)}
-  dialog.sheet{max-height:calc(env(viewport-segment-height 0 1, 48dvh) - 8px);margin-bottom:0}
 }
 @media(prefers-reduced-motion:reduce){
   .split :is(.chatScreen,.homeScreen),.foldStart{transition:none}
@@ -77,11 +68,77 @@
 .expanded .settingsColumn .cardrow+.cardrow{border-top-left-radius:0;border-top-right-radius:0}
 .expanded .settingsColumn .seg{min-height:43px}
 .expanded .settingsColumn .seg button{min-height:37px}
-@media(horizontal-viewport-segments:2){
-  #root:has(.deck.expanded){width:100%}
-  .expanded :is(.accountLayout,.settings){--left:calc(env(viewport-segment-width 0 0,50%) - env(safe-area-inset-left,0px));--gutter:calc(env(viewport-segment-left 1 0,50%) - env(viewport-segment-right 0 0,50%))}
-}
 @media(prefers-reduced-motion:no-preference){
   .accountDetail{animation:accountIn .2s ease-out}
   @keyframes accountIn{from{opacity:.45;transform:translateY(5px)}}
+}
+
+.homeScreen{container:home / size}
+.homeScreen .heading .sm{flex-shrink:1;max-width:70%}
+.step{overflow-wrap:anywhere}
+.queuedMessage .row:last-child{flex-wrap:wrap;row-gap:4px}
+.photoSheet .photoGrid{grid-auto-rows:max-content}
+.chatBody{container:chat / size}
+.composer{max-height:min(60dvh,calc(100cqh - 48px));overflow-y:auto;scrollbar-width:none;scroll-padding-bottom:50px}
+.composer .tools{position:sticky;bottom:-9px;padding-bottom:9px;margin-bottom:-9px;background:var(--pop)}
+@container chat (max-height:320px){
+  .composerWrap{padding-bottom:6px}
+  .composerWrap .composer{padding-block:6px;max-height:max(86px,calc(100cqh - 66px))}
+  .composer .tools{bottom:-6px;padding-bottom:6px;margin-bottom:-6px}
+  .composer .picks{margin-bottom:3px}
+  .composer .draftPhoto .thumb{height:34px;width:34px}
+  .composerWrap .shotPopup img{height:48px}
+}
+@container home (max-height:420px){
+  .homeScreen .top,.homeScreen .heading{padding-block:2px;min-height:0}
+  .homeScreen .pageTitle{font-size:21px}
+  .homeScreen .tabs{padding-block:1px}
+  .homeScreen .tabs button{min-height:40px;--is:17px}
+  .homeScreen .expiredSummary{margin-top:4px;min-height:38px;padding-block:5px}
+}
+@container home (max-height:305px){
+  .homeScreen .top .device,.homeScreen .heading .sm{min-height:32px;padding-block:3px}
+  .homeScreen .tabs button{flex-direction:row;gap:3px}
+  .homeScreen .accountList{overflow:auto}
+  .accountList>.scroll{min-height:84px}
+}
+@media(max-height:305px){
+  .homeScreen:has(.dashHead){overflow-y:auto}
+  .homeScreen:has(.dashHead)>.scroll{flex:none}
+  .homeScreen:has(.dashHead)>.tabs{position:sticky;bottom:0;margin-top:auto}
+}
+@media(max-height:420px){
+  .chatScreen .chatHead{padding-block:3px;min-height:46px}
+  dialog.photoSheet[open]{max-height:97dvh;overflow-y:auto;margin-bottom:0;padding-block:4px}
+  .photoSheet .photoGrid{min-height:86px;grid-template-columns:repeat(auto-fit,minmax(76px,1fr))}
+  .photoSheet .photoBar,.photoSheet .panelTitle{margin-block:2px}
+  dialog.photoEditor[open]{padding-block:2px;overflow-y:auto}
+  .photoEditor .canvasBox{padding-block:2px;min-height:60px}
+  .photoEditor .editorTools{min-height:auto;gap:6px;flex:none}
+}
+
+@media(horizontal-viewport-segments:2){
+  :root{
+    --first:env(viewport-segment-right 0 0,50vw);
+    --second:env(viewport-segment-left 1 0,50vw);
+    --panel:calc(var(--first) - env(safe-area-inset-left,0px));
+    --gap:calc(var(--second) - var(--first));
+  }
+  #root{width:var(--first);margin-left:0}
+  #root:has(.deck:is(.expanded,.split)){width:100%}
+  .split{--rail:var(--panel);--hinge:var(--gap)}
+  .split.collapsed .chatScreen{left:calc(var(--rail) + var(--hinge))}
+  .expanded :is(.accountLayout,.settings){--left:var(--panel);--gutter:var(--gap)}
+  .expanded .top .device{max-width:calc(var(--panel) - 18px)}
+  .expanded .tabs{display:grid;grid-template-columns:repeat(2,calc(var(--panel) / 2)) var(--gap) 1fr 1fr;padding-inline:0}
+  .expanded .tabs button:nth-child(3){grid-column:4}
+  .homeScreen .speed{display:block}
+  .speed .speedTrend{border-left:0;border-top:1px solid var(--line)}
+  dialog:is(.sheet,.photoEditor,.zoomImage)[open]{left:0;right:auto;width:var(--first);max-width:var(--first);margin-inline:0}
+  .inChat dialog:is(.sheet,.photoEditor,.zoomImage)[open]{left:var(--second);width:calc(100vw - var(--second));max-width:calc(100vw - var(--second))}
+}
+@media(vertical-viewport-segments:2){
+  :root{--upper:env(viewport-segment-bottom 0 0,50dvh)}
+  #root{max-height:var(--upper)}
+  dialog:is(.sheet,.photoEditor,.zoomImage)[open]{top:auto;bottom:calc(100dvh - var(--upper));max-height:var(--upper);margin-block:0}
 }
