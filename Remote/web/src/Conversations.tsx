@@ -1,19 +1,23 @@
 import {useState, type CSSProperties} from 'react'
-import {Brain, CheckCheck, ChevronDown, CircleHelp, CircleAlert, Folder, MessagesSquare, Pause, Plus, RefreshCw, Search, ShieldCheck, SquarePen, Terminal, X} from 'lucide-react'
+import {Brain, CheckCheck, ChevronDown, CircleHelp, CircleAlert, Folder, Hourglass, MessagesSquare, Pause, Plus, RefreshCw, Search, ShieldCheck, SquarePen, Terminal, X} from 'lucide-react'
 import {type Phase, type Thread, running, useThreads} from './data'
 import {IconButton, Segments, Problem, shortTime} from './ui'
 import {Elapsed} from './Elapsed'
 
 export const phases = {
   idle: ['已完成',CheckCheck,'mid'], running:['正在执行',Terminal,'jade'], thinking:['正在思考',Brain,'violet'],
-  waiting:['等待回答',CircleHelp,'amber'], reconnecting:['网络重连',RefreshCw,'bad'], failed:['执行异常',CircleAlert,'bad'],
+  waiting:['等待回答',CircleHelp,'amber'], reconnecting:['任务重连',RefreshCw,'bad'], modelBusy:['模型繁忙',Hourglass,'amber'], failed:['执行异常',CircleAlert,'bad'],
   paused:['已暂停',Pause,'mid'], approval:['等待确认',ShieldCheck,'amber']
 } as const
-export type Selection = Pick<Thread,'id'|'title'|'project'|'cwd'> & Partial<Pick<Thread,'snippet'|'updatedAt'>> & {sentFrom?:number}
+export type Selection = Pick<Thread,'id'|'title'|'project'|'cwd'> & Partial<Pick<Thread,'snippet'|'updatedAt'|'state'|'startedAt'|'modelBusy'>> & {sentFrom?:number}
 export const newSelection = (project = '', cwd?:string):Selection => ({id:'',title:'新对话',project,cwd})
-export function Status({state}: {state:Phase|'approval'}) {
-  const [text,Icon,tone]=phases[state] || phases.idle
-  return <span className="row" data-phase={state} style={{color:'var(--'+tone+')',gap:4}}><Icon />{text}</span>
+function phaseKey(state:Phase|'approval',modelBusy?:boolean){
+  return state==='reconnecting'&&modelBusy?'modelBusy':state
+}
+export function Status({state,modelBusy}: {state:Phase|'approval',modelBusy?:boolean}) {
+  const key=phaseKey(state,modelBusy)
+  const [text,Icon,tone]=phases[key] || phases.idle
+  return <span className="row" data-phase={key} style={{color:'var(--'+tone+')',gap:4}}><Icon />{text}</span>
 }
 
 type Props={current?:string,list:ReturnType<typeof useThreads>, open:(t:Selection)=>void, create:()=>void, online:boolean}
@@ -56,7 +60,7 @@ export function Conversations({current,list, open, create, online}:Props) {
             {(!project||threads[0].cwd)&&<IconButton icon={Plus} kind="" label={'新建对话 '+project} disabled={!online} onClick={()=>open(newSelection(project,project?threads[0].cwd:undefined))} />}
           </div>
           <div className="foldRows" inert={folded}><div>{threads.map(t=>{
-            const [label,Icon,tone]=phases[t.state]||phases.idle
+            const [label,Icon,tone]=phases[phaseKey(t.state,t.modelBusy)]||phases.idle
             return <button key={t.id} aria-current={t.id===current?'page':undefined} className="conv" style={{'--tone':'var(--'+tone+')'} as CSSProperties} onClick={()=>open(t)}>
               <span className="mark"><Icon /></span><div className="grow">
                 <div className="spread"><span className="ct txt">{t.title||'未命名对话'}</span><span className="when">{shortTime(t.updatedAt)}</span></div>

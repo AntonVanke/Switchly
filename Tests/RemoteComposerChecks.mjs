@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {beginSend,formatElapsed,packDraft,restoreSend,routeSend,unpackDraft,updateSend} from '../Remote/web/src/sendMode.ts'
+import {actionRoute,beginSend,formatElapsed,packDraft,restoreSend,routeSend,taskChanged,unpackDraft,updateSend} from '../Remote/web/src/sendMode.ts'
 import {continueList,numberLines} from '../Remote/web/src/lists.ts'
 
 for(const [value,next] of [
@@ -29,6 +29,23 @@ assert.equal(routeSend('follow',true,false,true,false),'unavailable')
 assert.equal(routeSend('steer',false,true,false,false),'send')
 assert.equal(routeSend('follow',false,true,false,true),'enqueue')
 console.log('Composer numbering, selection, empty line, decimal, checklist and code fence checks passed')
+
+const desktop={state:'thinking',canSteer:true,canQueue:true,steerTurnId:'current',startedAt:420}
+const cached={state:'thinking',startedAt:420,cachedAt:450}
+assert.equal(actionRoute('steer',true,cached),'unavailable')
+assert.equal(actionRoute('follow',true,cached),'unavailable')
+assert.equal(actionRoute('steer',true,{...desktop,steerTurnId:undefined}),'unavailable')
+assert.equal(actionRoute('steer',true,desktop),'steer')
+assert.equal(actionRoute('follow',true,desktop),'enqueue')
+assert.equal(actionRoute('steer',true,{...desktop,state:'reconnecting',modelBusy:true}),'unavailable')
+assert.equal(actionRoute('steer',true,{turnId:'owned'}),'steer')
+assert.equal(actionRoute('steer',false,{state:'idle',canQueue:true,queued:['pending']}),'enqueue')
+assert.equal(taskChanged(cached,desktop),false)
+assert.equal(taskChanged(cached,{...desktop,startedAt:460}),true)
+assert.equal(taskChanged(desktop,{...desktop,steerTurnId:'different'}),true)
+assert.equal(taskChanged(desktop,{state:'idle'}),true)
+assert.equal(taskChanged(desktop,{turnId:'current'}),false)
+console.log('Cached actions, live task identity, model capacity and queue routing passed')
 
 const firstFile=new File(['before'],'附件.png',{type:'image/png'})
 const secondFile=new File(['after'],'附件.png',{type:'image/png'})

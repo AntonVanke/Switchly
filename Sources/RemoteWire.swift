@@ -322,7 +322,7 @@ final class RemoteConnection {
                 try onAuthenticated()
                 if canCache { cacheWire = try RemoteWire(secret: secret) }
                 status("在线")
-                send(["event": "ready"])
+                send(["event": "ready", "desktopOnly": true])
                 return
             }
             guard let clear = try wire?.open(data),

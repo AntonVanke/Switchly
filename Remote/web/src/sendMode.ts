@@ -1,4 +1,4 @@
-import type {Draft} from './data'
+import type {Draft,History,Phase} from './data'
 
 export type SendMode='follow'|'steer'
 
@@ -6,6 +6,19 @@ export function routeSend(mode:SendMode, active:boolean, canQueue:boolean, canSt
   if(!active)return canQueue&&pending?'enqueue':'send'
   if(mode==='follow')return canQueue?'enqueue':'unavailable'
   return canSteer?'steer':'unavailable'
+}
+
+export function actionRoute(mode:SendMode,active:boolean,live?:History){
+  if(live?.blockedReason||live?.modelBusy)return 'unavailable'
+  const turn=live?.turnId??live?.steerTurnId
+  return routeSend(mode,active,!!live?.canQueue,!!turn&&!!(live?.canSteer??live?.turnId),!!live?.queued?.length)
+}
+
+export function taskChanged(before:{startedAt?:number,turnId?:string,steerTurnId?:string,state?:Phase}|undefined,after:History){
+  if(!before)return false
+  const turn=before.turnId??before.steerTurnId
+  if(turn)return turn!==(after.turnId??after.steerTurnId)
+  return before.startedAt!=null&&after.startedAt!=null&&before.startedAt!==after.startedAt
 }
 
 type Route=Exclude<ReturnType<typeof routeSend>,'unavailable'>

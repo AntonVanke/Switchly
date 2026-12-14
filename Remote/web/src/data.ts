@@ -6,7 +6,7 @@ import type {AnswerDraft} from './questions'
 
 export type Phase = 'idle'|'running'|'thinking'|'waiting'|'reconnecting'|'failed'|'paused'
 export type TaskTime = {startedAt?:number,durationMs?:number,cachedAt?:number}
-export type Thread = TaskTime & {id:string, title:string, project:string, cwd?:string, state:Phase, snippet?:string, updatedAt:number}
+export type Thread = TaskTime & {id:string, title:string, project:string, cwd?:string, state:Phase, modelBusy?:boolean, snippet?:string, updatedAt:number}
 export type Question = {id:string, question:string, header?:string, multi?:boolean, options?:{label:string, description?:string}[]}
 export type Attachment = {name:string,resource?:string}
 export type Item = {
@@ -16,12 +16,12 @@ export type Item = {
   title?:string, detail?:string, src?:string, requestId?:string, answered?:string, answers?:Record<string,string>, replyTo?:string, questions?:Question[], decisions?:string[]
 }
 export type History = TaskTime & {
-  items:Item[], partial?:boolean, gaps?:{before:string,cursor:string}[], state:Phase, turnId?:string, cursor?:string, project?:string, revision?:string,
+  items:Item[], partial?:boolean, gaps?:{before:string,cursor:string}[], state:Phase, modelBusy?:boolean, turnId?:string, cursor?:string, project?:string, revision?:string,
   model?:string, fast?:boolean, depth?:string, canQueue?:boolean, canSteer?:boolean, steerTurnId?:string, resumeTurnId?:string, queued?:string[]
-  canStop?:boolean,sendReceipts?:boolean,queueItems?:{token:string,text:string,canSteer:boolean,canEdit:boolean,canReorder?:boolean}[]
+  lastTurnId?:string,blockedReason?:string,canStop?:boolean,sendReceipts?:boolean,queueItems?:{token:string,text:string,canSteer:boolean,canEdit:boolean,canReorder?:boolean,canCancel?:boolean,canStart?:boolean}[]
 }
 export type Tool = {id:string,name:string,description?:string,category?:'app'|'skill'|'plugin'|'mcp',server?:string,action?:string}
-export type Options = {plan?:boolean,models:{id:string, name:string, depths:string[], fast:boolean, isDefault?:boolean}[], tools?:Tool[]}
+export type Options = {desktopOnly?:boolean,blockedReason?:string,plan?:boolean,models:{id:string, name:string, depths:string[], fast:boolean, isDefault?:boolean}[], tools?:Tool[]}
 export type Unit = '5h'|'7d'|'month'
 export type Account = {
   id:number, name:string, plan:string, current:boolean, authorized:boolean, recommended:boolean, expiresAt?:number,
@@ -70,7 +70,7 @@ function merge<T extends {id:string}>(prior:T[], next:T[]) {
   return Array.from(new Map([...prior, ...next].map(x=>[x.id,x])).values())
 }
 
-type ThreadEvent = TaskTime & {threadId:string, queued?:string[], state?:Phase, turnId?:string, item?:Item, resolved?:string, refresh?:boolean}
+type ThreadEvent = TaskTime & {threadId:string, queued?:string[], state?:Phase, modelBusy?:boolean, turnId?:string, item?:Item, resolved?:string, refresh?:boolean}
 type Page<T> = (T & {unchanged?:false,revision?:string}) | {unchanged:true,revision:string,state?:Phase,turnId?:string}
 
 function clock(prev:TaskTime,e:ThreadEvent):TaskTime{
@@ -81,7 +81,8 @@ function clock(prev:TaskTime,e:ThreadEvent):TaskTime{
 
 function updateList(rows:Thread[], e:ThreadEvent) {
   return rows.map(t=>t.id===e.threadId ? {
-    ...t,...clock(t,e), state:settledState(e.state??t.state,e.durationMs), snippet:e.item?.questions?.[0]?.question||e.item?.title||e.item?.text?.slice(-128)||t.snippet,
+    ...t,...clock(t,e), state:settledState(e.state??t.state,e.durationMs),modelBusy:e.state?e.modelBusy:t.modelBusy,
+    snippet:e.item?.questions?.[0]?.question||e.item?.title||e.item?.text?.slice(-128)||t.snippet,
     updatedAt:Date.now()/1000
   }:t)
 }
@@ -124,7 +125,7 @@ function useLocalHistory(name:string,value?:Thread[]|History) {
   },[local,name,value])
 }
 
-function useWarmHistory(rows:Thread[],online:boolean,selected?:string) {
+function useWarmHistory(rows:Thread[],online:boolean) {
   const local=client.local
   const latest=useRef(rows)
   latest.current=rows
@@ -137,7 +138,7 @@ function useWarmHistory(rows:Thread[],online:boolean,selected?:string) {
       if(stopped||!local)return
       const now=Date.now()
       const row=!document.hidden&&latest.current.slice(0,60).find(t=>
-        t.id!==selected&&!t.cachedAt&&now>=(retryAt.get(t.id)??0)&&(saved.get(t.id)??-1)<t.updatedAt)
+        !t.cachedAt&&now>=(retryAt.get(t.id)??0)&&(saved.get(t.id)??-1)<t.updatedAt)
       if(row){
         saved.set(row.id,row.updatedAt)
         try{
@@ -156,13 +157,13 @@ function useWarmHistory(rows:Thread[],online:boolean,selected?:string) {
     }
     timer=window.setTimeout(step,1700)
     return ()=>{stopped=true;clearTimeout(timer)}
-  },[online,local,selected])
+  },[online,local])
 }
 
 export function useThreads(online:boolean,selected?:string) {
   const [rows,setRows]=useState<Thread[]>(()=>joinIndex([],client.recent?.threads||[]))
   const [warm,setWarm]=useState(false)
-  useWarmHistory(rows,online&&warm,selected)
+  useWarmHistory(rows,online&&warm&&!selected)
   useLocalHistory('@threads',rows.some(t=>!t.cachedAt)?rows:undefined)
   useEffect(()=>client.subscribe(e=>{
     if(e.event==='recent')setRows(prev=>prev.some(t=>!t.cachedAt)?prev:joinIndex([],client.recent?.threads||[]))
@@ -174,8 +175,10 @@ export function useThreads(online:boolean,selected?:string) {
   const revision=useRef<string|undefined>(undefined)
   const loading=useRef<Map<string,ThreadEvent>|undefined>(undefined)
   const known=useRef(new Set<string>())
+  const retry=useRef<number|undefined>(undefined)
   const refresh=useCallback(async(more?:string,check=false)=>{
     if(loading.current||!online)return
+    clearTimeout(retry.current)
     const updates=new Map<string,ThreadEvent>()
     loading.current=updates
     setBusy(true)
@@ -196,11 +199,16 @@ export function useThreads(online:boolean,selected?:string) {
         })
       }
       setError('')
-    }catch(e){if(loading.current===updates)setError(errorText(e))}
+    }catch(e){
+      if(loading.current!==updates)return
+      setError(errorText(e))
+      if(!more&&client.desktopOnly)retry.current=window.setTimeout(()=>{if(!document.hidden)void refresh(undefined,true)},2200)
+    }
     finally{if(loading.current===updates){loading.current=undefined;setBusy(false)}}
   },[online])
   useEffect(()=>{
     if(!online)return
+    if(!client.desktopOnly){setError('请先更新 Mac 上的 Switchly');return}
     const poll=()=>{if(!document.hidden)void refresh(undefined,true)}
     void refresh()
     const background=()=>{if(document.hidden)void refresh(undefined,true)}
@@ -217,10 +225,10 @@ export function useThreads(online:boolean,selected?:string) {
       else if(!missing)missing=window.setTimeout(()=>{missing=undefined;poll()},450)
     })
     return ()=>{
-      clearInterval(timer);clearTimeout(missing);unsubscribe()
+      clearInterval(timer);clearTimeout(missing);clearTimeout(retry.current);unsubscribe()
       window.removeEventListener('switchly:sync',background)
       document.removeEventListener('visibilitychange',poll)
-      loading.current=undefined
+      loading.current=undefined;setBusy(false);setError('')
     }
   },[online,refresh])
   return {rows,cursor,error,busy,refresh}
@@ -228,8 +236,10 @@ export function useThreads(online:boolean,selected?:string) {
 
 function updateHistory(prev:History,e:ThreadEvent):History {
   const items=e.resolved?prev.items.filter(i=>i.requestId!==e.resolved):prev.items
+  const changed=e.startedAt!=null&&prev.startedAt!=null&&e.startedAt!==prev.startedAt
   return {...prev,...clock(prev,e),queued:e.queued??prev.queued,revision:e.refresh&&!e.item&&!e.resolved?prev.revision:undefined,items:e.item?merge(items,[e.item]):items,
-    state:e.state??prev.state,turnId:e.turnId??(e.refresh?prev.turnId:undefined)}
+    state:e.state??prev.state,modelBusy:e.state?e.modelBusy:prev.modelBusy,
+    turnId:e.turnId??(changed?undefined:prev.turnId),steerTurnId:changed?undefined:prev.steerTurnId}
 }
 
 type HistoryPage=Page<History & {baseRevision?:string,order?:string[]}>
@@ -268,6 +278,29 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
   const [busy,setBusy]=useState(false)
   const [synced,setSynced]=useState(false)
   const latest=useRef(data)
+  // Only a reply on this connection may enable sending. Cached pages stay read-only.
+  const [actions,setActions]=useState<History>()
+  const live=useRef<History|undefined>(undefined)
+  const checking=useRef<{promise:Promise<History|undefined>,updates:ThreadEvent[]}|undefined>(undefined)
+  const publish=useCallback((page?:History)=>{
+    live.current=page
+    setActions(page)
+  },[])
+  const syncActions=useCallback(()=>{
+    if(!online||!threadId)return Promise.resolve(undefined)
+    if(checking.current)return checking.current.promise
+    const updates:ThreadEvent[]=[]
+    const promise=client.request('threadActions',{threadId},5500).then(reply=>{
+      if(checking.current?.updates!==updates||reply?.threadId!==threadId||!reply.state||reply.cachedAt)return live.current
+      const next=updates.reduce<History>(updateHistory,{...reply,items:[]})
+      publish(settleHistory(next))
+      return live.current
+    }).catch(()=>live.current).finally(()=>{
+      if(checking.current?.updates===updates)checking.current=undefined
+    })
+    checking.current={promise,updates}
+    return promise
+  },[threadId,online,publish])
   useLocalHistory(threadId,synced&&!data?.cachedAt?data:undefined)
   const local=client.local
   useEffect(()=>{
@@ -325,7 +358,11 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
         const next=joinHistory(prev,page)
         apply(updates.reduce(updateHistory,next))
       }
-      setSynced(true)
+      if(!cursor&&latest.current&&!latest.current.cachedAt){
+        checking.current=undefined
+        publish({...latest.current,items:[]})
+        setSynced(true)
+      }
       setError('')
     }catch(e){if(loading.current===updates)setError(errorText(e))}
     finally{
@@ -337,15 +374,22 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
         if(next)void refresh(undefined,next==='check')
       }
     }
-  },[online,threadId,apply])
+  },[online,threadId,apply,publish])
   useEffect(()=>{
     setSynced(false)
-    if(!online||!threadId)return
-    const poll=()=>{if(!document.hidden)void refresh(undefined,true)}
+    publish()
+    if(!online||!threadId){setBusy(false);setError('');return}
+    const poll=()=>{
+      if(document.hidden)return
+      const page=live.current
+      if(!page||running(page.state)&&!page.turnId&&!page.steerTurnId)void syncActions()
+      void refresh(undefined,true)
+    }
+    void syncActions()
     void refresh()
     let delayed:number|undefined
     const timer=setInterval(()=>{
-      if(Date.now()-lastEvent.current>2000)poll()
+      if(!live.current||Date.now()-lastEvent.current>2000)poll()
     },4000)
     document.addEventListener('visibilitychange',poll)
     const unsubscribe=client.subscribe(message=>{
@@ -353,6 +397,9 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
       const e=message as ThreadEvent
       lastEvent.current=Date.now()
       loading.current?.push(e)
+      const status={...e,item:undefined}
+      checking.current?.updates.push(status)
+      if(live.current)publish(settleHistory(updateHistory(live.current,status)))
       if(latest.current||e.item)apply(updateHistory(latest.current??{items:[],state:e.state||'idle'},e))
       if((e.refresh||!latest.current||!e.item)&&!delayed)delayed=window.setTimeout(()=>{
         delayed=undefined
@@ -363,9 +410,9 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
     return ()=>{
       clearInterval(timer);clearTimeout(delayed);unsubscribe()
       document.removeEventListener('visibilitychange',poll)
-      loading.current=undefined;refetch.current=''
+      loading.current=undefined;checking.current=undefined;refetch.current=''
     }
-  },[online,threadId,refresh,apply])
+  },[online,threadId,refresh,apply,publish,syncActions])
   const backfill=useRef(0)
   const edge=data?.gaps?.at(-1)?.cursor??data?.cursor
   useEffect(()=>{
@@ -377,5 +424,5 @@ export function useHistory(threadId:string, online:boolean, cache:HistoryCache) 
     },2200)
     return ()=>clearTimeout(timer)
   },[online,synced,busy,error,edge,refresh])
-  return {data,error,busy,synced,refresh}
+  return {data,error,busy,synced,refresh,actions:online?actions:undefined,syncActions}
 }

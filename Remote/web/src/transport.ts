@@ -4,8 +4,11 @@ import type {History,Thread} from './data.ts'
 
 type Message = Record<string, any>
 type Status = 'unpaired'|'connecting'|'offline'|'waiting'|'online'|'duplicate'|'error'
-type Pending = {resolve:(value:any)=>void;reject:(reason:Error)=>void;timer:number}
-export class DeliveryUncertain extends Error {}
+type Pending = {resolve:(value:any)=>void;reject:(reason:Error)=>void;timer:number;read:boolean}
+export class DeliveryUncertain extends Error {
+  readonly fromMac:boolean
+  constructor(message:string,fromMac=false){super(message);this.fromMac=fromMac}
+}
 const enc = new TextEncoder(), dec = new TextDecoder()
 function concat(...chunks:Uint8Array[]) {
   const bytes = new Uint8Array(chunks.reduce((sum,c)=>sum+c.length,0))
@@ -127,9 +130,9 @@ async function verifyRelink(secret:CryptoKey,resume:string,signal:AbortSignal){
 type Recent={savedAt:number,threads:Thread[],pages:Record<string,History>}
 const snapshotLifetime=30*60*1000
 export function cachedHistory(page:History,cachedAt:number):History{
-  const {state,project,model,depth,fast,startedAt,durationMs,cursor,gaps}=page
+  const {state,project,model,depth,fast,startedAt,durationMs,cursor,gaps,modelBusy}=page
   const items=page.items.map(archivedItem)
-  return {items,state:settledState(state,durationMs),project,model,depth,fast,startedAt,durationMs,cachedAt,cursor,gaps}
+  return {items,state:settledState(state,durationMs),project,model,depth,fast,startedAt,durationMs,cachedAt,cursor,gaps,modelBusy}
 }
 
 export async function openRecent(secret:CryptoKey,channel:string,data:string):Promise<Recent|undefined>{
@@ -152,6 +155,7 @@ export async function openRecent(secret:CryptoKey,channel:string,data:string):Pr
 
 class RemoteClient {
   status:Status='unpaired'
+  desktopOnly=false
   local?:DeviceStorage
   recent?:Recent
   private readonly resumeID=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('')
@@ -177,9 +181,13 @@ class RemoteClient {
   private emit(e:Message){for(const fn of this.listeners)fn(e)}
   private set(s:Status){this.status=s;this.emit({event:'connection',status:s})}
   private invalidate(){
+    this.desktopOnly=false
     this.active=undefined
     this.probing=undefined
-    for(const p of this.waiting.values()){clearTimeout(p.timer);p.reject(new DeliveryUncertain('连接已断开，请核对最新进度'))}
+    for(const p of this.waiting.values()){
+      clearTimeout(p.timer)
+      p.reject(p.read?new Error('正在重新连接 Mac'):new DeliveryUncertain('连接已断开，请核对最新进度'))
+    }
     this.waiting.clear()
   }
   disconnect(){
@@ -210,7 +218,7 @@ class RemoteClient {
     if(!s||this.probing||(this.ws?.bufferedAmount||0)>128*1024)return
     this.probing=s
     const start=Date.now()
-    const transferring=this.waiting.size>0
+    const transferring=Array.from(this.waiting.values()).some(p=>!p.read)
     void this.request('ping',{},transferring?28000:9000).catch(()=>{
       if(this.active===s&&this.lastReceived<=start)void this.connect()
     }).finally(()=>{if(this.probing===s)this.probing=undefined})
@@ -315,12 +323,12 @@ class RemoteClient {
         const result=await s.decrypt(frame)
         if(!valid()||this.active!==s)return
         this.lastReceived=Date.now()
-        if(result.event==='ready'){this.retry=0;this.set('online')}
+        if(result.event==='ready'){this.desktopOnly=result.desktopOnly===true;this.retry=0;this.set('online')}
         else if(result.event)this.emit(result)
         else {
           const p=this.waiting.get(result.id);if(!p)return
           this.waiting.delete(result.id);clearTimeout(p.timer)
-          if(result.error)p.reject(result.uncertain?new DeliveryUncertain(result.error):new Error(result.error))
+          if(result.error)p.reject(result.uncertain?new DeliveryUncertain(result.error,true):new Error(result.error))
           else p.resolve(result.result)
         }
       }
@@ -337,16 +345,25 @@ class RemoteClient {
       }
     }catch{if(epoch===this.generation)this.set('error')}
   }
-  request(method:string,params:Record<string,unknown>={},timeout=45000):Promise<any>{
+  request(method:string,params:Record<string,unknown>={},timeout?:number):Promise<any>{
     const socket=this.ws,s=this.active
     if(!socket||!s?.sendKey||this.status!=='online')return Promise.reject(new Error('Mac 未连接'))
+    if(!this.desktopOnly&&!['ping','device','accounts','accessibility','sendStatus','unlink'].includes(method)){
+      return Promise.reject(new Error('请先将 Mac 上的 Switchly 更新至 0.30.0 或更高版本'))
+    }
     const id=crypto.randomUUID(), bytes=enc.encode(JSON.stringify({id,method,params}))
     if(bytes.length>16*1024*1024-16)return Promise.reject(new Error('附件过大，请分批发送'))
     return new Promise((resolve,reject)=>{
+      const read=method==='thread'||method==='threads'||method==='threadActions'||method==='options'
+      const start=Date.now()
       const timer=window.setTimeout(()=>{
-        this.waiting.delete(id);reject(new DeliveryUncertain('未收到回复，请核对最新进度'))
-      },timeout)
-      this.waiting.set(id,{resolve,reject,timer})
+        this.waiting.delete(id)
+        if(read){
+          if(this.active===s&&this.lastReceived<=start)this.probe()
+          reject(new Error(method==='threads'?'对话列表同步超时':method==='options'?'读取模型和工具超时':'对话同步超时'))
+        }else reject(new DeliveryUncertain('未收到回复，请核对最新进度'))
+      },timeout??(method==='threads'?12000:method==='thread'&&!params.cursor?15000:45000))
+      this.waiting.set(id,{resolve,reject,timer,read})
       s.sending=s.sending.then(async()=>{
         if(this.active!==s||!this.waiting.has(id))return
         const msg=await s.encrypt(bytes)

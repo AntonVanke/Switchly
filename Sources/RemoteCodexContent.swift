@@ -84,6 +84,13 @@ enum RemoteCodexContent {
         }
     }
 
+    static func atCapacity(_ error: Object) -> Bool {
+        let info = error["codexErrorInfo"] as? String ?? error["codex_error_info"] as? String
+        let message = (error["message"] as? String ?? "").lowercased()
+        return info == "serverOverloaded" || info == "server_overloaded" ||
+            message.contains("model is at capacity") || message.contains("server_overloaded")
+    }
+
     static func state(_ thread: Object, latestTurn: Object? = nil) -> String {
         let status = thread["status"] as? Object
         switch status?["type"] as? String {

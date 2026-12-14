@@ -1,6 +1,6 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ArrowUp,Clock3,CloudOff,ClipboardList,PanelLeftClose,PanelLeftOpen,ChevronDown,ChevronLeft,ChevronRight,Command,CornerDownRight,Ellipsis,Folder,Layers,ListChecks,Paperclip,Plus,Play,RefreshCw,Square,SquarePen,X,Zap} from 'lucide-react'
-import {ToolMenu,GoalMenu,ServerMenu,newSketch} from './ToolMenu'
+import {ToolMenu,GoalMenu,newSketch} from './ToolMenu'
 import {client} from './transport'
 import {type Draft,type Options,type HistoryCache,type Item,running,useHistory,useQuery} from './data'
 import {Status,type Selection, newSelection} from './Conversations'
@@ -11,7 +11,7 @@ import {Gallery, ThreadMedia} from './Media'
 import {resolveQuestions,formatAnswerDraft,type AnswerDraft} from './questions'
 import {Message, Prompt} from './Items'
 import {Elapsed} from './Elapsed'
-import {routeSend,type SendMode} from './sendMode'
+import {actionRoute,taskChanged,type SendMode} from './sendMode'
 import {useDelivery,type ChangeDraft} from './useDelivery'
 import {DeliveryStatus,MessageQueue} from './SendControls'
 import {StructuredText} from './StructuredText'
@@ -65,7 +65,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const {id:threadId,cwd}=target
   const history=useHistory(threadId,online,cache)
   const project=history.data?.project??target.project
-  const [sheet,setSheet]=useState<'more'|'activity'|'model'|'add'|'commands'|'goal'|'servers'|'queue'|'photos'|''>('')
+  const [sheet,setSheet]=useState<'more'|'activity'|'model'|'add'|'commands'|'goal'|'queue'|'photos'|''>('')
   const {id:shotId,shot,setShot}=useScreenshot()
   const [editor,setEditor]=useState<{file:File,replace?:number}>()
   const [activityId,setActivityId]=useState<string>()
@@ -116,24 +116,27 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const groups=allGroups.slice(-shown)
   const hasLocal=groups.length<allGroups.length
   const older=history.data?.gaps?.at(-1)?.cursor??history.data?.cursor
-  const waiting=items.find(i=>i.requestId&&i.answered===undefined)
-  const phase=waiting?'waiting':history.data?.state||'idle'
+  const actions=history.actions
+  const task=actions??history.data
+  const waiting=history.synced?items.find(i=>i.requestId&&i.answered===undefined):undefined
+  const phase=waiting?'waiting':task?.state??target.state??'idle'
+  const modelBusy=task?task.modelBusy:target.modelBusy
   const status=waiting?.kind==='approval'?'approval':phase
   const active=running(phase)
-  const expectedTurnId=history.data?.turnId??history.data?.steerTurnId
-  const canStop=active&&!!expectedTurnId&&(history.data?.canStop??!!history.data?.turnId)
-  const canSteer=!!expectedTurnId&&!!(history.data?.canSteer||history.data?.turnId)
-  const canQueue=!!history.data?.canQueue
+  const expectedTurnId=actions?.turnId??actions?.steerTurnId
+  const canStop=active&&!!expectedTurnId&&(actions?.canStop??!!actions?.turnId)
   const queued=online&&history.synced?history.data?.queued??[]:[]
-  const route=routeSend(sendMode,active,canQueue,canSteer,!!queued.length)
-  const enqueue=route==='enqueue'
-  const blocked=phase==='waiting'||!!threadId&&!history.synced
+  const route=actionRoute(sendMode,active,actions)
+  const enqueue=route==='enqueue'||active&&sendMode==='follow'
+  const reason=online?(!client.desktopOnly?'请先将 Mac 上的 Switchly 更新至 0.30.0 或更高版本':
+    (threadId?actions?.blockedReason:options.value?.blockedReason)):''
+  const blocked=phase==='waiting'||!!threadId&&!actions||!!reason
   const ready=!!(draft.text.trim()||draft.files.length)
   const models=options.value?.models||[]
-  const current=composerModel(draft,history.data,models,active)
+  const current=composerModel(draft,task,models,active)
   const chosen=current?.model?models.find(m=>m.id===current.model):models.find(m=>m.isDefault)||models[0]
-  const modelName=chosen?.name||current?.model
-  const catalog=useQuery<Options>('options',online&&(sheet==='add'||sheet==='commands'||sheet==='servers'||!!draft.tool),0,45000,threadId,cwd)
+  const modelName=current.model&&(draft.model||active)?(chosen?.name||current.model):undefined
+  const catalog=useQuery<Options>('options',online&&(sheet==='add'||sheet==='commands'||!!draft.tool),0,45000,threadId,cwd)
   const tool=catalog.value?.tools?.find(t=>t.id===draft.tool)?.name||draft.toolName||draft.tool?.replace(/^\w+:\/\//,'')
   const quick=()=>setSheet('commands')
   const patch=(d:Partial<Draft>)=>change(prev=>({...prev,...d}))
@@ -256,7 +259,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       else setWorking(false)
     }
   }
-  const delivery=useDelivery({draft,change,online,threadId,history:history.data,
+  const delivery=useDelivery({draft,change,online,threadId,history:actions?{...actions,items}:history.data,
     received:(message,id,inQueue)=>{
       if(!mounted.current)return
       if(inQueue)pending.current=undefined
@@ -269,16 +272,40 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     },
     failed:issue=>{pending.current=undefined;setError(issue);void history.refresh()}
   })
-  const send=()=>{
-    if(!ready||working||draft.outgoing||!online||blocked||route==='unavailable')return
+  const sync=()=>{void history.syncActions();void history.refresh()}
+  const send=async()=>{
+    if(!ready||working||draft.outgoing||!online||phase==='waiting'||reason)return
     setError('')
-    pending.current=enqueue?undefined:{top:text.current!.getBoundingClientRect().top,lastUser:items.findLast(i=>i.kind==='user')?.id}
+    let live=actions
+    if(threadId&&(!live||route==='unavailable')){
+      setWorking(true)
+      live=await history.syncActions()
+      if(!mounted.current)return
+      setWorking(false)
+      if(!live){void history.refresh();setError('等待 Mac 同步任务，请稍后再发送');return}
+      if(live.state==='waiting'){void history.refresh();setError('请先处理当前提问或审批');return}
+      if(active!==running(live.state)||taskChanged(task??target,live)){
+        void history.refresh()
+        setError('原任务已更新，请核对后再发送')
+        return
+      }
+    }
+    if(live?.blockedReason){setError(live.blockedReason);return}
+    const next=actionRoute(sendMode,active,live)
+    if(next==='unavailable'){
+      void history.refresh()
+      setError(sendMode==='steer'?'当前任务暂时无法引导，可切换到跟随':'当前任务暂时无法排队')
+      return
+    }
+    const selected=composerModel(draft,live,models,active)
+    pending.current=next==='enqueue'?undefined:{top:text.current!.getBoundingClientRect().top,lastUser:items.findLast(i=>i.kind==='user')?.id}
     follow.current=true
     animate(footer.current!.querySelector('.send'),[{scale:1},{scale:.954,offset:.34},{scale:1}],220)
-    void delivery.submit(route,{
-      mode:route==='steer'?'steer':'follow',cwd:threadId?undefined:cwd,
-      ...(!enqueue&&{queueSupported:true,expectedTurnId:active?expectedTurnId:undefined}),
-      ...(route!=='steer'&&{model:current?.model,depth:current?.depth,fast:current?.fast,plan:draft.plan})
+    void delivery.submit(next,{
+      mode:next==='steer'?'steer':'follow',cwd:threadId?undefined:cwd,
+      expectedTurnId:active?live?.turnId??live?.steerTurnId:undefined,lastTurnId:live?.lastTurnId,
+      ...(next==='send'&&draft.model&&{model:selected.model,depth:draft.depth==='disabled'?undefined:draft.depth,fast:draft.fast}),
+      plan:draft.plan
     })
   }
   const pick=(types:string)=>{
@@ -312,8 +339,8 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       <button className="grow" onClick={()=>offline?device():showActivity()}>
         <span className="grow"><span className="chatTitle txt">{target.title}</span>
           <span className="crumb" aria-live="polite"><span className="txt">{project||'未归入项目'}</span>
-            {history.data&&<><span>·</span><Status state={status}/>
-              {(active||phase==='waiting')&&<Elapsed task={history.data} ticking={online&&!history.data.cachedAt}/>}</>}{offline?<CloudOff className="offlineMark" aria-label={connection}/>:<ChevronDown/>}
+            {(task||target.state)&&<><span>·</span><Status state={status} modelBusy={modelBusy}/>
+              {(active||phase==='waiting')&&<Elapsed task={task??target} ticking={!!actions}/>}</>}{offline?<CloudOff className="offlineMark" aria-label={connection}/>:<ChevronDown/>}
           </span>
         </span>
       </button>
@@ -331,7 +358,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
           if(hasLocal)setShown(n=>n+140)
           else void history.refresh(older)
         }}>{hasLocal?'查看更早的消息':history.data?.gaps?.length?'补齐中间的消息':'载入更早的消息'}</button>}
-        {online&&history.error&&<Problem message={history.error} retry={()=>void history.refresh()} />}
+        {online&&history.error&&actions&&<Problem message={history.error} retry={sync} />}
         {threadId&&!history.data&&<div className="empty">{online?'正在同步…':'等待 Mac 同步'}</div>}
         {!threadId&&<div className="empty"><Folder/> {project||'未归入项目'}</div>}
         <div className="feedLog">
@@ -352,13 +379,13 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
           return <Message item={i} key={i.id}/>
         })}
         {active&&!history.data?.cachedAt&&<div className="block">
-          <button className="activity status" onClick={()=>showActivity()}><Status state={phase}/>{phase==='running'&&last?.title&&last.text==='执行中'&&<span className="txt">· {last.title}</span>}<ChevronRight/></button>
+          <button className="activity status" onClick={()=>showActivity()}><Status state={phase} modelBusy={modelBusy}/>{phase==='running'&&last?.title&&last.text==='执行中'&&<span className="txt">· {last.title}</span>}<ChevronRight/></button>
           {phase==='running'&&last?.kind==='activity'&&last.text==='执行中'&&last.detail&&<div className="code latest">
             <Code activity text={last.detail} language={last.category==='change'?'diff':last.category==='command'?'bash':''} resource={last.detailKey}/>
           </div>}
           {phase==='running'&&<div className="runningTrack" aria-hidden="true"/>}
         </div>}
-        {(phase==='paused'||phase==='failed')&&history.data?.resumeTurnId&&!queued.length&&
+        {(phase==='paused'||phase==='failed')&&history.synced&&history.data?.resumeTurnId&&!queued.length&&
           <button className="secondary resumeTask" disabled={working||blocked||!online}
             onClick={()=>void run('continueTask',{expectedTurnId:history.data?.resumeTurnId})}><Play/>继续任务</button>}
         {phase==='idle'&&!!items.length&&<button className="activity" onClick={()=>showActivity()}><Status state={phase}/><Elapsed task={history.data} ticking={false}/><ChevronRight/></button>}
@@ -376,7 +403,10 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
           <button className="link" disabled={working} onClick={()=>finishRecovery(true)}>放入草稿</button>
           <IconButton icon={X} label="丢弃未提交的回答" disabled={working} onClick={()=>finishRecovery(false)}/>
         </div>}
-        {error&&<Problem message={error}/>}
+        {reason&&!error&&!draft.outgoing&&<Problem message={reason} retry={threadId?sync:()=>void options.run()}/>}
+        {online&&threadId&&!actions&&!reason&&!error&&!draft.outgoing&&(history.data||history.error||ready)&&
+          (history.error?<Problem message={history.error} retry={sync}/>:<div role="status" className="notice live">正在同步任务…</div>)}
+        {error&&<Problem message={error} retry={online&&!!threadId&&!actions?sync:undefined}/>}
         {draftError&&<Problem message={draftError}/>}
         <div className="composer">
           <input type="file" ref={fileInput} hidden multiple onChange={e=>addFiles(e.target.files)}/>
@@ -396,19 +426,19 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
             placeholder={!online?'写下草稿…':draft.outgoing?'写下一条消息…':enqueue?'跟随当前任务…':route==='unavailable'?'写下草稿…':phase==='waiting'?'补充消息…':active?'引导当前任务…':'和 ChatGPT 对话…'}
             onKeyDown={e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.nativeEvent.isComposing){e.preventDefault();void send()}}}/>
           <div className="tools">
-            <IconButton icon={Plus} label="附件与插件" disabled={working} onClick={()=>setSheet('add')}/>
+            <IconButton icon={Plus} label="附件与快捷指令" disabled={working} onClick={()=>setSheet('add')}/>
             {active&&<div className="seg sendModes" role="group" aria-label="发送方式">
-              <button aria-pressed={sendMode==='follow'} className={sendMode==='follow'?'sel':''} disabled={!canQueue}
+              <button aria-pressed={sendMode==='follow'} className={sendMode==='follow'?'sel':''} disabled={working}
                 onClick={()=>{setSendMode('follow');setError('')}}>跟随</button>
-              <button aria-pressed={sendMode==='steer'} className={sendMode==='steer'?'sel':''} disabled={!canSteer}
+              <button aria-pressed={sendMode==='steer'} className={sendMode==='steer'?'sel':''} disabled={working}
                 onClick={()=>{setSendMode('steer');setError('')}}>引导</button>
             </div>}
             <div className="grow"/>
             <button className="model" onClick={()=>setSheet('model')} disabled={working} aria-label="模型、速度和思考深度">
-              <span className="txt">{modelLabel(modelName||'模型')}</span>{current?.fast&&<Zap/>}{current?.depth&&<i>{normalizeDepth(current.depth)}</i>}<ChevronDown/>
+              <span className="txt">{modelLabel(modelName||'沿用 Mac')}</span>{modelName&&current?.fast&&<Zap/>}{modelName&&current?.depth&&<i>{normalizeDepth(current.depth)}</i>}<ChevronDown/>
             </button>
-            {canStop&&!ready&&!draft.outgoing?<IconButton kind="circle stop" icon={Square} label="停止执行" disabled={working||!online||blocked} onClick={stop}/>
-              :<IconButton kind="circle send" icon={route==='steer'?CornerDownRight:ArrowUp} label={enqueue?'跟随发送':active?'发送引导':'发送'} onClick={send} disabled={!online||!ready||working||blocked||!!draft.outgoing||route==='unavailable'}/>}
+            {canStop&&!ready&&!draft.outgoing?<IconButton kind="circle stop" icon={Square} label="停止执行" disabled={working||!online} onClick={stop}/>
+              :<IconButton kind="circle send" icon={active&&!enqueue?CornerDownRight:ArrowUp} label={enqueue?'跟随发送':active?'发送引导':'发送'} onClick={send} disabled={!online||!ready||working||phase==='waiting'||!!reason||!!draft.outgoing}/>}
           </div>
         </div>
       </div>
@@ -432,10 +462,10 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
         else if(key==='fast'){patch({model:chosen?.id,fast:!current?.fast,depth:current?.depth});close()}
         else setSheet(key)
       }}/>}
-    {sheet==='servers'&&<ServerMenu close={close} catalog={catalog} choose={tool=>{patch({tool:tool.id,toolName:tool.name});close()}}/>}
     {sheet==='goal'&&<GoalMenu threadId={threadId} close={close}/>}
     {sheet==='model'&&<Sheet title="模型与思考" close={close}>
-      {active&&<div className="details">当前任务结束后可更改模型</div>}
+      {active?<div className="details">跟随和引导沿用当前任务的设置</div>:
+        <button className="link" onClick={()=>patch({model:undefined,depth:undefined,fast:undefined})}>沿用 Mac 输入框设置</button>}
       {options.error&&<Problem message={options.error} retry={()=>void options.run()}/>}
       {!models.length&&!options.error&&<div className="details">{options.busy?'正在读取…':'使用 Mac 当前设置'}</div>}
       {!!models.length&&<ModelChooser models={models} chosen={chosen} depth={current?.depth} fast={current?.fast}
@@ -445,11 +475,11 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       <Row icon={Command} title="快捷指令" onClick={quick}/>
       <Row icon={ListChecks} title="活动详情" onClick={()=>showActivity()}/>
       <Row icon={Layers} title="模型与思考" desc={modelName} onClick={()=>setSheet('model')}/>
-      {canStop&&<Row icon={Square} title="停止执行" disabled={!online||working||blocked} onClick={()=>{close();stop()}}/>}
+      {canStop&&<Row icon={Square} title="停止执行" disabled={!online||working} onClick={()=>{close();stop()}}/>}
       <Row icon={SquarePen} title="新建对话" desc={project||'未归入项目'} onClick={()=>{close();open(newSelection(project,cwd))}}/>
-      {threadId&&<Row icon={RefreshCw} title="同步最新消息" onClick={()=>{close();void history.refresh()}}/>}
+      {threadId&&<Row icon={RefreshCw} title="同步最新消息" onClick={()=>{close();sync()}}/>}
     </Sheet>}
-    {sheet==='activity'&&<Activity state={status} target={target} history={history.data} models={models}
+    {sheet==='activity'&&<Activity state={status} target={target} history={task} models={models}
       logs={activityId?groups.find(group=>group.some(item=>item.id===activityId))??logs:logs}
       host={host} connection={connection} device={device} close={close}
       stop={canStop&&!working&&online&&!blocked?stop:undefined} reply={phase==='waiting'?reply:undefined}/>}

@@ -66,13 +66,13 @@ export function MessageQueue({queued,items,synced,active,expectedTurnId,working,
                 <IconButton label="下移" icon={ArrowDown} disabled={working||!down}
                   onClick={()=>run({action:'reorder',token,order:queued,direction:'down'})}/>
               </div>}
-              {!active&&!index&&<button className="link" disabled={working||blocked}
+              {!active&&!index&&item?.canStart!==false&&<button className="link" disabled={working||blocked}
                 onClick={()=>run({action:'start',token})}><Play/>立即发送</button>}
               {active&&expectedTurnId&&item?.canSteer&&<button className="link" disabled={working||blocked}
                 onClick={()=>run({action:'steer',token,expectedTurnId})}><CornerDownRight/>引导</button>}
               {item?.canEdit&&<button className="link" disabled={working}
                 onClick={()=>setEditing({token,text:item.text,original:item.text})}>编辑</button>}
-              <button className="link" disabled={working} onClick={()=>run({action:'cancel',token})}>撤回</button>
+              {item?.canCancel!==false&&<button className="link" disabled={working} onClick={()=>run({action:'cancel',token})}>撤回</button>}
             </div>
           </>}
         </section>

@@ -7,7 +7,7 @@ import {Status,type Selection} from './Conversations'
 import type {History,Item,Options,Phase} from './data'
 import {Row,Sheet,shortTime} from './ui'
 
-const levels:Record<string,string>={low:'低',medium:'中',high:'高',xhigh:'极高',ultra:'超高',minimal:'最低',none:'关闭',max:'最大',persistent:'持续',auto:'自动'}
+const levels:Record<string,string>={low:'低',medium:'中',high:'高',xhigh:'极高',ultra:'Ultra',minimal:'最低',none:'关闭',max:'最大',persistent:'持续',auto:'自动'}
 export const normalizeDepth=(d:string)=>levels[d]||d
 
 function category(item:Item){
@@ -74,7 +74,7 @@ export function Activity({state,host,connection,device,close,target,history,mode
   const settings=[model,speed,history?.depth&&normalizeDepth(history.depth)].filter(Boolean).join(' · ')
   return <Sheet title="活动详情" close={close}>
     <div className="spread">
-      {history&&<b><Status state={state}/></b>}
+      {history&&<b><Status state={state} modelBusy={history.modelBusy}/></b>}
       {history&&(history.startedAt||history.durationMs!=null)
         ?<Elapsed task={history} ticking={!history.cachedAt&&['running','thinking','reconnecting','waiting','approval'].includes(state)}/>
         :!!target.updatedAt&&<span className="sm muted">{shortTime(target.updatedAt)}</span>}

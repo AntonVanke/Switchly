@@ -64,22 +64,16 @@ final class RemoteControl {
     private var answering = Set<String>()
     private let uploads = RemoteUploads()
     private var relayToken: String?
-    private lazy var codex: RemoteCodex = {
-        let bridge = RemoteCodex { [weak self] event in self?.broadcast(event) }
-        bridge.onGeneration = { [weak self] signal in self?.model.makeUsageDashboard().trackGeneration(signal) }
-        return bridge
-    }()
+    private lazy var codex = RemoteCodex { [weak self] event in self?.broadcast(event) }
     private var pending: (id: String, originalHost: String)?
     private var expiry: Task<Void, Never>?
-    private var idleUsage: Task<Void, Never>?
     private var idleCodex: Task<Void, Never>?
     private var listeners = Set<AnyCancellable>()
     var onChange: () -> Void = {}
     var hasStandaloneWork: Bool { codex.hasStandaloneWork }
 
     func prepareSwitch() {
-        if !hasStandaloneWork { codex.stop() }
-        releaseUsage()
+        codex.stop()
     }
 
     private(set) var state = RemoteSettingsState() { didSet { onChange() } }
@@ -325,15 +319,14 @@ final class RemoteControl {
 
     private func releaseIfIdle(reconnecting: Bool) {
         guard !state.devices.contains(where: \.online) else { return }
-        releaseUsage()
         idleCodex?.cancel()
         if !reconnecting {
-            if !codex.hasStandaloneWork { codex.stop() }
+            codex.stop()
             return
         }
         idleCodex = Task { [weak self] in
             try? await Task.sleep(for: .seconds(45))
-            if !Task.isCancelled, let self, !self.codex.hasStandaloneWork { self.codex.stop() }
+            if !Task.isCancelled { self?.codex.stop() }
         }
     }
 
@@ -344,31 +337,14 @@ final class RemoteControl {
         relayToken = nil
         idleCodex?.cancel()
         codex.stop()
-        releaseUsage()
-    }
-
-    private func releaseUsage() {
-        guard idleUsage != nil else { return }
-        idleUsage?.cancel()
-        idleUsage = nil
-        model.makeUsageDashboard().stop(mobile: true)
     }
 
     private func usage() -> [String: Any] {
         let dashboard = model.makeUsageDashboard()
-        if idleUsage == nil {
-            dashboard.open(targets: model.usageTargets, isSwitching: model.isSwitching, mobile: true)
-        } else {
-            dashboard.configure(model.usageTargets, isSwitching: model.isSwitching)
-        }
-        idleUsage?.cancel()
-        idleUsage = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(90))
-            if !Task.isCancelled { self?.releaseUsage() }
-        }
+        let reports = dashboard.cachedReports(for: model.usageTargets)
         var result: [String: Any] = ["loading": dashboard.loading,
             "series": model.slots.map { slot -> [String: Any] in
-                ["id": slot.id, "daily": dashboard.reports[slot.id]?.daily ?? [:]]
+                ["id": slot.id, "daily": reports[slot.id]?.daily ?? [:]]
             }]
         if let reading = dashboard.local, reading.isAvailable, Calendar.current.isDateInToday(reading.dayStart) {
             result["localToday"] = reading.tokens
@@ -395,7 +371,7 @@ final class RemoteControl {
             return account
         }
         var result: [String: Any] = [
-            "accounts": rows, "busy": model.busy, "progress": model.switchProgress,
+            "desktopOnly": true, "accounts": rows, "busy": model.busy, "progress": model.switchProgress,
             "autoSwitch": defaults.bool(forKey: "switchOnQuotaStop"),
             "resumeEnabled": defaults.bool(forKey: "resumeAfterSwitch"),
             "host": Host.current().localizedName ?? "Mac"
@@ -421,27 +397,8 @@ final class RemoteControl {
             return ["offset": try await uploads.append(key, device: device, offset: offset, data: data)]
         case "accessibility": return ["trusted": AXIsProcessTrusted()]
         case "accounts": return accounts()
-        case "settings":
-            guard let automatic = args["autoSwitch"] as? Bool else { throw RemoteFailure.invalid }
-            defaults.set(automatic, forKey: "switchOnQuotaStop")
-            model.updateQuotaWatcher()
-            onChange()
-            return accounts()
-        case "refresh":
-            if !model.busy && !model.refreshing { model.refresh() }
-            return accounts()
-        case "switch":
-            guard !model.busy, let id = args["account"] as? Int, let mode = args["mode"] as? String,
-                  ["wait", "now", "resume"].contains(mode),
-                  model.currentSlot != id, model.slots.contains(where: { $0.id == id && $0.hasAuthorization }) else {
-                throw RemoteFailure.message("账号不可切换，请刷新账号状态")
-            }
-            if mode == "resume" && !defaults.bool(forKey: "resumeAfterSwitch") {
-                throw RemoteFailure.message("请先在 Mac 开启切换后继续任务")
-            }
-            model.switchAccount(id, waitForTask: mode == "wait", allowResume: mode == "resume")
-            guard model.isSwitching else { throw RemoteFailure.message(model.notice ?? "未开始切换，请检查 Mac") }
-            return accounts()
+        case "refresh": return accounts()
+        case "settings", "switch": throw RemoteFailure.message("请在 Mac 管理账号切换")
         case "usage": return usage()
         case "speed":
             let dashboard = model.makeUsageDashboard()
@@ -453,11 +410,12 @@ final class RemoteControl {
             var result = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             result["revision"] = dashboard.speedRevision
             return result
-        case "threads", "thread", "options", "servers", "goal", "send", "enqueue", "queued", "stop", "answer", "resource", "continueTask":
-            guard !model.isSwitching || (model.waitingForTask && hasStandaloneWork && !["send","enqueue","queued","continueTask"].contains(method)) else {
+        case "threads", "thread", "threadActions", "options", "servers", "goal", "send", "enqueue", "queued", "stop", "answer", "resource", "continueTask":
+            guard !model.isSwitching else {
                 throw RemoteFailure.message("正在切换账号")
             }
-            if ["send","enqueue"].contains(method), let tokens = args["uploads"] as? [String] {
+            if ["send","enqueue"].contains(method) {
+                let tokens = args["uploads"] as? [String] ?? []
                 var prepared = args
                 prepared["preparedFiles"] = try await uploads.resolve(tokens, device: device)
                 guard index(device) != nil, !model.isSwitching else { throw RemoteFailure.invalid }

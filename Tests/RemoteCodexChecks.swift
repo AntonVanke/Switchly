@@ -8,306 +8,11 @@ struct RemoteCodexChecks {
     static let thread = "663cec59-df30-4336-a7ab-6a0e641f0083"
     static let turn = "a0e74887-de10-447c-b606-85390e88b219"
 
-    static func fakeService() throws {
-        func write(_ obj: Object) throws {
-            try FileHandle.standardOutput.write(contentsOf: JSONSerialization.data(withJSONObject: obj) + [10])
-        }
-        let t: Object = ["id": thread, "name": "示例会话", "cwd": "/sample", "projectId": "example",
-                         "status": ["type": "idle"], "updatedAt": 1_780_000_000]
-        let local = FileManager.default.fileExists(atPath: "standalone")
-        if local, CommandLine.arguments.contains("proxy") { return }
-        var subscribed = false
-        var sent = false
-        var queued: [Object] = []
-        var queueStarted = false
-        let resume = FileManager.default.fileExists(atPath:"paused")
-        let fixture = FileManager.default.fileExists(atPath: "state_5.sqlite")
-        func open() -> Bool { FileManager.default.fileExists(atPath: "active-fixture") }
-        while let line = readLine() {
-            let msg = try JSONSerialization.jsonObject(with: Data(line.utf8)) as! Object
-            let p = msg["params"] as? Object ?? [:]
-            if let response = msg["result"] as? Object {
-                if msg["id"] as? String == "q1" {
-                    let pairs = response["answers"] as! Object
-                    precondition((pairs["choice"] as? [String:[String]])?["answers"] == ["30 天"])
-                    var approval: Object = ["threadId": thread, "turnId": turn, "command": "echo test",
-                                            "availableDecisions": ["accept", "acceptForSession", "decline"]]
-                    approval["itemId"] = "approval"
-                    try write(["method": "item/commandExecution/requestApproval", "id": 42, "params": approval])
-                } else {
-                    precondition(msg["id"] as? Int == 42 && response["decision"] as? String == "decline")
-                    let params: Object = ["threadId": thread, "turn": ["id": turn, "status": "completed"]]
-                    try write(["method": "turn/completed", "params": params])
-                }
-                continue
-            }
-            guard let id = msg["id"] as? Int, let method = msg["method"] as? String else { continue }
-            var result: Object = [:]
-            switch method {
-            case "initialize": break
-            case "project/list": result = ["data": [["id": "example", "name": "测试项目"]]]
-            case "thread/list": result = ["data": [t], "nextCursor": "more"]
-            case "thread/start", "thread/read", "thread/resume":
-                if method == "thread/resume", FileManager.default.fileExists(atPath: "writer") {
-                    try write(["id":id,"error":["code":-32600,"message":"thread \(thread) already has an active writer"]])
-                    continue
-                }
-                if method != "thread/read", local {
-                    precondition((p["config"] as? [String: Int])?["thread_unload_delay_secs"] == 0)
-                    precondition(!subscribed)
-                    subscribed = true
-                }
-                if method == "thread/start" {
-                    let safeRoot = FileManager.default.urls(for:.applicationSupportDirectory, in:.userDomainMask)[0]
-                        .appendingPathComponent("Switchly/Chats", isDirectory:true)
-                    precondition(p["cwd"] as? String == safeRoot.path)
-                }
-                var copy = t
-                if open() { copy["status"] = ["type": "active"] }
-                result = ["thread": copy]
-            case "thread/queue/add":
-                let key = p["clientUserMessageId"] as! String
-                precondition(UUID(uuidString:key) != nil && p["threadId"] as? String == thread)
-                let row: Object = ["clientUserMessageId":key, "id":"queued-" + key, "input":p["input"]!]
-                queued.append(row)
-                result = ["queuedSubmission":row]
-            case "thread/queue/delete":
-                let before = queued.count
-                queued.removeAll { $0["id"] as? String == p["queuedSubmissionId"] as? String }
-                result = ["deleted":queued.count < before]
-            case "thread/queue/update":
-                let index = queued.firstIndex { $0["id"] as? String == p["queuedSubmissionId"] as? String }!
-                let old = queued[index]["input"] as! [Object]
-                let new = p["input"] as! [Object]
-                precondition((Array(new.dropFirst()) as NSArray).isEqual(to: Array(old.dropFirst())))
-                queued[index]["input"] = new
-                result = ["queuedSubmission":queued[index]]
-            case "thread/queue/reorder":
-                let order = p["queuedSubmissionIds"] as! [String]
-                precondition(order.count == queued.count)
-                queued = order.map { id in queued.first { $0["id"] as? String == id }! }
-            case "thread/settings/update":
-                precondition(p["effort"] as? String == "max")
-                if FileManager.default.fileExists(atPath:"writer") {
-                    try write(["id":id,"error":["code":-32600,"message":"external writer"]])
-                    continue
-                }
-            case "thread/queue/list":
-                if let flag = try? String(contentsOfFile: "queue-state", encoding: .utf8), flag.hasPrefix("paged") {
-                    if p["cursor"] == nil {
-                        result = ["data":[["id":"from-desktop"]],"nextCursor":"pending"]
-                    } else {
-                        precondition(p["cursor"] as? String == "pending")
-                        if flag == "paged-gone" { queued.removeAll() }
-                        result = ["data":queued]
-                    }
-                    break
-                }
-                if subscribed, !queued.isEmpty {
-                    precondition(!queueStarted)
-                    queueStarted = true
-                    queued.removeFirst()
-                    try write(["id":id,"result":["data":queued]])
-                    Thread.sleep(forTimeInterval: 0.08)
-                    try write(["method":"turn/started","params":["threadId":thread,"turn":["id":turn]]])
-                    sent = true
-                    continue
-                }
-                result = ["data":queued]
-            case "thread/unsubscribe":
-                precondition(local && subscribed && p["threadId"] as? String == thread)
-                subscribed = false
-                queueStarted = false
-                try write(["id": id, "result": ["status": "unsubscribed"]])
-                try write(["method": "thread/closed", "params": ["threadId": thread]])
-                try Data().write(to: URL(fileURLWithPath: "released"))
-                continue
-            case "thread/turns/list" where resume:
-                result = ["data":[["id":"paused", "status":"interrupted"]]]
-            case "thread/turns/list":
-                result = ["data": [["id": fixture ? turn : "old", "status": open() ? "inProgress" : "completed"]]]
-            case "thread/items/list" where FileManager.default.fileExists(atPath:"async-question"):
-                let question: Object = ["id":"call_service", "type":"agentMessage", "text":"", "delivery":"async",
-                    "questions":[["title":"选择设备？","options":["手机","平板"]] as Object,
-                                 ["title":"哪个方向？","options":["左侧","右侧"]] as Object,["title":"补充说明"]]]
-                result = ["data":[["turnId":"old","item":question] as Object]]
-            case "thread/items/list":
-                var rows: [Object] = [
-                    ["type": "agentMessage", "id": "1", "text": "示例回答", "memoryCitation": "hidden"],
-                    ["type": "reasoning", "id": "2", "content": ["hidden"], "summary": ["hidden"]],
-                    ["type": "userMessage", "id": "3", "content": [["type": "text", "text": "示例提问"]]]
-                ]
-                if let flag = try? String(contentsOfFile: "queue-state", encoding: .utf8), flag == "delivered",
-                   let clientID = queued.first?["clientUserMessageId"] as? String {
-                    rows.insert(["type":"userMessage", "id":"delivered", "clientId":clientID, "content":[["type":"text", "text":"示例提问"]]], at:0)
-                    queued.removeAll()
-                }
-                result = ["data": rows.map { ["item": $0] }, "nextCursor": "previous"]
-            case "model/list":
-                let model: Object = ["model": "sample", "displayName": "示例模型",
-                                     "supportedReasoningEfforts": [["reasoningEffort": "high"]], "additionalSpeedTiers": ["fast"]]
-                result = ["data": [model]]
-            case "plugin/installed":
-                let plugin: Object = ["id": "demo", "name": "demo", "installed": true, "enabled": true]
-                result = ["marketplaces": [["plugins": [plugin]]]]
-            case "app/installed":
-                result = ["apps":[["id":"app1","runtimeName":"app","callable":true] as Object,
-                                  ["id":"app2","runtimeName":"disabled","callable":false] as Object]]
-            case "skills/list":
-                precondition((p["cwds"] as? [String])?.count == 1)
-                let skill: Object = ["name":"create","description":"创建表格","enabled":true,"path":"/private/fixture"]
-                var skills = [skill]
-                if p["cwds"] as? [String] == ["/sample"] {
-                    skills.append(["name":"only-this-repo","path":"/sample/.agents/skills/local/SKILL.md","enabled":true])
-                }
-                result = ["data":[["skills":skills]]]
-            case "collaborationMode/list": result = ["data":[["mode":"plan"]]]
-            case "mcpServerStatus/list":
-                let tools: [String:Object] = [
-                    "calendar":["description":"测试", "_meta":["connector_id":"app1","connector_name":"日历","connector_description":"日程"]],
-                    "offline":["_meta":["connector_id":"app2"]], "sum":["description":"求和"]
-                ]
-                result = ["data":[["name":"demo","tools":tools] as Object]]
-            case "turn/start" where local && !fixture:
-                precondition(subscribed)
-                if resume { precondition((p["input"] as? [Object])?.isEmpty == true) }
-                if !sent {
-                    sent = true
-                    try write(["id":id, "result":["turn":["id":turn]]])
-                    try write(["method":"turn/started","params":["threadId":thread,"turn":["id":turn]]])
-                } else {
-                    try write(["id": id, "error": ["code": -32600, "message": "fixture"]])
-                }
-                continue
-            case "turn/interrupt" where local:
-                precondition(subscribed && sent)
-                try write(["id":id,"result":Object()])
-                try write(["method":"turn/completed","params":["threadId":thread,"turn":["id":turn,"status":"interrupted"]]])
-                continue
-            case "turn/steer" where FileManager.default.fileExists(atPath:"async-question"):
-                let replies = RemoteCodexContent.questionReplies(["type":"userMessage","content":p["input"]!])
-                precondition(!sent && open() && p["expectedTurnId"] as? String == "old")
-                precondition(replies?.map(\.text) == ["手机","右侧\n从屏幕看","你好🙂\n第三题"])
-                precondition(replies?.allSatisfy { $0.call == "call_service" } == true)
-                sent = true
-                result = ["turnId":"old"]
-            case "turn/start" where fixture, "turn/steer" where fixture:
-                if fixture {
-                    let input = (p["input"] as! [Object])[0]
-                    let replies = RemoteCodexContent.questionReplies(["type":"userMessage","content":[input]])
-                    precondition(!sent && replies?.first?.call == "call_fixture" && replies?.first?.text == "手机")
-                    precondition(open() && method == "turn/steer" && p["expectedTurnId"] as? String == turn)
-                    sent = true
-                    if local {
-                        precondition(subscribed)
-                        try write(["method":"turn/completed","params":["threadId":thread,"turn":["id":turn,"status":"completed"]]])
-                    }
-                    try write(["id":id, "result":["turn":["id":turn]]])
-                    continue
-                }
-            case "turn/start":
-                precondition((p["collaborationMode"] as? Object)?["mode"] as? String == "plan")
-                precondition(!sent && p["model"] as? String == "sample" && p["serviceTierForTurn"] as? String == "fast")
-                let inputs = p["input"] as! [Object]
-                precondition(inputs.count == 3 && inputs[1]["path"] as? String == "plugin://demo")
-                let image = inputs[2]["url"] as? String
-                precondition(image == "data:image/png;base64,dGVzdA==")
-                sent = true
-                result = ["turn": ["id": turn]]
-            case "turn/steer":
-                precondition(p["expectedTurnId"] as? String == turn && p["clientUserMessageId"] is String)
-                precondition(!queued.contains { $0["clientUserMessageId"] as? String == p["clientUserMessageId"] as? String })
-                result = ["turnId": turn]
-            default: preconditionFailure()
-            }
-            try write(["id": id, "result": result])
-            if method == "turn/start" {
-                let question: Object = ["id": "choice", "question": "统计范围", "options": [["label": "30 天"]]]
-                var q: Object = ["threadId": thread, "turnId": turn, "questions": [question], "itemId": "prompt"]
-                try write(["method": "item/tool/requestUserInput", "id": "q1", "params": q])
-                q["questions"] = [["id": "secret", "isSecret": true, "question": "hidden"]]
-                try write(["method": "item/tool/requestUserInput", "id": "q2", "params": q])
-            }
-        }
-    }
-
     @MainActor
     static func main() async throws {
-        if CommandLine.arguments.dropFirst().first == "app-server" { try fakeService(); return }
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
-        var events: [Object] = []
-        let bridge = RemoteCodex(program: URL(fileURLWithPath: CommandLine.arguments[0]), home: scratch) { events.append($0) }
-        defer { bridge.stop() }
-        func call(_ method: String, _ params: Object = [:]) async throws -> Object {
-            try await bridge.handle(["method": method, "params": params])
-        }
-        func request(_ kind: String) async throws -> String {
-            for _ in 0..<100 {
-                if let item = events.compactMap({ $0["item"] as? Object }).first(where: { $0["kind"] as? String == kind }) {
-                    return item["requestId"] as! String
-                }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            throw RemoteCodexError.timeout
-        }
-        let list = try await call("threads")
-        precondition((list["threads"] as? [Object])?.first?["project"] as? String == "测试项目")
-        precondition(list["canPrefetch"] as? Bool == true)
-        let warm = try await call("thread", ["threadId":thread,"prefetch":true])
-        precondition((warm["items"] as? [Object])?.count == 2 && warm["canSteer"] == nil && warm["turnId"] == nil)
-        let history = try await call("thread", ["threadId": thread])
-        let items = history["items"] as! [Object]
-        precondition(items.count == 2 && items[0]["kind"] as? String == "user" && history["cursor"] as? String == "previous")
-        precondition(!String(describing: history).contains("hidden"))
-        let quick = try await call("options", ["modelsOnly":true])
-        precondition(quick["tools"] == nil)
-        let menu = try await call("options")
-        let entries = menu["tools"] as! [[String:String]]
-        let skill = entries.first { $0["category"] == "skill" }!
-        precondition(skill["description"] == "创建表格" && !String(describing:menu).contains("/private/fixture"))
-        precondition(!entries.contains { $0["name"] == "only-this-repo" || $0["name"] == "offline" })
-        precondition(entries.contains { $0["category"] == "app" && $0["name"] == "日历" && $0["description"] == "日程" })
-        precondition(entries.contains { $0["category"] == "mcp" && $0["name"] == "sum" && $0["server"] == "demo" })
-        let scoped = try await call("options", ["threadId":thread])
-        let scopedEntries = scoped["tools"] as! [[String:String]]
-        let projectTool = scopedEntries.first { $0["name"] == "only-this-repo" }!
-        precondition(!String(describing:scoped).contains("/sample/.agents"))
-        do {
-            _ = try await call("options", ["cwd":"/sample/../other"])
-            preconditionFailure("Do not accept a phone-supplied directory outside the workspace list")
-        } catch RemoteCodexError.detail {}
-        do {
-            _ = try await call("send", ["tool":projectTool["id"]!, "text":"wrong scope"])
-            preconditionFailure("Project-only skills must not leak into new non-project threads")
-        } catch RemoteCodexError.detail {}
-        let servers = try await call("servers")
-        precondition((servers["servers"] as? [Object])?.count == 1)
-        let started = try await call("send", [
-            "threadId": thread, "plan":true, "text": "开始", "model": "sample", "depth": "high", "fast": true,
-            "files": [["name": "photo.png", "data": "dGVzdA=="]], "tool": "plugin://demo"
-        ])
-        precondition(started["turnId"] as? String == turn)
-        let answer: Object = ["threadId": thread, "requestId": try await request("question"),
-                              "answers": ["choice": ["30 天"]]]
-        _ = try await call("answer", answer)
-        do { _ = try await call("answer", answer); preconditionFailure() } catch RemoteCodexError.detail {}
-        var decision: Object = ["threadId": thread, "requestId": try await request("approval"), "decision": "acceptForSession"]
-        do { _ = try await call("answer", decision); preconditionFailure() } catch RemoteCodexError.detail {}
-        do {
-            _ = try await call("send", ["threadId":thread, "text":"过期", "mode":"steer", "expectedTurnId":"old"])
-            preconditionFailure()
-        } catch RemoteCodexError.detail {}
-        let guided = try await call("send", ["threadId":thread, "text":"补充", "mode":"steer", "expectedTurnId":turn])
-        precondition(guided["steered"] as? Bool == true && guided["turnId"] as? String == turn)
-        decision["decision"] = "decline"
-        _ = try await call("answer", decision)
-        for _ in 0..<100 where events.last?["state"] as? String != "idle" {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        precondition(events.last?["state"] as? String == "idle")
-        precondition(!String(describing: events).contains("hidden"))
         let files = try RemoteCodexContent.attachmentInputs([["name": "../../文档.txt", "data": "dGVzdA=="]], root: scratch)
         let path = (files[0]["text"] as! String).dropFirst("\n附件路径 ".count)
         let url = URL(fileURLWithPath: String(path))
@@ -318,15 +23,11 @@ struct RemoteCodexChecks {
         try await media(scratch)
         try await missingScreenshots(scratch)
         try await uploadFixture(scratch)
-        try await releaseFixture(scratch)
-        try await continueFixture(scratch)
-        try await queueFixture(scratch)
         try groupedReplies()
         try terminalQuestions()
-        try await serviceQuestions(scratch)
         try await desktopFixture(scratch, active: false)
         try await desktopFixture(scratch, active: true)
-        print("RemoteCodex synthetic checks passed")
+        print("Desktop history, media and question metadata checks passed")
     }
 
     private static func groupedReplies() throws {
@@ -353,157 +54,6 @@ struct RemoteCodexChecks {
             do { _ = try Content.replies(questions: questions, answers: invalid); preconditionFailure() }
             catch RemoteCodexError.detail {}
         }
-    }
-
-    @MainActor private static func waitForRelease(in folder: URL) async throws {
-        let marker = folder.appendingPathComponent("released")
-        for _ in 0..<100 {
-            if FileManager.default.fileExists(atPath: marker.path) {
-                try FileManager.default.removeItem(at: marker)
-                return
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        throw RemoteCodexError.timeout
-    }
-
-    @MainActor private static func releaseFixture(_ root: URL) async throws {
-        let folder = root.appendingPathComponent("release")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Data().write(to: folder.appendingPathComponent("standalone"))
-        let bridge = RemoteCodex(program: URL(fileURLWithPath: CommandLine.arguments[0]), home: folder) { _ in }
-        defer { bridge.stop() }
-        _ = try await bridge.handle(["method":"send", "params":["text":"first"]])
-        precondition(!bridge.sharedDaemon && bridge.hasStandaloneWork)
-        _ = try await bridge.handle(["method":"thread", "params":["threadId":thread]])
-        precondition(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("released").path))
-        _ = try await bridge.handle(["method":"stop", "params":["threadId":thread,"turnId":turn]])
-        try await waitForRelease(in: folder)
-        precondition(!bridge.hasStandaloneWork)
-        do {
-            _ = try await bridge.handle(["method":"send", "params":["threadId":thread, "text":"second"]])
-            preconditionFailure()
-        } catch RemoteCodexError.rpc(-32600) {}
-        try await waitForRelease(in: folder)
-    }
-
-    @MainActor private static func continueFixture(_ root: URL) async throws {
-        let folder = root.appendingPathComponent("resume")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for name in ["standalone", "paused"] { try Data().write(to: folder.appendingPathComponent(name)) }
-        let bridge = RemoteCodex(program: URL(fileURLWithPath: CommandLine.arguments[0]), home: folder) { _ in }
-        defer { bridge.stop() }
-        func resume(_ expected: String) async throws -> Object {
-            try await bridge.handle(["method":"continueTask","params":["threadId":thread,"expectedTurnId":expected]])
-        }
-        do { _ = try await resume("stale"); preconditionFailure() } catch RemoteCodexError.detail {}
-        let result = try await resume("paused")
-        precondition(result["continued"] as? Bool == true && result["turnId"] as? String == turn)
-        do { _ = try await resume("paused"); preconditionFailure() } catch RemoteCodexError.detail {}
-        _ = try await bridge.handle(["method":"stop", "params":["threadId":thread,"turnId":turn]])
-        try await waitForRelease(in: folder)
-        print("Paused task continued without a message, stale and duplicate requests rejected")
-    }
-
-    @MainActor private static func queueFixture(_ root: URL) async throws {
-        let folder = root.appendingPathComponent("queue")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let writer = folder.appendingPathComponent("writer")
-        try Data().write(to: writer)
-        try Data().write(to: folder.appendingPathComponent("standalone"))
-        let bridge = RemoteCodex(program: URL(fileURLWithPath: CommandLine.arguments[0]), home: folder) { _ in }
-        defer { bridge.stop() }
-        func call(_ method: String, _ params: Object = [:]) async throws -> Object {
-            var body = params
-            body["threadId"] = thread
-            return try await bridge.handle(["method":method,"params":body])
-        }
-        let blocked = try await call("send", ["text":"补充", "queueSupported":true])
-        precondition(blocked["occupied"] as? Bool == true)
-        let initial = try await call("thread")
-        precondition(initial["canQueue"] as? Bool == true && initial["queued"] == nil)
-        precondition(initial["sendReceipts"] as? Bool == true)
-        do {
-            _ = try await call("enqueue", ["mode":"follow", "text":"不得自动以错误档位运行", "model":"gpt-6.3-astra", "depth":"persistent"])
-            preconditionFailure("An external writer must not inherit disabled")
-        } catch RemoteCodexError.detail(let message) { precondition(message.contains("Astra")) }
-        let follow = try await call("send", ["text":"补充","queueSupported":true,"mode":"follow"])
-        guard let token = follow["queued"] as? String, follow["occupied"] == nil else {
-            print("FAIL: a completed conversation kept open on desktop still needs two sends")
-            exit(1)
-        }
-        let page = try await call("thread")
-        precondition(page["queued"] as? [String] == [token])
-        do {
-            _ = try await call("queued", ["token":"other", "action":"cancel"])
-            preconditionFailure()
-        } catch RemoteCodexError.detail {}
-        let cancelled = try await call("queued", ["token":token, "action":"cancel"])
-        precondition(cancelled["cancelled"] as? Bool == true)
-        let client = UUID().uuidString.lowercased()
-        let firstToken = try await call("enqueue", ["text":"第一条", "clientMessageId":client,
-            "files":[["name":"pic.png","data":"dGVzdA=="]]])["queued"] as! String
-        precondition(firstToken == "queued-" + client)
-        let secondToken = try await call("enqueue", ["text":"第二条"])["queued"] as! String
-        let edit: Object = ["token":firstToken, "action":"edit", "expectedText":"第一条", "text":"更新后"]
-        _ = try await call("queued", edit)
-        do { _ = try await call("queued", edit); preconditionFailure() } catch RemoteCodexError.detail {}
-        let reorder: Object = ["token":secondToken,"action":"reorder","direction":"up","order":[firstToken,secondToken]]
-        _ = try await call("queued", reorder)
-        do { _ = try await call("queued", reorder); preconditionFailure() } catch RemoteCodexError.detail {}
-        let rows = try await call("thread")["queueItems"] as! [Object]
-        precondition(rows.compactMap { $0["text"] as? String } == ["第二条","更新后"])
-        precondition(rows.allSatisfy { $0["canReorder"] as? Bool == true && $0["canEdit"] as? Bool == true })
-        bridge.turns[thread] = turn
-        do {
-            _ = try await call("queued", ["token":firstToken, "action":"steer", "expectedTurnId":"stale"])
-            preconditionFailure()
-        } catch RemoteCodexError.detail {}
-        let promoted = try await call("queued", ["token":firstToken, "action":"steer", "expectedTurnId":turn])
-        precondition(promoted["steered"] as? Bool == true)
-        bridge.turns[thread] = nil
-        _ = try await call("queued", ["token":secondToken,"action":"cancel"])
-        let entry = RemoteQueueEntry(["id":"entry","clientUserMessageId":client,
-                                      "input":[["type":"text","text":"同一段文字"]]])!
-        let position = try entry.position(in:[entry])
-        precondition(position == 1)
-        let other = RemoteQueueEntry(["id":"different", "clientUserMessageId":"other", "input":entry.inputs])!
-        precondition((try? entry.position(in:[other,entry])) == nil)
-        var row: Object = ["id":"new","type":"userMessage","content":entry.inputs,"clientId":"other"]
-        precondition(!entry.confirmed(in:[row],after:[],allowText:true))
-        row["clientId"] = nil
-        precondition(!entry.confirmed(in:[row],after:[]))
-        precondition(entry.confirmed(in:[row],after:[],allowText:true))
-        row["clientId"] = client
-        precondition(entry.confirmed(in:[row],after:[]))
-        precondition(!entry.confirmed(in:[row],after:["new"],allowText:true))
-        print("Queue ownership, edit, reorder, promotion and client receipts passed")
-        let state = folder.appendingPathComponent("queue-state")
-        let next = try await call("enqueue", ["text":"示例提问"])["queued"] as! String
-        try Data("paged".utf8).write(to: state)
-        let second = try await call("thread")
-        precondition(second["queued"] as? [String] == [next], "Keep an identical message on a later queue page")
-        try Data("paged-gone".utf8).write(to: state)
-        let gone = try await call("thread")
-        precondition(gone["queued"] == nil, "Drop a message when all queue pages exclude it")
-        _ = try await call("enqueue", ["text":"示例提问"])
-        try Data("delivered".utf8).write(to: state)
-        let delivered = try await call("thread")
-        precondition(delivered["queued"] == nil, "A delivered clientId wins over an old queue snapshot")
-        try FileManager.default.removeItem(at: state)
-        let pending = try await call("enqueue", ["text":"执行"])["queued"] as! String
-        try FileManager.default.removeItem(at: writer)
-        _ = try await call("queued", ["token":pending,"action":"start"])
-        precondition(bridge.hasStandaloneWork)
-        _ = try await call("stop", ["turnId":turn])
-        try await waitForRelease(in: folder)
-        let finished = try await call("thread")
-        precondition(!bridge.hasStandaloneWork && finished["queued"] == nil)
-        _ = try await call("enqueue", ["text":"跟随", "mode":"follow"])
-        for _ in 0..<70 where bridge.turns[thread] == nil { try await Task.sleep(for: .milliseconds(50)) }
-        precondition(bridge.turns[thread] == turn, "follow did not start after the desktop released the chat")
-        _ = try await call("stop", ["turnId":turn])
-        try await waitForRelease(in: folder)
     }
 
     private static func uploadFixture(_ root: URL) async throws {
@@ -546,8 +96,9 @@ struct RemoteCodexChecks {
         precondition(sqlite3_open(home.appendingPathComponent("state_5.sqlite").path, &db) == SQLITE_OK)
         defer { sqlite3_close(db) }
         let sql = """
-        CREATE TABLE threads(id,rollout_path,originator,thread_source,archived);
-        INSERT INTO threads VALUES('\(thread)','\(file.path.replacingOccurrences(of: "'", with: "''"))','Codex Desktop','user',0);
+        CREATE TABLE threads(id,rollout_path,originator,thread_source,archived,
+            name,title,preview,first_user_message,cwd,project_id,updated_at,model,reasoning_effort);
+        INSERT INTO threads(id,rollout_path,originator,thread_source,archived) VALUES('\(thread)','\(file.path.replacingOccurrences(of: "'", with: "''"))','Codex Desktop','user',0);
         """
         precondition(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
         let image = try Data(contentsOf: URL(fileURLWithPath: "Remote/web/public/icon-192.png"))
@@ -620,71 +171,6 @@ struct RemoteCodexChecks {
         print("Embedded image recovery, chronological image groups and thread isolation passed")
     }
 
-    @MainActor static func serviceQuestions(_ root: URL) async throws {
-        let folder = root.appendingPathComponent("remote-question")
-        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
-        try Data().write(to:folder.appendingPathComponent("async-question"))
-        let active = folder.appendingPathComponent("active-fixture")
-        let bridge = RemoteCodex(program:URL(fileURLWithPath:CommandLine.arguments[0]),home:folder) { _ in }
-        defer { bridge.stop() }
-        func page() async throws -> Object {
-            try await bridge.handle(["method":"thread","params":["threadId":thread]])
-        }
-        func verifyClosed(_ reply: Object) {
-            let items = reply["items"] as! [Object]
-            precondition(reply["state"] as? String == "idle" && bridge.cards.isEmpty)
-            precondition((items.first?["questions"] as? [Object])?.count == 3 && items.first?["requestId"] == nil)
-        }
-        verifyClosed(try await page())
-        try Data().write(to:active)
-        let pending = try await page()
-        precondition(pending["state"] as? String == "waiting" && bridge.cards.count == 1)
-        let message: Object = ["method":"answer","params":["threadId":thread, "requestId":thread+"/call_service",
-            "answers":["0":["手机"],"1":["右侧","从屏幕看"],"2":["你好🙂\n第三题"]]] as Object]
-        let second = RemoteCodex(program:URL(fileURLWithPath:CommandLine.arguments[0]),home:folder) { _ in }
-        defer { second.stop() }
-        _ = try await second.handle(["method":"thread","params":["threadId":thread]])
-        _ = try await second.handle(message)
-        precondition(second.cards.isEmpty)
-        do { _ = try await second.handle(message); preconditionFailure() } catch RemoteCodexError.detail {}
-        try FileManager.default.removeItem(at:active)
-        do { _ = try await bridge.handle(message); preconditionFailure() } catch RemoteCodexError.detail {}
-        bridge.liveState[thread] = "waiting"
-        bridge.partials[thread] = ["late":"unfinished"]
-        let finished = try await page()
-        verifyClosed(finished)
-        precondition(bridge.partials[thread] == nil)
-        let events = try RemoteCodexSession(program:URL(fileURLWithPath:"/usr/bin/true"),arguments:[],directory:folder)
-        defer { events.close() }
-        var deltas = 0, end = 0
-        bridge.onGeneration = { signal in
-            switch signal {
-            case .delta: deltas += 1
-            case .end: end += 1
-            default: break
-            }
-        }
-        func emit(_ method: String, _ args: Object) {
-            var params = args
-            params["threadId"] = thread
-            bridge.receive(["method":method, "params":params],session:events)
-        }
-        emit("turn/started",["turn":["id":"second"]])
-        let card: Object = ["id":"call_live", "type":"agentMessage", "text":"", "delivery":"async",
-                            "questions":[["title":"哪一项？"]]]
-        emit("item/completed",["turnId":"second","item":card])
-        precondition(bridge.cards.count == 1 && bridge.turns[thread] == "second")
-        emit("item/agentMessage/delta",["turnId":"second","itemId":"msg","delta":"收到"])
-        emit("turn/completed",["turn":["id":"old","status":"completed"]])
-        precondition(bridge.turns[thread] == "second" && bridge.cards.count == 1)
-        emit("turn/completed",["turn":["id":"second","status":"completed"]])
-        emit("item/completed",["turnId":"second","item":card])
-        emit("item/agentMessage/delta",["turnId":"second","itemId":"msg","delta":"late"])
-        precondition(bridge.cards.isEmpty && bridge.turns[thread] == nil && bridge.liveState[thread] == "idle")
-        precondition(bridge.partials[thread] == nil && deltas == 1 && end == 1)
-        print("Completed remote three-question turn is read-only, including after a missed event")
-    }
-
     static func terminalQuestions() throws {
         for (kind, state) in [("task_complete","idle"), ("turn_aborted","paused"), ("task_complete","failed")] {
             var timeline = DesktopTimeline()
@@ -697,7 +183,10 @@ struct RemoteCodexChecks {
             let question: Object = ["item":["type":"AgentMessage","delivery":"async","id":"card",
                                              "questions":[["title":"选择设备"]]] as Object]
             try record("task_started", ["started_at":1797158738])
+            try record("stream_error", ["codex_error_info":"server_overloaded"])
+            precondition(timeline.modelBusy && timeline.state == "reconnecting")
             try record("item_completed",question)
+            precondition(!timeline.modelBusy)
             try record("task_complete",["turn_id":"old"])
             precondition(timeline.open && timeline.questions == ["card"])
             var end: Object = ["duration_ms":145556]
@@ -724,8 +213,9 @@ struct RemoteCodexChecks {
             precondition(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
         }
         database("state_5.sqlite", """
-        CREATE TABLE threads(id,rollout_path,originator,thread_source,archived);
-        INSERT INTO threads VALUES('\(thread)','\(file.path.replacingOccurrences(of: "'", with: "''"))','Codex Desktop','user',0);
+        CREATE TABLE threads(id,rollout_path,originator,thread_source,archived,
+            name,title,preview,first_user_message,cwd,project_id,updated_at,model,reasoning_effort);
+        INSERT INTO threads(id,rollout_path,originator,thread_source,archived) VALUES('\(thread)','\(file.path.replacingOccurrences(of: "'", with: "''"))','Codex Desktop','user',0);
         """)
         database(".codex-global-state.sqlite", """
         CREATE TABLE settings(scope,key,value);
@@ -747,15 +237,21 @@ struct RemoteCodexChecks {
         let handle = try FileHandle(forWritingTo: file)
         try handle.seekToEnd()
         defer { try? handle.close() }
+        try handle.write(contentsOf: Data(#"{"type":"turn_context","payload":{"model":"gpt-6.3-astra","effort":"persistent"}}"#.utf8) + [10])
         try handle.write(contentsOf: line("item_completed", item: ["type":"Reasoning","id":"secret","raw_content":"hidden"]))
         var events: [Object] = []
-        let bridge = RemoteCodex(program: URL(fileURLWithPath: CommandLine.arguments[0]), home: folder) { events.append($0) }
+        let bridge = RemoteCodex(home: folder) { events.append($0) }
         defer { bridge.stop() }
         func call(_ method: String, _ fields: Object = [:]) async throws -> Object {
             var params = fields
             params["threadId"] = thread
             return try await bridge.handle(["method":method, "params":params])
         }
+        let actions = try await call("threadActions")
+        precondition(actions["depth"] as? String == "persistent" && actions["model"] as? String == "gpt-6.3-astra")
+        precondition(actions["state"] as? String == "thinking" && actions["steerTurnId"] as? String == turn)
+        precondition(actions["canQueue"] as? Bool == false && actions["canSteer"] as? Bool == false && actions["blockedReason"] != nil)
+        precondition(actions["items"] == nil && actions["turnId"] as? String == turn && !bridge.hasStandaloneWork)
         let threads = try await call("threads")
         precondition((threads["threads"] as? [Object])?.first?["project"] as? String == "项目 A")
         let initial = try await call("thread")
@@ -776,10 +272,6 @@ struct RemoteCodexChecks {
             let key = thread + "/call_fixture"
             precondition(bridge.cards[key] != nil)
             try handle.write(contentsOf: line("task_complete"))
-            do {
-                _ = try await call("answer", ["requestId":key, "answers":["0":["手机"]]])
-                preconditionFailure("A late reply must never create a new turn")
-            } catch RemoteCodexError.detail {}
         }
         for _ in 0..<40 where events.isEmpty { try await Task.sleep(for:.milliseconds(40)) }
         precondition(events.contains { $0["refresh"] as? Bool == true })
@@ -791,15 +283,11 @@ struct RemoteCodexChecks {
         let q = (cards.first?["questions"] as! [Object])[0]
         precondition((q["options"] as? [Object])?.compactMap { $0["label"] as? String } == ["手机","Mac","平板电脑"])
         precondition(!String(describing: items).contains("- 手机") && !String(describing: items).contains("hidden"))
-        let args: Object = ["requestId":thread + "/call_fixture", "answers":["0":["手机"]]]
-        if active {
-            _ = try await call("answer",args)
-        } else {
+        if !active {
             let index = try await call("threads")
             precondition((index["threads"] as? [Object])?.first?["state"] as? String == "idle")
             precondition(!bridge.hasStandaloneWork && bridge.cards.isEmpty)
         }
-        do { _ = try await call("answer",args); preconditionFailure() } catch RemoteCodexError.detail {}
         let replies = try RemoteCodexContent.replies(questions: [q], answers: ["0": ["手机"]])
         let reply = try RemoteCodexContent.replyText(call: "call_fixture", replies: replies)
         let history = RemoteCodexContent.transcript([

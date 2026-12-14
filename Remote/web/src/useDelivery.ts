@@ -29,7 +29,7 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
       received(message,id,!!result.queued)
     }
   }
-  const uncertain=(message:Outgoing,issue='Mac 尚未确认，请核对原对话')=>{
+  const uncertain=(message:Outgoing,issue=message.issue||'Mac 尚未确认，请核对原对话')=>{
     change(d=>updateSend(d,message.id,{state:'uncertain',issue}))
   }
   const reject=(message:Outgoing,issue:string)=>{
@@ -69,8 +69,8 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
           timer=window.setTimeout(lookup,Math.min(5000,1000*attempts))
         }else if(result.pending)uncertain(sent)
         else complete(sent,result)
-      }catch{
-        if(active)uncertain(sent)
+      }catch(e){
+        if(active)uncertain(sent,e instanceof DeliveryUncertain&&e.fromMac?errorText(e):sent.issue)
       }
     }
     let timer=window.setTimeout(lookup,sent.state==='uncertain'?0:1800)

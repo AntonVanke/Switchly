@@ -14,12 +14,13 @@ type Props={
   update:(values:Partial<Draft>)=>void
 }
 
-const mainLevels=['low','medium','high','xhigh','max']
+const mainLevels=['low','medium','high','xhigh','max','persistent']
 
 export function ModelChooser({models,chosen,depth,fast,disabled,update}:Props){
   const [all,setAll]=useState(false)
   const [moreDepth,setMoreDepth]=useState<boolean>()
   const [first,setFirst]=useState(chosen?.id)
+  const [speed,setSpeed]=useState<boolean>()
   const sorted=[...models].sort((a,b)=>Number(b.id===first)-Number(a.id===first))
   const preferred=sorted.filter((m,i)=>i===0||!/astra|sol|terra/i.test(m.name)||
     !sorted.slice(0,i).some(other=>other.name.split(/[- ]/).at(-1)===m.name.split(/[- ]/).at(-1)))
@@ -32,12 +33,14 @@ export function ModelChooser({models,chosen,depth,fast,disabled,update}:Props){
   const extras=['auto',...levels.filter(d=>d!=='auto'&&!visible.includes(d))]
   const showExtras=visible.length===0||(moreDepth??(!!depth&&!visible.includes(depth)&&depth!=='auto'))
   const select=(next:Model)=>{
-    update({model:next.id,depth:modelDepths(next).includes(depth||'')?depth:undefined,fast:next.fast?fast:undefined})
+    setSpeed(undefined)
+    update({model:next.id,depth:modelDepths(next).includes(depth||'')?depth:undefined,fast:undefined})
     setMoreDepth(undefined)
   }
-  const depths=(list:string[])=><div className="levelStrip" role="group" aria-label="思考深度">
+  const depths=(list:string[])=><div className="levelStrip" role="group" aria-label="思考深度"
+    style={list.length===6?{gridTemplateColumns:'repeat(6,minmax(0,1fr))'}:undefined}>
     {list.map(d=><button key={d} type="button" aria-pressed={(depth||'auto')===d} disabled={disabled}
-      onClick={()=>update({model:chosen?.id,depth:d==='auto'?undefined:d,fast})}>{normalizeDepth(d)}</button>)}
+      onClick={()=>update({model:chosen?.id,depth:d==='auto'?undefined:d,fast:speed})}>{normalizeDepth(d)}</button>)}
   </div>
   return <div className="modelSettings">
     <h4>模型</h4>
@@ -61,6 +64,6 @@ export function ModelChooser({models,chosen,depth,fast,disabled,update}:Props){
       {showExtras&&depths(extras)}
     </>}
     {chosen?.fast&&<button type="button" className="fastMode" role="switch" aria-checked={!!fast} disabled={disabled}
-      onClick={()=>update({model:chosen.id,fast:!fast,depth})}><Zap/>快速模式<span className="speedToggle"/></button>}
+      onClick={()=>{setSpeed(!fast);update({model:chosen.id,fast:!fast,depth})}}><Zap/>快速模式<span className="speedToggle"/></button>}
   </div>
 }

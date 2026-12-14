@@ -55,6 +55,12 @@ final class UsageDashboard: ObservableObject {
         return (try? JSONDecoder().decode([Int: AccountUsage].self, from: bytes)) ?? [:]
     }
 
+    func cachedReports(for targets: [UsageTarget]) -> [Int:AccountUsage] {
+        targets.reduce(into: [:]) { result, target in
+            if let report = saved[target.id], target.identity.matches(report.identity) { result[target.id] = report }
+        }
+    }
+
     func trackGeneration(_ signal: GenerationStream.Signal) {
         streams.record(signal, at: Int64(Date().timeIntervalSince1970 * 1000))
     }

@@ -19,8 +19,34 @@ struct RemoteSteerChecks {
         precondition(Control.previewLabel("Preview queued message 11: note: one")?.text == "note: one")
         precondition(Control.previewLabel("任务 2：其他内容") == nil)
         precondition(Control.previewLabel("预览排队消息：内容") == nil)
+        try imageReceiptChecks()
         print("Desktop queued message preview checks passed")
         if CommandLine.arguments.count == 2 { try await exerciseWindow(electron: CommandLine.arguments[1]) }
+    }
+
+    private static func imageReceiptChecks() throws {
+        typealias Object = RemoteQueueEntry.Object
+        let text: Object = ["type":"text","text":"检查两张截图"]
+        let image: Object = ["type":"localImage","path":"a.png"]
+        let image2: Object = ["type":"localImage","path":"b.png"]
+        func entry(_ files: [Object]) -> RemoteQueueEntry {
+            RemoteQueueEntry(["id":"row", "clientUserMessageId":"phone", "input":[text] + files])!
+        }
+        let pending = entry([image,image2])
+        precondition(pending.isUnchanged(in: [pending]))
+        precondition(!pending.isUnchanged(in: [entry([image2,image])]))
+        precondition(!pending.isUnchanged(in: []))
+        var row: Object = ["type":"userMessage","id":"new","content":[text,image]]
+        precondition(!pending.confirmed(in: [row], after: [], allowText: true))
+        row["content"] = [text,image,image2]
+        precondition(!pending.confirmed(in: [row], after: []))
+        precondition(pending.confirmed(in: [row], after: [], allowText: true))
+        row["client_id"] = "different"
+        precondition(!pending.confirmed(in: [row], after: [], allowText: true))
+        row["client_id"] = "phone"
+        precondition(pending.confirmed(in: [row], after: []))
+        precondition(!pending.confirmed(in: [row], after: ["new"], allowText: true))
+        print("Queued image identity, delayed confirmation and changed attachments passed")
     }
 
     @MainActor
@@ -51,11 +77,26 @@ struct RemoteSteerChecks {
             <section role="group"><span>重复</span><button>引导</button><button>撤回</button></section>
             <section role="group"><span>重复</span><button>引导</button><button>撤回</button></section>
             <section role="group"><span>已禁用</span><button disabled>引导</button><button>撤回</button></section>
+            <section role="group"><div role="group" aria-label="预览排队消息 8：图片加载中">图片加载中</div>
+              <div><div><button id="loading" aria-label="引导" style="opacity:0" onclick="document.title='wrong'">
+                <span>引导</span></button><button>删除排队消息</button></div></div>
+            </section>
           </div>
           <footer><textarea>桌面草稿</textarea><button class="size-token-button-composer">引导</button>
           <button class="size-token-button-composer rounded-full"
             aria-label="停止" onclick="document.title+='-stop';this.disabled=true">■</button></footer>
         </main>
+        <script>
+          document.getElementById('loading').onclick=()=>document.title='wrong'
+          new MutationObserver(()=>{
+            if(document.title!=='ready-steer')return
+            setTimeout(()=>{
+              const old=document.getElementById('loading'), replacement=old.cloneNode(true)
+              replacement.onclick=()=>document.title+='-image'
+              old.replaceWith(replacement)
+            },410)
+          }).observe(document.querySelector('title'), {childList:true})
+        </script>
         """
         let script = """
         const {app, BrowserWindow} = require('electron')
@@ -106,10 +147,13 @@ struct RemoteSteerChecks {
                 }
                 preconditionFailure("queue validation was skipped")
             } catch RemoteCodexError.disconnected {}
-            try await Control.steer(app, thread: thread, text: message, hasAttachment: true, queuePosition: 2) {}
+            let action = try await Control.steer(app, thread: thread, text: message, hasAttachment: true, queuePosition: 2) {}
+            precondition(action == .success)
+            let imageAction = try await Control.steer(app, thread: thread, text: "图片加载中", hasAttachment: true, queuePosition: 8) {}
+            precondition(imageAction == .success)
             try await Control.stop(app, thread: thread) {}
             try await Task.sleep(for: .milliseconds(150))
-            precondition(title() == "ready-steer-stop" && !app.isActive)
+            precondition(title() == "ready-steer-image-stop" && !app.isActive)
             do {
                 try await Control.stop(app, thread: thread) {}
                 preconditionFailure("pressed disabled or unrelated stop")

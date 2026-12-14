@@ -3,13 +3,13 @@ import ApplicationServices
 
 @MainActor
 enum DesktopQuestionControl {
-    private static func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
+    static func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
         return value as? T
     }
 
-    private static func search(_ element: AXUIElement, key: String, text: String? = nil, visibleOnly: Bool = true) -> [AXUIElement] {
+    static func search(_ element: AXUIElement, key: String, text: String? = nil, visibleOnly: Bool = true) -> [AXUIElement] {
         var args: [String: Any] = ["AXSearchKey": key, "AXVisibleOnly": visibleOnly, "AXResultsLimit": 256]
         args["AXSearchText"] = text
         var value: CFTypeRef?
@@ -18,7 +18,7 @@ enum DesktopQuestionControl {
         return value as? [AXUIElement] ?? []
     }
 
-    private static func label(_ node: AXUIElement) -> String {
+    static func label(_ node: AXUIElement) -> String {
         for key in [kAXTitleAttribute, kAXDescriptionAttribute] {
             if let name: String = attribute(node, key), !name.isEmpty { return name }
         }
@@ -28,7 +28,7 @@ enum DesktopQuestionControl {
         return ""
     }
 
-    private static func area(_ root: AXUIElement, depth: Int = 0) -> AXUIElement? {
+    static func area(_ root: AXUIElement, depth: Int = 0) -> AXUIElement? {
         if attribute(root, kAXRoleAttribute) == "AXWebArea" { return root }
         guard depth < 8, let children: [AXUIElement] = attribute(root, kAXChildrenAttribute) else { return nil }
         for child in children.prefix(24) {
@@ -37,7 +37,7 @@ enum DesktopQuestionControl {
         return nil
     }
 
-    private static func checkAccess() throws {
+    static func checkAccess() throws {
         guard AXIsProcessTrusted() else {
             throw RemoteCodexError.detail("Switchly 辅助功能未生效。若开关已开，请移除旧条目并重新添加当前应用。")
         }
@@ -66,15 +66,15 @@ enum DesktopQuestionControl {
         return DesktopProjects.matchesRoute(url, threadID: thread) ? web : nil
     }
 
-    private static let steerLabels: Set<String> = ["引导", "引導", "Steer", "Steer now", "立即引导", "立即引導"]
+    static let steerLabels: Set<String> = ["引导", "引導", "Steer", "Steer now", "立即引导", "立即引導"]
     private static let stopLabels: Set<String> = ["停止", "停止生成", "停止执行", "停止執行", "Stop", "Stop generating"]
 
-    private static func isComposer(_ button: AXUIElement) -> Bool {
+    static func isComposer(_ button: AXUIElement) -> Bool {
         let classes: [String] = attribute(button, "AXDOMClassList") ?? []
         return classes.contains("size-token-button-composer")
     }
 
-    private static func inConversation(_ button: AXUIElement, web: AXUIElement) -> Bool {
+    static func inConversation(_ button: AXUIElement, web: AXUIElement) -> Bool {
         var node = button
         for _ in 0..<48 {
             guard let parent: AXUIElement = attribute(node, kAXParentAttribute), parent != web else { return false }
@@ -93,7 +93,7 @@ enum DesktopQuestionControl {
         }.filter { steerLabels.contains(label($0)) && !isComposer($0) && inConversation($0, web: web) }
     }
 
-    nonisolated private static func normalized(_ text: String) -> String {
+    nonisolated static func normalized(_ text: String) -> String {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
@@ -111,7 +111,7 @@ enum DesktopQuestionControl {
         return (position, normalized(String(label[label.index(after: split)...])))
     }
 
-    private static func matchesRow(_ button: AXUIElement, in web: AXUIElement, text: String, hasAttachment: Bool,
+    static func matchesRow(_ button: AXUIElement, in web: AXUIElement, text: String, hasAttachment: Bool,
                                    queuePosition: Int?) -> Bool {
         var container = button
         for _ in 0..<7 {
@@ -153,7 +153,7 @@ enum DesktopQuestionControl {
         return button
     }
 
-    private static func stopButton(in web: AXUIElement) -> AXUIElement? {
+    static func stopButton(in web: AXUIElement) -> AXUIElement? {
         let buttons = ["停止", "Stop"].flatMap { search(web, key: "AXButtonSearchKey", text: $0) }
             .filter { stopLabels.contains(label($0)) && isComposer($0) && inConversation($0, web: web) }
         guard buttons.count == 1, let button = buttons.first, attribute(button, kAXEnabledAttribute) == true else { return nil }
@@ -169,11 +169,12 @@ enum DesktopQuestionControl {
         if result != .success && result != .cannotComplete { throw unavailable }
     }
 
+    @discardableResult
     static func steer(_ application: NSRunningApplication, thread: String, text: String, hasAttachment: Bool,
-                      queuePosition: Int? = nil, validate: () async throws -> Void) async throws {
-        // Background desktop windows can poll the queue at 20-second intervals.
+                      queuePosition: Int? = nil, validate: () async throws -> Void) async throws -> AXError {
+
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(24)
+        let deadline = clock.now + .seconds(4)
         var recheck = clock.now + .milliseconds(750)
         while clock.now < deadline {
             try await Task.sleep(for: .milliseconds(240))
@@ -183,12 +184,17 @@ enum DesktopQuestionControl {
             }
             guard let web = desktopArea(application, thread: thread),
                   let button = steerButton(in: web, text: text, hasAttachment: hasAttachment, queuePosition: queuePosition) else { continue }
+            // Electron can expose the initial row before the attachment preview has finished rebuilding it.
+            try await Task.sleep(for: .milliseconds(450))
+            guard desktopArea(application, thread: thread) == web,
+                  steerButton(in: web, text: text, hasAttachment: hasAttachment, queuePosition: queuePosition) == button else { continue }
             try await validate()
             guard desktopArea(application, thread: thread) == web,
                   steerButton(in: web, text: text, hasAttachment: hasAttachment, queuePosition: queuePosition) == button else { continue }
+            try Task.checkCancellation()
             let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
-            if result == .success || result == .cannotComplete { return }
-            break
+            if result == .success || result == .cannotComplete { return result }
+            throw RemoteCodexError.detail("无法点击桌面引导，请在 Mac 上展开原对话")
         }
         throw RemoteCodexError.detail("桌面未显示可引导的待发消息，请确认原对话已展开")
     }

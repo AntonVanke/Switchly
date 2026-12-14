@@ -14,7 +14,7 @@ compiler=(/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library -target "$(un
 "$scratch/remote-wire-check"
 "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteCodexChecks.swift -o "$scratch/remote-codex-check"
 "$scratch/remote-codex-check"
-"${compiler[@]}" Sources/RemoteCodexModel.swift Sources/RemoteCodexSession.swift Tests/RemoteModelChecks.swift -o "$scratch/remote-model-check"
+"${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteModelChecks.swift -o "$scratch/remote-model-check"
 "$scratch/remote-model-check"
 "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteSteerChecks.swift -o "$scratch/remote-steer-check"
 "$scratch/remote-steer-check"

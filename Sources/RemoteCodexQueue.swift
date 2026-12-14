@@ -21,39 +21,42 @@ struct RemoteQueueEntry {
         inputs.contains { ["image", "localImage"].contains($0["type"] as? String ?? "") }
     }
 
+    func isUnchanged(in queue: [Self]) -> Bool {
+        queue.contains { $0.token == token && $0.client == client && ($0.inputs as NSArray).isEqual(to: inputs) }
+    }
+
     func confirmed(in items: [Object], after previous: Set<String>, allowText: Bool = false) -> Bool {
         items.contains { item in
             guard item["type"] as? String == "userMessage", let key = item["id"] as? String,
                   !previous.contains(key) else { return false }
-            if let id = item["clientId"] as? String ?? item["clientUserMessageId"] as? String { return id == client }
-            if key == client { return true }
+            if let id = item["clientId"] as? String ?? item["clientUserMessageId"] as? String ?? item["client_id"] as? String {
+                return !client.isEmpty && id == client
+            }
+            if !client.isEmpty && key == client { return true }
             guard allowText, !text.isEmpty, let content = item["content"] as? [Object] else { return false }
             return content.compactMap { $0["text"] as? String }.joined(separator: "\n") == text &&
-                hasImage == content.contains { ["image", "localImage", "local_image"].contains($0["type"] as? String ?? "") }
+                inputs.filter { ["image", "localImage"].contains($0["type"] as? String ?? "") }.count ==
+                content.filter { ["image", "localImage", "local_image"].contains($0["type"] as? String ?? "") }.count
         }
     }
 
-    var editable: String? {
-        guard let first = inputs.first, first["type"] as? String == "text",
-              let text = first["text"] as? String, !text.hasPrefix("\n"), text.utf8.count <= 128_000,
-              (first["text_elements"] as? [Object] ?? []).isEmpty else { return nil }
-        return text
+    func desktopSummary(active: Bool) -> Object {
+        let visible = RemoteCodexContent.messageText(text).body
+        return ["token":token, "text":RemoteCodexContent.clip(visible.isEmpty ? (hasImage ? "图片" : "附件") : visible, 2048),
+                "canEdit":false,"canReorder":false,"canCancel":false,"canStart":false,
+                "canSteer":active && (!text.isEmpty || hasImage)]
     }
 
-    func summary(steer: Bool, reorder: Bool) -> Object {
-        let label = editable ?? (hasImage ? "图片" : "附件")
-        return ["token":token, "text":label, "canEdit":editable != nil, "canSteer":steer, "canReorder":reorder]
-    }
-
-    func editing(_ params: Object) throws -> [Object] {
-        guard let editable, params["expectedText"] as? String == editable,
-              let text = (params["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty, text.utf8.count <= 128_000 else {
-            throw RemoteCodexError.detail("待发消息已更改，请重新编辑")
+    static func matches(_ content: [Object], text: String, files: [URL]) -> Bool {
+        let body = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
+        let parsed = RemoteCodexContent.messageText(body)
+        let images = content.filter { ["image","localImage","local_image","input_image"].contains($0["type"] as? String ?? "") }
+        guard parsed.body == text, max(images.count, parsed.files.count) == files.count else { return false }
+        if !parsed.files.isEmpty {
+            let names = files.map(\.lastPathComponent)
+            guard parsed.files.allSatisfy({ names.contains($0) || $0.hasPrefix("codex-clipboard-") }) else { return false }
         }
-        var result = inputs
-        result[0]["text"] = text
-        return result
+        return !text.isEmpty || !files.isEmpty
     }
 
     func position(in queue: [Self]) throws -> Int {

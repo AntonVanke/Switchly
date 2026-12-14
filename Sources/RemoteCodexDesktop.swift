@@ -8,7 +8,7 @@ struct DesktopIndex {
         let path = home.appendingPathComponent(file).path
         var db: OpaquePointer?
         defer { if let db { sqlite3_close(db) } }
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else { return [] }
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK else { return [] }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(statement) }
@@ -29,8 +29,7 @@ struct DesktopIndex {
     func file(_ thread: String) -> URL? {
         guard UUID(uuidString: thread) != nil,
               let path = rows("state_5.sqlite", """
-              SELECT rollout_path FROM threads WHERE id=? AND archived=0
-              AND originator='Codex Desktop' AND thread_source='user'
+              SELECT rollout_path FROM threads WHERE id=? AND \(Self.visible)
               """, thread).first?.first else { return nil }
         let sessions = home.appendingPathComponent("sessions", isDirectory: true)
         let base = sessions.resolvingSymlinksInPath().standardizedFileURL
@@ -95,6 +94,13 @@ struct DesktopProjects: Sendable {
              'thread-project-membership-host-ids')
             """) {
             settings[row[0]] = (try? JSONSerialization.jsonObject(with: Data(row[1].utf8))) as? [String: Any]
+        }
+        for row in db.rows("state_5.sqlite", """
+            SELECT p.id,p.name,r.path FROM projects p LEFT JOIN project_roots r ON r.project_id=p.id
+            ORDER BY p.position,r.position
+            """) {
+            let paths = (byID[row[0]]?.paths ?? []) + (row[2].isEmpty ? [] : [row[2]])
+            add(Project(id: row[0], name: row[1], paths: paths))
         }
         let aliases = settings["app-server-project-id-by-legacy-project-id-by-host"]?["local"] as? [String: String] ?? [:]
         for (legacy, entry) in settings["local-projects"] ?? [:] {
@@ -164,9 +170,10 @@ struct DesktopTimeline: Sendable {
     private(set) var model: String?
     private(set) var depth: String?
     private(set) var fast: Bool?
-    private(set) var startedAt: Double?
-    private(set) var durationMs: Int?
+    var startedAt: Double?
+    var durationMs: Int?
     var open = false
+    private(set) var modelBusy = false
     var revision: UInt64 = 0
     private var rows: [(String, Data)] = []
     private(set) var questions = Set<String>()
@@ -195,6 +202,7 @@ struct DesktopTimeline: Sendable {
         let tid = event["turn_id"] as? String
         switch type {
         case "task_started":
+            modelBusy = false
             turn = tid
             startedAt = RemoteTaskClock.seconds(event["started_at"]) ?? RemoteTaskClock.seconds(record["timestamp"])
             durationMs = nil
@@ -203,6 +211,7 @@ struct DesktopTimeline: Sendable {
             questions.removeAll()
         case "turn_aborted", "task_complete":
             if let turn, let tid, turn != tid { return }
+            modelBusy = false
             turn = tid ?? turn
             startedAt = RemoteTaskClock.seconds(event["started_at"]) ?? startedAt
             durationMs = event["duration_ms"] as? Int ?? RemoteTaskClock.elapsed(startedAt,
@@ -210,7 +219,10 @@ struct DesktopTimeline: Sendable {
             open = false
             questions.removeAll()
             state = type == "turn_aborted" ? "paused" : event["error"] is Object ? "failed" : "idle"
-        case "stream_error" where open: state = "reconnecting"
+        case "stream_error" where open:
+            guard tid == nil || turn == tid else { return }
+            modelBusy = RemoteCodexContent.atCapacity(event["error"] as? Object ?? event)
+            state = "reconnecting"
         case "item_completed":
             guard let item = event["item"] as? Object, let kind = item["type"] as? String,
                   let id = item["id"] as? String else { return }
@@ -221,12 +233,16 @@ struct DesktopTimeline: Sendable {
                 open = true
                 questions.removeAll()
             }
-            if open { state = kind == "Reasoning" ? "thinking" : "running" }
+            if open {
+                modelBusy = false
+                state = kind == "Reasoning" ? "thinking" : "running"
+            }
             var row: Object = ["id": id]
             switch kind {
             case "UserMessage":
                 let content = item["content"] as? [Object] ?? []
                 row["type"] = "userMessage"
+                row["desktopTurn"] = tid ?? turn
                 row["clientId"] = item["client_id"] as? String ?? item["clientId"] as? String
                 row["content"] = content
                 if let replies = RemoteCodexContent.questionReplies(row) {
@@ -326,7 +342,7 @@ actor DesktopMonitor {
         mutating func update() throws {
             let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
             guard let size = attrs[.size] as? UInt64, let node = attrs[.systemFileNumber] as? UInt64,
-                  let date = attrs[.modificationDate] as? Date, attrs[.type] as? FileAttributeType == .typeRegular else { return }
+                  let date = attrs[.modificationDate] as? Date, attrs[.type] as? FileAttributeType == .typeRegular else { throw RemoteCodexError.disconnected }
             if inode == node && offset == size && modified == date { return }
             let window: UInt64 = 12 << 20
             if inode != node || offset >= size || size - offset > 32 << 20 {
@@ -337,7 +353,7 @@ actor DesktopMonitor {
             inode = node
             modified = date
             let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-            guard fd >= 0 else { return }
+            guard fd >= 0 else { throw RemoteCodexError.disconnected }
             let f = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             defer { try? f.close() }
             try f.seek(toOffset: offset)
@@ -353,6 +369,16 @@ actor DesktopMonitor {
         }
     }
 
+    private var checkedAt = Date.distantPast
+    private var pause: String?
+    func pauseReason(fresh: Bool = false) -> String? {
+        if fresh || checkedAt.timeIntervalSinceNow < -2 {
+            pause = DesktopIndex(home: home).pauseReason()
+            checkedAt = Date()
+        }
+        return pause
+    }
+
     private var readers: [String: Reader] = [:]
     private let home: URL
 
@@ -364,13 +390,31 @@ actor DesktopMonitor {
             readers[id] = Reader(file: file)
         }
         do { try readers[id]?.update() } catch { readers[id] = nil }
-        return readers[id]?.timeline
+        guard var timeline = readers[id]?.timeline else { return nil }
+        if let latest = DesktopIndex(home: home).latest(id), timeline.turn == nil || timeline.turn == latest[0] {
+            timeline.startedAt = timeline.startedAt ?? Double(latest[2])
+            let missing = timeline.turn == nil
+            timeline.turn = latest[0]
+            if missing || (timeline.open && latest[1] != "inProgress") {
+                timeline.durationMs = Int(latest[3])
+                timeline.open = latest[1] == "inProgress"
+                switch latest[1] {
+                case "completed": timeline.state = "idle"
+                case "failed": timeline.state = "failed"
+                case "interrupted": timeline.state = "paused"
+                case "inProgress": timeline.state = "running"
+                default: break
+                }
+            }
+        }
+        return timeline
     }
 
     func watch(_ ids: Set<String>) -> [String: DesktopTimeline] {
         readers = readers.filter { ids.contains($0.key) }
-        for id in ids { _ = timeline(id) }
-        return readers.mapValues(\.timeline)
+        var result = [String:DesktopTimeline]()
+        for id in ids { result[id] = timeline(id) }
+        return result
     }
 
     func projects() -> DesktopProjects { DesktopProjects(home: home) }
@@ -378,6 +422,11 @@ actor DesktopMonitor {
 
 extension DesktopProjects {
     static func selected(home: URL) -> String? {
+        guard let path = route(home: home), path.hasPrefix("/local/") else { return nil }
+        return UUID(uuidString: String(path.dropFirst(7)))?.uuidString.lowercased()
+    }
+
+    static func route(home: URL) -> String? {
         let db = DesktopIndex(home: home)
         let query = "SELECT value FROM settings WHERE scope='global' AND key='electron-renderer-content-owner'"
         guard let value = db.rows(DesktopIndex.settings, query).first?.first,
@@ -388,7 +437,7 @@ extension DesktopProjects {
               let json = try? JSONSerialization.jsonObject(with: Data(route.utf8), options: .fragmentsAllowed),
               let path = (json as? String) ?? (json as? [String: Any])?["route"] as? String,
               let url = URLComponents(string: path), url.host == nil, url.scheme == nil,
-              url.query == nil || url.query == "hostId=local", url.path.hasPrefix("/local/") else { return nil }
-        return UUID(uuidString: String(url.path.dropFirst(7)))?.uuidString.lowercased()
+              url.query == nil || url.query == "hostId=local" else { return nil }
+        return url.path
     }
 }

@@ -86,12 +86,12 @@ struct RemoteSettingsView: View {
             }
         } else {
             Section {
-                Text("配对后，手机可查看本机 Codex 对话、提交任务、回应审批和切换账号。仅使用你信任的中继服务器。")
+                Text("配对后，手机可查看本机 Codex 对话和额度。仅使用你信任的中继服务器。")
                     .foregroundStyle(.secondary)
             }
         }
         Section {
-            Toggle("允许手机引导、停止和继续桌面任务",
+            Toggle("允许手机操作桌面对话",
                    isOn: Binding(get: { model.remote.desktopTasksEnabled }, set: { model.setDesktopTasks($0) }))
             Toggle("允许手机操作桌面提问卡片",
                    isOn: Binding(get: { model.remote.desktopAnswersEnabled }, set: { model.setDesktopAnswers($0) }))
@@ -104,7 +104,7 @@ struct RemoteSettingsView: View {
                     Spacer()
                     if !allowed { Button("辅助功能设置…", action: model.showAccessibility) }
                 }
-                Text(allowed ? "引导、停止和继续桌面任务需在 Mac 打开原对话，回答提问需前台显示第一题。"
+                Text(allowed ? "发送、跟随和引导会使用已打开的 ChatGPT 输入框，并将窗口带到前台。回答提问需显示第一题。"
                              : "若开关已开启，请在辅助功能列表移除旧的 Switchly，重新添加「应用程序」中的 Switchly 并开启。")
                     .font(.callout).foregroundStyle(.secondary)
             }
