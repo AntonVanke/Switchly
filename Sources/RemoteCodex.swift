@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 
 @MainActor
@@ -25,6 +26,7 @@ final class RemoteCodex {
     private var projects = DesktopProjects()
     private var epoch = UUID()
     private var operation: UUID?
+    private var pendingReceipts = [UUID: ReceiptProof]()
     private var confirmed = [String: String]()
     private(set) var cards = [String: Card]()
     var desktopAnswersEnabled = false
@@ -52,6 +54,7 @@ final class RemoteCodex {
         deltas.removeAll()
         cards.removeAll()
         confirmed.removeAll()
+        pendingReceipts.removeAll()
         resources.clear()
     }
 
@@ -378,6 +381,7 @@ extension RemoteCodex {
         guard params["tool"] == nil, params["plan"] as? Bool != true else {
             throw RemoteCodexError.detail("请在 Mac 设置工具或计划模式后移除手机端标签")
         }
+        let originalEpoch = epoch
         let project = try await projectName(params, row: row)
         let choice = action == .send ? try RemoteModelOptions.Choice(params, models: RemoteModelOptions.models(home: home)) : nil
         let prior: DesktopTimeline?
@@ -388,8 +392,8 @@ extension RemoteCodex {
         if let last = params["lastTurnId"] as? String, last != prior?.turn { throw stale }
         let queued = row.map { index.queue($0.id).map(\.token) } ?? []
         let existing = row == nil ? Set(index.rows("state_5.sqlite", "SELECT id FROM threads").compactMap(\.first)) : []
-        var submittedAt = Int64.max
-        let previous = Set(prior?.items.compactMap { $0["id"] as? String } ?? [])
+        var submittedAt: Int64?
+        let previous = Set(prior?.items.compactMap { $0["type"] as? String == "userMessage" ? $0["id"] as? String : nil } ?? [])
         func current() async throws {
             try await validate()
             guard let row else { return }
@@ -408,50 +412,119 @@ extension RemoteCodex {
             submittedAt = Int64(Date().timeIntervalSince1970 * 1000)
         }
 
-        // Only observe after the single desktop action. A timeout, interruption or
-        // changed turn cannot trigger a second submission or a different action.
-        let uncertain = RemoteCodexError.unconfirmed("尚未核实桌面回执，请核对原对话，勿重复发送")
+        // From this point on there can only be observations, never a second action.
+        let uncertain = "尚未核实桌面回执，请核对原对话，勿重复发送"
+        guard let submittedAt, originalEpoch == epoch else { throw RemoteCodexError.unconfirmed(uncertain) }
+        let proof = ReceiptProof(owner:owner, epoch:originalEpoch, client:client, action:action, thread:row?.id,
+                                 directory:params["cwd"] as? String, priorTurn:prior?.turn, previous:previous,
+                                 existing:existing, queued:Set(queued), since:submittedAt,
+                                 digest:RemoteQueueEntry.digest(text), files:files)
         for _ in 0..<60 {
-            do { try await Task.sleep(for: .milliseconds(180)) } catch { throw uncertain }
-            guard DesktopOwner.current() == owner else { throw uncertain }
-            guard let id = row?.id ?? DesktopProjects.selected(home: home), !existing.contains(id) else { continue }
-            if action == .queue {
-                let matches = index.queue(id).filter {
-                    !queued.contains($0.token) && RemoteQueueEntry.matches($0.inputs, text:text, files:files)
-                }
-                if matches.count == 1, let entry = matches.first {
-                    versions[id] = nil
-                    emit(["event":"thread","threadId":id,"refresh":true])
-                    return ["threadId":id, "queued":entry.token]
-                }
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { throw RemoteCodexError.unconfirmed(uncertain) }
+            guard epoch == proof.epoch, DesktopOwner.current() == owner else { throw RemoteCodexError.unconfirmed(uncertain) }
+            if let result = await receipt(proof) { return result }
+        }
+        guard epoch == proof.epoch, DesktopOwner.current() == owner, !Task.isCancelled else {
+            throw RemoteCodexError.unconfirmed(uncertain)
+        }
+        let unchanged = desktopTasksEnabled && composer.stillContainsDraft(text, fileCount:files.count)
+        let reason = unchanged ? "内容仍在 Mac 输入框，未确认提交。请先核对原对话，勿重复发送" : uncertain
+        // The lookup token stays on this Mac, in the originating device's receipt cache.
+        let token = UUID()
+        pendingReceipts = pendingReceipts.filter { !$0.value.expired }
+        if pendingReceipts.count >= 16, let oldest = pendingReceipts.min(by: { $0.value.since < $1.value.since }) {
+            pendingReceipts[oldest.key] = nil
+        }
+        pendingReceipts[token] = proof
+        return ["unconfirmed":reason, "lookup":token]
+    }
+
+    private struct ReceiptProof {
+        let owner: DesktopOwner
+        let epoch: UUID
+        let client: String
+        let action: DesktopQuestionControl.Action
+        let thread: String?
+        let directory: String?
+        let priorTurn: String?
+        let previous: Set<String>
+        let existing: Set<String>
+        let queued: Set<String>
+        let since: Int64
+        let digest: SHA256.Digest
+        let files: [URL]
+        let expires = ContinuousClock.now.advanced(by: .seconds(120))
+
+        var expired: Bool { ContinuousClock.now >= expires }
+        // Allow the index to catch up, but never attribute a much later repeat to this action.
+        var through: Int64 { since + 45_000 }
+
+        func matches(_ content: [Object]) -> Bool {
+            RemoteQueueEntry.matches(content, digest:digest, files:files)
+        }
+
+        func accepts(_ key: String, turn: String) -> Bool {
+            !key.isEmpty && !turn.isEmpty && !previous.contains(key) &&
+                (action == .steer ? priorTurn == turn : priorTurn != turn)
+        }
+    }
+
+    func recheckReceipt(_ token: UUID) async -> Object? {
+        guard let proof = pendingReceipts[token] else { return nil }
+        guard !proof.expired, epoch == proof.epoch, DesktopOwner.current() == proof.owner else {
+            pendingReceipts[token] = nil
+            return nil
+        }
+        let result = await receipt(proof)
+        if result != nil { pendingReceipts[token] = nil }
+        return result
+    }
+
+    private func receipt(_ proof: ReceiptProof) async -> Object? {
+        guard let id = proof.thread ?? DesktopProjects.selected(home:home), !proof.existing.contains(id),
+              let file = index.file(id) else { return nil }
+        if proof.thread == nil, let cwd = proof.directory, !cwd.isEmpty {
+            guard let row = index.threads(id:id).first,
+                  DesktopProjects.normalized(row.directory) == DesktopProjects.normalized(cwd) else { return nil }
+        }
+        if proof.action == .queue {
+            let entries = index.queue(id, since:proof.since, through:proof.through).filter {
+                !proof.queued.contains($0.token) && proof.matches($0.inputs)
             }
-            let records = index.userItems(id, since:submittedAt)
-            var candidates = records.compactMap { record -> (id:String, turn:String)? in
-                guard !previous.contains(record[0]), action == .steer ? expected == record[1] : prior?.turn != record[1],
-                      let item = try? JSONSerialization.jsonObject(with:Data(record[2].utf8)) as? Object,
-                      let content = item["content"] as? [Object],
-                      RemoteQueueEntry.matches(content, text:text, files:files) else { return nil }
-                return (record[0],record[1])
-            }
-            if records.isEmpty, let fresh = await monitor.timeline(id), let turn = fresh.turn,
-               action == .steer ? expected == turn : prior?.turn != turn {
-                candidates = fresh.items.compactMap { item in
-                    guard item["type"] as? String == "userMessage", item["desktopTurn"] as? String == turn,
-                          let key = item["id"] as? String, !previous.contains(key),
-                          let content = item["content"] as? [Object],
-                          RemoteQueueEntry.matches(content, text:text, files:files) else { return nil }
-                    return (key,turn)
-                }
-            }
-            if candidates.count == 1, let (key,turn) = candidates.first {
-                if confirmed.count >= 256 { confirmed.removeAll() }
-                confirmed[id + "/" + key] = client
+            if entries.count == 1, let entry = entries.first {
                 versions[id] = nil
                 emit(["event":"thread","threadId":id,"refresh":true])
-                return ["threadId":id,"turnId":turn]
+                return ["threadId":id, "queued":entry.token]
             }
         }
-        throw uncertain
+        let history = DesktopIndex.historyID(id, rollout:file)
+        let records = index.userItems(history, since:proof.since, through:proof.through)
+        var candidates = records.compactMap { record -> (String,String)? in
+            guard proof.accepts(record[0], turn:record[1]),
+                  let item = try? JSONSerialization.jsonObject(with:Data(record[2].utf8)) as? Object,
+                  let content = item["content"] as? [Object], proof.matches(content) else { return nil }
+            return (record[0],record[1])
+        }
+        if records.isEmpty, let fresh = await monitor.timeline(id), let turn = fresh.turn {
+            candidates = fresh.items.compactMap { item in
+                guard item["type"] as? String == "userMessage", item["desktopTurn"] as? String == turn,
+                      let key = item["id"] as? String, proof.accepts(key, turn:turn),
+                      let at = item["desktopTime"] as? Double,
+                      (Double(proof.since)...Double(proof.through)).contains((at * 1000).rounded()),
+                      let content = item["content"] as? [Object], proof.matches(content) else { return nil }
+                return (key,turn)
+            }
+        }
+        guard candidates.count == 1, let (key,turn) = candidates.first,
+              !Task.isCancelled, epoch == proof.epoch, DesktopOwner.current() == proof.owner,
+              index.file(id) == file else { return nil }
+        let keyPath = id + "/" + key
+        if let other = confirmed[keyPath], other != proof.client { return nil }
+        if confirmed.count >= 256 { confirmed.removeAll() }
+        confirmed[keyPath] = proof.client
+        versions[id] = nil
+        emit(["event":"thread","threadId":id,"refresh":true])
+        return ["threadId":id, "turnId":turn]
     }
 
     private func control(_ method: String, _ row: DesktopIndex.Thread, _ params: Object, owner: DesktopOwner,

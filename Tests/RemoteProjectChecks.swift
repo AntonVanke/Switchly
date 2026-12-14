@@ -82,6 +82,16 @@ struct RemoteProjectChecks {
             UPDATE settings SET value='{"route":"/new?hostId=local"}' WHERE scope='electron-owner-atoms:owner'
             """)
         precondition(DesktopProjects.route(home: home) == "/new")
-        print("Local project migration, normalized roots, aliases, ambiguous projects and owner routes passed")
+        let sidebar = UUID().uuidString.lowercased()
+        let active = UUID().uuidString.lowercased()
+        let resumed = home.appendingPathComponent("rollout-sample-\(sidebar)_\(active).jsonl")
+        precondition(DesktopIndex.historyID(sidebar, rollout:resumed) == active)
+        precondition(DesktopIndex.historyID(active, rollout:resumed) == active)
+        precondition(DesktopIndex.historyID(sidebar, rollout:nil) == sidebar)
+        for suffix in ["", "_invalid", "_\(active)-other"] {
+            let file = home.appendingPathComponent("rollout-sample-\(sidebar)\(suffix).jsonl")
+            precondition(DesktopIndex.historyID(sidebar, rollout:file) == sidebar)
+        }
+        print("Local projects, aliases, owner routes and resumed history IDs passed")
     }
 }

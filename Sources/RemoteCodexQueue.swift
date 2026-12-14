@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct RemoteQueueEntry {
@@ -55,10 +56,18 @@ struct RemoteQueueEntry {
     }
 
     static func matches(_ content: [Object], text: String, files: [URL]) -> Bool {
+        matches(content, digest: digest(text), files:files)
+    }
+
+    static func digest(_ text: String) -> SHA256.Digest {
+        SHA256.hash(data: Data(text.precomposedStringWithCanonicalMapping.utf8))
+    }
+
+    static func matches(_ content: [Object], digest expected: SHA256.Digest, files: [URL]) -> Bool {
         let body = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
         let parsed = RemoteCodexContent.messageText(body)
         let images = content.filter(image)
-        guard parsed.body == text, !text.isEmpty || !files.isEmpty,
+        guard digest(parsed.body) == expected, !parsed.body.isEmpty || !files.isEmpty,
               images.count <= files.filter(RemoteUpload.isImage).count else { return false }
         // A receipt may contain a staged name, the original name, or a separate
         // image entry. Consume each named attachment once, including duplicates.

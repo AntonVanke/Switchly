@@ -18,6 +18,8 @@ compiler=(/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library -target "$(un
 "$scratch/remote-model-check"
 "${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteProjectChecks.swift -o "$scratch/remote-project-check"
 "$scratch/remote-project-check"
+"${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteShortcutChecks.swift -o "$scratch/remote-shortcut-check"
+"$scratch/remote-shortcut-check"
 "${compiler[@]}" Shared/LoginItemState.swift Sources/LoginItemController.swift Tests/LoginItemChecks.swift -o "$scratch/login-item-check"
 "$scratch/login-item-check"
 "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteSteerChecks.swift -o "$scratch/remote-steer-check"

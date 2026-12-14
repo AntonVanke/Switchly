@@ -4,7 +4,7 @@ import SQLite3
 struct DesktopIndex {
     let home: URL
 
-    func rows(_ file: String, _ sql: String, _ argument: String? = nil) -> [[String]] {
+    func rows(_ file: String, _ sql: String, _ argument: String? = nil, _ second: String? = nil) -> [[String]] {
         let path = home.appendingPathComponent(file).path
         var db: OpaquePointer?
         defer { if let db { sqlite3_close(db) } }
@@ -14,6 +14,9 @@ struct DesktopIndex {
         defer { sqlite3_finalize(statement) }
         if let argument {
             sqlite3_bind_text(statement, 1, argument, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        }
+        if let second {
+            sqlite3_bind_text(statement, 2, second, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
         }
         var result: [[String]] = []
         while sqlite3_step(statement) == SQLITE_ROW {
@@ -48,6 +51,12 @@ struct DesktopIndex {
     }
 
     // A resumed conversation can keep its sidebar ID and use a separate history ID.
+    static func historyID(_ thread: String, rollout: URL?) -> String {
+        guard let name = rollout?.deletingPathExtension().lastPathComponent else { return thread }
+        let suffix = String(name.suffix(36))
+        return name.hasSuffix("-" + thread + "_" + suffix) && UUID(uuidString: suffix) != nil ? suffix : thread
+    }
+
     func activeRollout(_ historyID: String) -> URL? {
         guard UUID(uuidString: historyID) != nil,
               let row = rows("state_5.sqlite", """
@@ -362,6 +371,7 @@ struct DesktopTimeline: Sendable {
                 let content = item["content"] as? [Object] ?? []
                 row["type"] = "userMessage"
                 row["desktopTurn"] = tid ?? turn
+                row["desktopTime"] = RemoteTaskClock.seconds(record["timestamp"])
                 row["clientId"] = item["client_id"] as? String ?? item["clientId"] as? String
                 row["content"] = content
                 if let replies = RemoteCodexContent.questionReplies(row) {
@@ -559,9 +569,7 @@ actor DesktopMonitor {
         guard let reader = readers[id] else { return nil }
         var timeline = reader.timeline
         timeline.expireRetry()
-        let name = reader.file.deletingPathExtension().lastPathComponent
-        let suffix = String(name.suffix(36))
-        let historyID = name.hasSuffix("-" + id + "_" + suffix) && UUID(uuidString: suffix) != nil ? suffix : id
+        let historyID = DesktopIndex.historyID(id, rollout: reader.file)
         if let latest = DesktopIndex(home: home).latest(historyID) { timeline.reconcile(latest) }
         return timeline
     }

@@ -234,6 +234,14 @@ extension DesktopQuestionControl {
             guard let raw = value() else { return false }
             return raw == text || text.isEmpty && raw == "\n"
         }
+
+        func stillContainsDraft(_ text: String, fileCount: Int) -> Bool {
+            guard !text.isEmpty || fileCount > 0,
+                  let editor = matchingComposer(app,home:home,thread:thread,project:project),
+                  editor.web == web, editor.panel == panel, editor.field == field else { return false }
+            return editor.contains(text) && editor.attachments().count == fileCount
+        }
+
         private func attachments() -> [AXUIElement] {
             buttons().filter { node in
                 let title = label(node)
@@ -593,6 +601,7 @@ extension DesktopQuestionControl {
         func submit(_ action: Action, text: String, files: [URL], choice: RemoteModelOptions.Choice?,
                     recover: @MainActor (String) -> Void = DesktopDraftRecovery.show,
                     validate: () async throws -> Void) async throws {
+            let primary = action == .send ? try DesktopShortcut.primary(home: home, text: text) : nil
             let original = try snapshot()
             if let choice {
                 try await validate()
@@ -623,7 +632,11 @@ extension DesktopQuestionControl {
                     try await waitForText(text)
                 }
                 if !files.isEmpty { try await paste(files, alongside:text) }
-                try await trigger(action, text: text, fileCount: files.count, choice: choice, validate: validate)
+                if let primary {
+                    try await triggerSend(primary, text:text, fileCount:files.count, choice:choice, validate:validate)
+                } else {
+                    try await triggerFollowUp(action, text:text, fileCount:files.count, choice:choice, validate:validate)
+                }
             } catch {
                 // Unpairing or cancellation must not cancel restoration halfway through.
                 if edited {
@@ -641,8 +654,43 @@ extension DesktopQuestionControl {
             }
         }
 
-        private func trigger(_ action: Action, text: String, fileCount: Int, choice: RemoteModelOptions.Choice?,
-                             validate: () async throws -> Void) async throws {
+        private func triggerSend(_ flags: CGEventFlags, text: String, fileCount: Int, choice: RemoteModelOptions.Choice?,
+                                 validate: () async throws -> Void) async throws {
+            // Wait for the same enabled action across two editor updates. A button
+            // left over from the previous draft is not proof the editor is ready.
+            var previous: AXUIElement?
+            var files: [AXUIElement] = []
+            for _ in 0..<16 {
+                try await Task.sleep(for: .milliseconds(90))
+                guard matches(), app.isActive, attribute(field,kAXFocusedAttribute) == true,
+                      contains(text) else { throw changed }
+                let attached = attachments()
+                guard attached.count == fileCount else { throw changed }
+                let targets = actions()
+                guard targets.count == 1, let target = targets.first, Action(label(target)) == .send else {
+                    previous = nil
+                    continue
+                }
+                guard target == previous, files == attached else {
+                    previous = target
+                    files = attached
+                    continue
+                }
+                try await validate()
+                guard try DesktopShortcut.primary(home:home, text:text) == flags,
+                      stillContainsDraft(text,fileCount:fileCount), attachments() == files,
+                      choice.map({ check($0, depth:true) }) ?? true,
+                      actions() == [target], Action(label(target)) == .send else { throw changed }
+                // One native shortcut only. Receipt collection owns all subsequent checks.
+                try key(36, flags:flags)
+                return
+            }
+            throw RemoteCodexError.detail("Mac 未显示可用的发送操作，请核对输入框")
+        }
+
+        private func triggerFollowUp(_ action: Action, text: String, fileCount: Int, choice: RemoteModelOptions.Choice?,
+                                     validate: () async throws -> Void) async throws {
+            guard action != .send else { throw changed }
             for _ in 0..<16 {
                 try await Task.sleep(for: .milliseconds(90))
                 guard matches(), contains(text), attachments().count == fileCount else { throw changed }
@@ -673,30 +721,57 @@ extension DesktopQuestionControl {
 }
 
 enum DesktopShortcut {
+    private enum Behavior: String { case enter, cmdAlways, cmdIfMultiline }
+
+    static func primary(home: URL, text: String) throws -> CGEventFlags {
+        switch try behavior(home: home) {
+        case .enter: return []
+        case .cmdAlways: return .maskCommand
+        case .cmdIfMultiline: return text.contains(where: \.isNewline) ? .maskCommand : []
+        }
+    }
+
     static func alternate(home: URL) throws -> CGEventFlags {
-        let issue = RemoteCodexError.detail("无法确认 Mac 的跟随快捷键，请核对键盘设置")
-        let values = DesktopIndex(home: home).rows(DesktopIndex.settings, """
-            SELECT DISTINCT value FROM settings WHERE key IN ('composerEnterBehavior','composer-enter-behavior','electron-initial-composer-enter-behavior')
-            """).compactMap { try? JSONDecoder().decode(String.self, from: Data($0[0].utf8)) }
-        guard values.count < 2 else { throw issue }
-        var behavior = values.first ?? "enter"
+        switch try behavior(home: home) {
+        case .enter: return .maskCommand
+        case .cmdAlways, .cmdIfMultiline: return [.maskCommand,.maskShift]
+        }
+    }
+
+    private static func behavior(home: URL) throws -> Behavior {
+        let issue = RemoteCodexError.detail("无法确认 Mac 的发送快捷键，请核对键盘设置")
+        // An empty aggregate means no override. A failed query must not silently choose Return.
+        let rows = DesktopIndex(home: home).rows(DesktopIndex.settings, """
+            SELECT json_group_array(value) FROM settings
+            WHERE key IN ('composerEnterBehavior','composer-enter-behavior','composer_enter_behavior',
+                          'electron-initial-composer-enter-behavior')
+            HAVING NOT EXISTS (SELECT 1 FROM settings WHERE key IN ('composer.submit','composer.queue','composer.steer'))
+            """)
+        let decoder = JSONDecoder()
+        guard let raw = rows.first?.first,
+              let values = try? decoder.decode([String].self, from: Data(raw.utf8)) else { throw issue }
+        var choices = Set<String>()
+        for value in values {
+            guard let decoded = try? decoder.decode(String.self, from: Data(value.utf8)) else { throw issue }
+            choices.insert(decoded)
+        }
         let config = home.appendingPathComponent("config.toml")
         if FileManager.default.fileExists(atPath: config.path) {
             guard let contents = try? String(contentsOf: config, encoding: .utf8) else { throw issue }
-            for raw in contents.split(separator: "\n") {
-                let line = raw.trimmingCharacters(in: .whitespaces)
-                if line.hasPrefix("#") { continue }
-                if line.contains("composer.submit") || line.contains("composer.queue") || line.contains("composer.steer") { throw issue }
-                if line.contains("composerEnterBehavior") || line.contains("composer_enter_behavior") {
-                    guard let value = line.split(separator: "=").last else { throw issue }
-                    behavior = String(value).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
-                }
+            for raw in contents.split(whereSeparator: \.isNewline) {
+                let line = raw.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
+                let compact = line.filter { !$0.isWhitespace && !"\"'".contains($0) }
+                if ["composer.submit","composer.queue","composer.steer"].contains(where: { compact.contains($0) }) { throw issue }
+                let key = compact.prefix { $0 != "=" }
+                guard let name = key.split(separator: ".").last,
+                      ["composerEnterBehavior","composer_enter_behavior","composer-enter-behavior"].contains(String(name)) else { continue }
+                guard let equal = line.firstIndex(of: "=") else { throw issue }
+                let value = line[line.index(after:equal)...].trimmingCharacters(in: .whitespaces)
+                guard value.count >= 2, value.first == value.last, value.first == "\"" || value.first == "'" else { throw issue }
+                choices.insert(String(value.dropFirst().dropLast()))
             }
         }
-        switch behavior {
-        case "enter": return .maskCommand
-        case "cmdAlways","cmdIfMultiline": return [.maskCommand,.maskShift]
-        default: throw issue
-        }
+        guard choices.count < 2, let behavior = Behavior(rawValue: choices.first ?? "enter") else { throw issue }
+        return behavior
     }
 }

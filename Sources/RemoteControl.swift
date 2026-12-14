@@ -196,6 +196,11 @@ final class RemoteControl {
             self.persist()
             self.releaseIfIdle(reconnecting: true)
         }
+        link.onRecheck = { [weak self, weak link] token in
+            guard let self, let link, self.links[id] === link, let i = self.index(id),
+                  self.state.devices[i].online, !self.model.isSwitching else { return nil }
+            return await self.codex.recheckReceipt(token)
+        }
         link.onRequest = { [weak self, weak link] request in
             guard let self, let link, self.links[id] === link, let i = self.index(id),
                   self.state.devices[i].online else { throw RemoteFailure.invalid }

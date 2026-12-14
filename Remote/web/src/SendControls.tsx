@@ -8,12 +8,15 @@ import {IconButton,Problem,Sheet} from './ui'
 type StatusProps={draft:Draft,change:ChangeDraft,delivery:ReturnType<typeof useDelivery>,check?:()=>void}
 export function DeliveryStatus({draft,change,delivery,check}:StatusProps){
   const [detail,setDetail]=useState(false)
+  const [restoring,setRestoring]=useState(false)
   const sent=draft.outgoing!
   const failed=sent.state==='failed'
   const verify=sent.state==='uncertain'
   const uploading=sent.state==='upload'
-  const status=failed?'上一条未发送':verify?'待核对':uploading?'正在上传':sent.route==='enqueue'?'正在排队':sent.route==='steer'?'正在引导':'正在发送'
+  const location=sent.issue?.includes('仍在 Mac 输入框')?'仍在 Mac 输入框':'待核对'
+  const status=failed?'上一条未发送':verify?location:uploading?'正在上传':sent.route==='enqueue'?'正在排队':sent.route==='steer'?'正在引导':'正在发送'
   const merge=!!(draft.text||draft.files.length||draft.tool||draft.plan)
+  const restoreLabel=merge?'合并到草稿':'放回草稿'
   return <>
     <div role="status" className={'notice delivery'+(verify||failed?'':' live')}>
       {uploading?<><span>上传附件 {delivery.progress??0}%</span><progress max="100" value={delivery.progress||0}/>
@@ -22,15 +25,22 @@ export function DeliveryStatus({draft,change,delivery,check}:StatusProps){
         <button className="link" onClick={()=>setDetail(true)}>{verify||failed?'处理':'查看'}</button>
       </>}
     </div>
-    {detail&&<Sheet title={status} close={()=>setDetail(false)}>
+    {detail&&<Sheet title={status} close={()=>{setDetail(false);setRestoring(false)}}>
       <div className="messagePreview">{sent.text}</div>
       {sent.files.map((f,i)=><div className="details txt" key={i}>{f.name}</div>)}
       {sent.issue&&<Problem message={sent.issue}/>}
-      {verify&&!sent.relinked&&check&&<button className="secondary wide" onClick={()=>{setDetail(false);check()}}>核对发送状态</button>}
-      {(verify||failed)&&<div className="cta">
-        <button className="secondary" onClick={()=>change(d=>updateSend(d,sent.id))}>{verify?'确认已发送':'丢弃'}</button>
-        <button className="primary" onClick={()=>change(restoreSend,draft)}>{merge?'合并到草稿':'放回草稿'}</button>
-      </div>}
+      {verify&&!sent.relinked&&check&&<button className="primary wide" disabled={delivery.checking}
+        onClick={()=>{setRestoring(false);check()}}>{delivery.checking?'正在核对…':'核对发送状态'}</button>}
+      {delivery.checkNote&&<div className="details" role="status">{delivery.checkNote}</div>}
+      {verify&&restoring?<><div className="details">请先确认 Mac 上没有发出这条消息。{restoreLabel}后不会自动发送。</div>
+        <div className="cta">
+          <button className="secondary" onClick={()=>setRestoring(false)}>取消</button>
+          <button className="secondary" onClick={()=>change(restoreSend,draft)}>确认未发送，{restoreLabel}</button>
+        </div></>:(verify||failed)&&<div className="cta">
+          <button className="secondary" disabled={delivery.checking} onClick={()=>change(d=>updateSend(d,sent.id))}>{verify?'确认已发送':'丢弃'}</button>
+          <button className={verify?'secondary':'primary'} disabled={delivery.checking}
+            onClick={()=>verify?setRestoring(true):change(restoreSend,draft)}>{restoreLabel}</button>
+        </div>}
     </Sheet>}
   </>
 }

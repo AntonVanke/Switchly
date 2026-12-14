@@ -111,7 +111,10 @@ struct RemoteComposerWindowChecks {
         }
         submit.onclick=()=>receive(submit.textContent)
         input.onkeydown=e=>{
-          if(e.metaKey && e.key==='Enter'){
+          if(!e.metaKey && e.key==='Enter' && submit.textContent==='发送'){
+            e.preventDefault()
+            receive(submit.textContent)
+          }else if(e.metaKey && e.key==='Enter'){
             e.preventDefault()
             receive(submit.textContent==='引导'?'跟随':'引导')
           }

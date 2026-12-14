@@ -15,7 +15,10 @@ type Props={
 export function useDelivery({threadId,history,online,draft,change,received,failed}:Props){
   const sent=draft.outgoing
   const [progress,setProgress]=useState<number>()
-  const [check,setCheck]=useState(0)
+  const [check,setCheck]=useState<{id:string}>()
+  const [checkNote,setCheckNote]=useState('')
+  const manual=sent?.state==='uncertain'&&sent.id===check?.id
+  const canCheck=manual||!threadId||!!history?.sendReceipts
   const transfer=useRef<AbortController|undefined>(undefined)
   useEffect(()=>()=>transfer.current?.abort(),[])
 
@@ -51,10 +54,11 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
     }
     if(delivered){complete(sent,{threadId});return}
     if(!online){
+      if(manual)setCheck(undefined)
       if(sent.state==='sending')uncertain(sent,'重新连接后再核对发送状态')
       return
     }
-    if(threadId&&!history?.sendReceipts){
+    if(!canCheck){
       if(sent.state==='uncertain')return
       const timer=setTimeout(()=>uncertain(sent),8000)
       return ()=>clearTimeout(timer)
@@ -62,20 +66,27 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
     let active=true
     let attempts=0
     const lookup=async()=>{
+      let note='尚未确认发送，原消息已保留'
       try{
         const result:Receipt=await client.request('sendStatus',{clientMessageId:sent.id},7000)
         if(!active)return
-        if(result.pending&&++attempts<8){
+        if(manual&&result.pending)note='Mac 仍在处理，原消息已保留'
+        else if(result.pending&&++attempts<8){
           timer=window.setTimeout(lookup,Math.min(5000,1000*attempts))
         }else if(result.pending)uncertain(sent)
         else complete(sent,result)
       }catch(e){
-        if(active)uncertain(sent,e instanceof DeliveryUncertain&&e.fromMac?errorText(e):sent.issue)
+        if(!active)return
+        if(e instanceof DeliveryUncertain&&e.fromMac)uncertain(sent,errorText(e))
+        else if(manual)note='未收到核对结果，原消息已保留'
+        else uncertain(sent)
+      }finally{
+        if(active&&manual)setCheckNote(note)
       }
     }
     let timer=window.setTimeout(lookup,sent.state==='uncertain'?0:1800)
     return ()=>{active=false;clearTimeout(timer)}
-  },[online,sent?.id,sent?.state,sent?.relinked,delivered,history?.sendReceipts,check])
+  },[online,sent?.id,sent?.state,sent?.relinked,delivered,canCheck,check])
 
   const submit=async(route:Outgoing['route'],params:Record<string,unknown>)=>{
     const staged=beginSend(draft,crypto.randomUUID(),route)
@@ -102,5 +113,11 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
       if(transfer.current===controller){setProgress(undefined);transfer.current=undefined}
     }
   }
-  return {progress,submit,cancel:()=>transfer.current?.abort(),check:()=>setCheck(n=>n+1)}
+  const verify=()=>{
+    if(!online||sent?.state!=='uncertain'||sent.relinked||manual&&!checkNote)return
+    setCheckNote('')
+    setCheck({id:sent.id})
+  }
+  return {progress,submit,cancel:()=>transfer.current?.abort(),check:verify,
+    checking:manual&&online&&!checkNote,checkNote:manual?checkNote:''}
 }

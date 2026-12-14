@@ -107,6 +107,18 @@ final class RemoteSendReceipts {
         return active[id] != nil ? ["pending": true] : ["unknown": true]
     }
 
+    // Duplicate submissions still return the cached result. Only an explicit
+    // status lookup may upgrade an uncertain result using new desktop evidence.
+    func status(_ id: UUID, recheck: @MainActor (UUID) async -> Object?) async throws -> Object {
+        let cached = try status(id)
+        if cached["unconfirmed"] != nil, let token = cached["lookup"] as? UUID,
+           let receipt = await recheck(token), receipt["threadId"] is String,
+           try status(id)["lookup"] as? UUID == token {
+            completed[id] = .success(receipt)
+        }
+        return try status(id)
+    }
+
     func deliver(_ id: UUID, operation: @escaping @MainActor () async throws -> Object) async throws -> Object {
         if let result = completed[id] { return try result.get() }
         if let current = active[id] {
@@ -138,6 +150,7 @@ final class RemoteConnection {
     var onAuthenticated: () throws -> Void = {}
     var onDisconnect: () -> Void = {}
     var onRequest: @MainActor ([String: Any]) async throws -> [String: Any] = { _ in [:] }
+    var onRecheck: @MainActor (UUID) async -> [String: Any]? = { _ in nil }
 
     private var loop: Task<Void, Never>?
     private var deadline: Task<Void, Never>?
@@ -343,7 +356,7 @@ final class RemoteConnection {
                     let reply: [String: Any]
                     if method == "sendStatus" {
                         guard let client, let key = UUID(uuidString: client) else { throw RemoteFailure.invalid }
-                        do { reply = try self.receipts.status(key) }
+                        do { reply = try await self.receipts.status(key, recheck: self.onRecheck) }
                         catch { reply = ["failed":error.localizedDescription] }
                     } else if let client, method == "send" || method == "enqueue" {
                         guard let key = UUID(uuidString: client) else { throw RemoteFailure.invalid }

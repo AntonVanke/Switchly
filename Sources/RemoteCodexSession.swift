@@ -45,32 +45,35 @@ extension DesktopIndex {
     }
 
     func historyPage(_ thread: String, before: Int64) -> [[String]] {
-        rows(Self.history, """
+        let active = Self.historyID(thread, rollout: file(thread))
+        return rows(Self.history, """
             SELECT rollout_ordinal,CASE WHEN length(item_json)<12000000 THEN item_json ELSE
             json_object('id',item_id,'type',item_type,'archived',json('true')) END
-            FROM thread_items WHERE thread_id=? AND rollout_ordinal<\(before)
+            FROM thread_items WHERE thread_id IN (?1,?2) AND rollout_ordinal<\(before)
             AND item_type IN ('userMessage','agentMessage','commandExecution','contextCompaction',
               'fileChange','imageGeneration','imageView','mcpToolCall','subAgentActivity','plan',
               'dynamicToolCall','collabAgentToolCall','webSearch')
             ORDER BY rollout_ordinal DESC LIMIT 101
-            """, thread)
+            """, thread, active)
     }
 
-    func userItems(_ id: String, since: Int64) -> [[String]] {
+    func userItems(_ id: String, since: Int64, through: Int64) -> [[String]] {
         rows(Self.history, """
             SELECT item_id,turn_id,item_json FROM thread_items WHERE thread_id=? AND item_type='userMessage'
-              AND created_at_ms>=\(since) ORDER BY rollout_ordinal DESC LIMIT 4
+              AND created_at_ms BETWEEN \(since) AND \(through) ORDER BY rollout_ordinal DESC LIMIT 4
             """, id)
     }
 
-    func queue(_ id: String) -> [RemoteQueueEntry] {
-        rows("queue_1.sqlite", """
-            SELECT id,payload_json FROM queued_items WHERE thread_id=? ORDER BY queue_order,created_at_ms
+    func queue(_ id: String, since: Int64? = nil, through: Int64 = .max) -> [RemoteQueueEntry] {
+        let period = since.map { "AND created_at_ms BETWEEN \($0) AND \(through)" } ?? ""
+        return rows("queue_1.sqlite", """
+            SELECT id,payload_json FROM queued_items WHERE thread_id=?
+            \(period) ORDER BY queue_order,created_at_ms
             """, id).compactMap { row in
                 guard let payload = try? JSONSerialization.jsonObject(with: Data(row[1].utf8)) as? [String:Any] else { return nil }
                 var entry = payload["item"] as? [String:Any] ?? payload["message"] as? [String:Any] ?? payload
                 entry["id"] = row[0]
-                    if entry["input"] == nil { entry["input"] = entry["inputs"] ?? entry["content"] }
+                if entry["input"] == nil { entry["input"] = entry["inputs"] ?? entry["content"] }
                 if entry["input"] == nil { entry["input"] = entry["user_input"] ?? entry["userInput"] }
                 entry["clientUserMessageId"] = entry["clientUserMessageId"] ?? entry["client_user_message_id"]
                 return RemoteQueueEntry(entry)
