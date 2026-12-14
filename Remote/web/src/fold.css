@@ -82,9 +82,9 @@
 .chatBody{container:chat / size}
 .chatBody:has(.feed textarea:focus) .composerWrap .jump{display:none}
 .chatBody:has(.feed textarea:focus) .composerWrap:before{top:-6px}
-.chatBody:has(.replyNotice) .feed{--bottom:6px}
-.composerWrap:has(.replyNotice){position:relative;flex:none}
-.composerWrap:has(.replyNotice):before{display:none}
+.chatBody.withPrompt .feed{--bottom:6px}
+.chatBody.withPrompt .composerWrap{position:relative;flex:none}
+.chatBody.withPrompt .composerWrap:before{display:none}
 .composerWrap .replyNotice{padding-block:2px}
 .composer{max-height:min(60dvh,calc(100cqh - 48px));overflow-y:auto;scrollbar-width:none;scroll-padding-bottom:50px}
 .composer .tools{position:sticky;bottom:-9px;padding-bottom:9px;margin-bottom:-9px;background:var(--pop)}

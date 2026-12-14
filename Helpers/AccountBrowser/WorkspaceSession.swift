@@ -375,6 +375,7 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
         settingsModel.change = { BrowserSession.write(WorkspaceReply(kind: "setPreference", setting: $0)) }
         settingsModel.pair = { BrowserSession.write(WorkspaceReply(kind: "remotePair", relayHost: $0, relayToken: $1, remoteDevice: $2)) }
+        settingsModel.revealRelayFile = { BrowserSession.write(WorkspaceReply(kind: "remoteRevealRelayFile")) }
         settingsModel.revoke = { BrowserSession.write(WorkspaceReply(kind: "remoteRevoke", remoteDevice: $0)) }
         settingsModel.rename = { BrowserSession.write(WorkspaceReply(kind: "remoteRename", remoteDevice: $0, deviceName: $1)) }
         settingsModel.setDesktopTasks = { BrowserSession.write(WorkspaceReply(kind: "remoteTasks", desktopTasksEnabled: $0)) }

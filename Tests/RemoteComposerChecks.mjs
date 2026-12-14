@@ -98,7 +98,7 @@ assert.equal(updateSend({...selected,depth:'low'},'pending').depth,'low')
 assert.equal(delivered.model,initialDraft.model)
 console.log('Pending sends, exact receipts, file separation, reconnect recovery and follow-up drafts passed')
 
-import {resolveQuestions,answerFor} from '../Remote/web/src/questions.ts'
+import {resolveQuestions,answerFor,acknowledgedAnswer} from '../Remote/web/src/questions.ts'
 const call='call_test'
 const qs=[{id:'0',question:'模型',options:[{label:'第 1 张'}]},{id:'1',question:'相册'}]
 const card={id:call,kind:'question',questions:qs,requestId:'t/'+call}
@@ -107,8 +107,16 @@ const payload=qs.map((q,i)=>({questionItemId:JSON.stringify(['request_user_input
 const reply={id:'u',kind:'user',text:'\n<send_user_message_question_reply>\n'+JSON.stringify(payload)+'\n</send_user_message_question_reply>\r\n'}
 const separate=resolveQuestions([reply])
 assert.equal(separate[0].replyTo,call)
+const answerDraft={requestId:card.requestId,step:1,choices:{0:['第 1 张']},notes:{0:'说明',1:'第 2 张'}}
+assert.equal(acknowledgedAnswer(separate,call,answerDraft,''),true)
+assert.equal(acknowledgedAnswer(separate,'older',answerDraft,''),false)
+assert.equal(acknowledgedAnswer(separate,call,{...answerDraft,notes:{0:'另一条草稿'}},''),false)
+assert.equal(acknowledgedAnswer([{...separate[0],answers:{0:values[0]}}],call,answerDraft,''),false)
+assert.equal(acknowledgedAnswer([],call,answerDraft,card.requestId),true)
+assert.equal(acknowledgedAnswer([],call,{...answerDraft,requestId:''},''),false)
 for(const history of [[card,reply],[card,...separate],[reply,card]]){
   const parsed=resolveQuestions(history)
+  assert.equal(acknowledgedAnswer(parsed,call,answerDraft,''),true)
   assert.equal(parsed.length,1)
   assert.equal(parsed[0].requestId,undefined)
   assert.deepEqual(answerFor(parsed[0],0),{selected:'第 1 张',note:'说明'})

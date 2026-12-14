@@ -4,7 +4,8 @@ import SQLite3
 struct DesktopIndex {
     let home: URL
 
-    func rows(_ file: String, _ sql: String, _ argument: String? = nil, _ second: String? = nil) -> [[String]] {
+    func rows(_ file: String, _ sql: String, _ argument: String? = nil, _ second: String? = nil,
+              _ third: String? = nil) -> [[String]] {
         let path = home.appendingPathComponent(file).path
         var db: OpaquePointer?
         defer { if let db { sqlite3_close(db) } }
@@ -12,11 +13,10 @@ struct DesktopIndex {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(statement) }
-        if let argument {
-            sqlite3_bind_text(statement, 1, argument, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
-        }
-        if let second {
-            sqlite3_bind_text(statement, 2, second, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        for (offset, value) in [argument, second, third].enumerated() {
+            if let value {
+                sqlite3_bind_text(statement, Int32(offset + 1), value, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            }
         }
         var result: [[String]] = []
         while sqlite3_step(statement) == SQLITE_ROW {

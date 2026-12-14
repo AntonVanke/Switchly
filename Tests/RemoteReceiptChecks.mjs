@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {confirmedReceipt} from '../Remote/web/src/sendMode.ts'
+import {confirmationTime,confirmedReceipt,packDraft,unpackDraft} from '../Remote/web/src/sendMode.ts'
 
 // Metadata only. No transport, desktop controls, draft content or submission.
 const threadId='thread-a'
@@ -20,6 +20,15 @@ for(const mismatch of [{event:'recent'},{threadId:'thread-b'},{confirmedClientMe
   assert.equal(match({},mismatch),undefined)
 }
 for(const invalid of [null,'',true])assert.equal(match({route:'enqueue'},{confirmedQueueToken:invalid}),undefined)
+const checking={...draft,state:'uncertain',checkingSince:10000,files:[]}
+assert.equal(confirmationTime(checking,10000),5000)
+assert.equal(confirmationTime(checking,14250),750)
+assert.equal(confirmationTime(checking,15000),0)
+const afterRestart=unpackDraft(packDraft({text:'',files:[],outgoing:checking}))
+assert.equal(confirmationTime(afterRestart.outgoing,16500),0)
+for(const patch of [{checkingSince:undefined},{relinked:true},{state:'failed'},{issue:'内容仍在 Mac 输入框'}]){
+  assert.equal(confirmationTime({...checking,...patch},11000),0)
+}
 console.log('Receipt metadata checks passed')
 
 import {keepPhotos,recentPhotos} from '../Remote/web/src/recentPhotos.ts'

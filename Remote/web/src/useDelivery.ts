@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import type {Draft,History} from './data'
-import {beginSend,confirmedReceipt,restoreSend,updateSend,type Outgoing} from './sendMode'
+import {beginSend,confirmationTime,confirmedReceipt,restoreSend,updateSend,type Outgoing} from './sendMode'
 import {client,DeliveryUncertain} from './transport'
 import {errorText} from './ui'
 import {uploadFiles} from './upload'
@@ -19,6 +19,7 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
   const [progress,setProgress]=useState<number>()
   const [check,setCheck]=useState<{id:string}>()
   const [checkNote,setCheckNote]=useState('')
+  const [review,setReview]=useState('')
   const manual=sent?.state==='uncertain'&&sent.id===check?.id
   const canCheck=manual||!threadId||!!history?.sendReceipts
   const transfer=useRef<AbortController|undefined>(undefined)
@@ -40,7 +41,7 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
       if(current?.id!==message.id||current.relinked||current.state==='failed')return d
       const issue=reason||current.issue||'Mac 尚未确认，请核对原对话'
       if(current.state==='uncertain'&&current.issue===issue)return d
-      return updateSend(d,message.id,{state:'uncertain',issue})
+      return updateSend(d,message.id,{state:'uncertain',issue,checkingSince:current.checkingSince??Date.now()})
     })
   }
   const reject=(message:Outgoing,issue:string)=>{
@@ -54,6 +55,13 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
     if(changed)failed(restored?issue:'')
   }
   const delivered=!!(threadId&&sent?.id&&history?.items.some(i=>i.kind==='user'&&i.clientMessageId===sent.id))
+  const confirming=!manual&&sent?.id!==review&&confirmationTime(sent)>0
+    ?online?'正在确认':'等待重连':''
+  useEffect(()=>{
+    if(!confirming||!sent)return
+    const timer=setTimeout(()=>setReview(sent.id),confirmationTime(sent))
+    return ()=>clearTimeout(timer)
+  },[confirming,sent?.id,sent?.checkingSince])
   useEffect(()=>{
     if(!online||!threadId||!sent||sent.relinked||sent.state==='upload'||sent.state==='failed')return
     return client.subscribe(event=>{
@@ -89,7 +97,10 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
         if(result.pending){
           note='Mac 仍在处理，原消息已保留'
           retry=true
-        }else complete(sent,result)
+        }else{
+          if(result.unknown)setReview(sent.id)
+          complete(sent,result)
+        }
       }catch(e){
         if(!active)return
         retry=true
@@ -137,6 +148,6 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
     setCheckNote('')
     setCheck({id:sent.id})
   }
-  return {progress,submit,cancel:()=>transfer.current?.abort(),check:verify,
+  return {progress,submit,cancel:()=>transfer.current?.abort(),check:verify,confirming,
     checking:manual&&online&&!checkNote,checkNote:manual?checkNote:''}
 }

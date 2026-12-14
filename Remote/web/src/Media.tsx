@@ -1,4 +1,4 @@
-import {createContext,useContext,useEffect,useMemo,useRef,useState,type ReactNode} from 'react'
+import {createContext,useCallback,useContext,useEffect,useMemo,useRef,useState,type ReactNode} from 'react'
 import {ChevronRight,FileText,Image,ImageOff,PanelsTopLeft,RefreshCw} from 'lucide-react'
 import {joinImage, type ImagePart} from './imageTransfer'
 import {ZoomImage} from './ZoomImage'
@@ -48,6 +48,7 @@ async function cached(load:Promise<string|undefined>|undefined){
 function resources(threadId:string){
   const tasks=new Map<string,Promise<Resource>>()
   const thumbnails=new Map<string,Resource>()
+  const requested=new Set<string>()
   const bypass=new Set<string>()
   const queue:{start:()=>void,cancel:()=>void,full:boolean}[]=[]
   let active=0,disposed=false
@@ -66,6 +67,7 @@ function resources(threadId:string){
   }
   function read(key:string,full=false,picture?:string){
     const id=key+(full?':full':'')
+    if(picture&&!full)requested.add(key)
     const hit=tasks.get(id)
     if(hit)return hit
     const thumbnailHit=picture&&!full&&thumbnails.get(key)
@@ -99,9 +101,12 @@ function resources(threadId:string){
       if(disposed||client.local!==local)throw Error('对话已关闭')
       if(picture&&!raster.test(value?.src||'')&&!(value?.tap&&!full))throw Error('图片已不可用')
       const hd=value?.imageVersion===2||!!value?.transfer
-      if(value?.thumbnail&&raster.test(value.thumbnail)){
-        remember(key,{src:value.thumbnail})
-        void local?.cacheImage(hd?thumbnail:legacy,value.thumbnail).catch(()=>{})
+      // Some desktop versions return only the requested original. Reuse a small
+      // one after the explicit tap without keeping large originals in the feed.
+      const preview=value.thumbnail||(full&&thumbnails.get(key)?.tap&&value.src&&value.src.length<=384*1024?value.src:undefined)
+      if(preview&&raster.test(preview)){
+        remember(key,{src:preview})
+        void local?.cacheImage(hd?thumbnail:legacy,preview).catch(()=>{})
       }
       if(!picture&&value?.text)void local?.rememberDetail(threadId,key,value.text).catch(()=>{})
       if(picture&&value?.src&&raster.test(value.src))void local?.cacheImage(hd?cacheKey:oldKey,value.src).catch(()=>{})
@@ -113,7 +118,11 @@ function resources(threadId:string){
         load().then(value=>{
           if(!value?.src&&!value?.text&&!value?.html&&!value?.tap)throw Error('内容已不可用')
           bypass.delete(id)
-          if(picture&&!full&&!value.legacy)remember(key,value)
+          if(picture&&!full&&!value.legacy){
+            const ready=thumbnails.get(key)
+            if(value.tap&&ready?.src)value=ready
+            else remember(key,value)
+          }
           resolve(value)
         }).catch(reject).finally(()=>{tasks.delete(id);active--;advance()})
       }
@@ -126,14 +135,13 @@ function resources(threadId:string){
     tasks.set(id,task)
     return task
   }
-  return {read,invalidate,close(){disposed=true;queue.splice(0).forEach(job=>job.cancel());tasks.clear();thumbnails.clear();bypass.clear()}}
+  return {read,invalidate,requested,close(){disposed=true;queue.splice(0).forEach(job=>job.cancel());tasks.clear();thumbnails.clear();bypass.clear();requested.clear()}}
 }
 
 const MediaContext=createContext<ReturnType<typeof resources>|null>(null)
 export function ThreadMedia({thread,children,items,online}:{thread:string,children:ReactNode,items?:Item[],online:boolean}){
   const store=useMemo(()=>resources(thread),[thread])
   const fresh=useRef(items)
-  const prefetched=useRef(new Set<string>())
   fresh.current=items
   useEffect(()=>()=>store.close(),[store])
   useEffect(()=>{
@@ -146,10 +154,9 @@ export function ThreadMedia({thread,children,items,online}:{thread:string,childr
         const images=(item.attachments||[]).map((f,n)=>({key:f.resource,picture:'user/'+item.id+'/'+n}))
         if(item.kind==='image'||item.category==='image')images.push({key:item.resource,picture:(item.kind==='image'?'image/':'view/')+item.id})
         return images
-      }).find(item=>item.key&&!prefetched.current.has(item.key))
+      }).find(item=>item.key&&!store.requested.has(item.key))
       if(next?.key){
         const key=next.key
-        prefetched.current.add(key)
         loading=true
         await store.read(key,false,next.picture).catch(()=>{})
         loading=false
@@ -171,13 +178,24 @@ export function useResource(key?:string,full=false,picture?:string){
   useEffect(()=>{
     setResult(undefined)
     if(!key||!store)return
-    let current=true
-    store.read(key,full,picture).then(value=>{if(current)setResult({key,value})})
-      .catch(e=>{if(current)setResult({key,error:errorText(e)||'载入失败'})})
-    return ()=>{current=false}
+    let current=true,timer:number|undefined
+    // A live history row may arrive before its image is readable. Only retry
+    // thumbnail reads here. Opening the original still requires a tap.
+    const delays=picture&&!full?[550,1700]:[]
+    const read=(n:number)=>{
+      store.read(key,full,picture).then(value=>{if(current)setResult({key,value})})
+        .catch(e=>{
+          if(!current)return
+          if(n<delays.length&&client.status==='online'){
+            timer=window.setTimeout(()=>read(n+1),delays[n])
+          }else setResult({key,error:errorText(e)||'载入失败'})
+        })
+    }
+    read(0)
+    return ()=>{current=false;clearTimeout(timer)}
   },[store,key,full,picture,attempt])
-  const reload=()=>setAttempt(a=>a+1)
-  const retry=()=>{if(key&&picture)store?.invalidate(key,full);reload()}
+  const reload=useCallback(()=>setAttempt(a=>a+1),[])
+  const retry=useCallback(()=>{if(key&&picture)store?.invalidate(key,full);reload()},[store,key,picture,full,reload])
   useEffect(()=>{
     if(result?.error||result?.value?.legacy){
       if(result.value?.legacy&&client.status==='online'){reload();return}
@@ -189,7 +207,8 @@ export function useResource(key?:string,full=false,picture?:string){
 
 type Picture=Attachment&{picture?:string,src?:string,local?:File}
 function Viewer({images,initial,close}:{images:Picture[],initial:number,close:()=>void}){
-  const [index,select]=useState(initial)
+  const [selected,select]=useState(initial)
+  const index=Math.min(selected,images.length-1)
   const file=images[index]
   const key=file.picture||file.resource
   const thumb=useResource(file.resource,false,key)
@@ -206,6 +225,7 @@ export function ImageItem({resource,src,alt,picture,local,images,position=0}:{re
   const [open,setOpen]=useState(false)
   const [near,setNear]=useState(false)
   const [broken,setBroken]=useState('')
+  const repaired=useRef<string|undefined>(undefined)
   const button=useRef<HTMLButtonElement>(null)
   useEffect(()=>{
     const node=button.current
@@ -233,11 +253,21 @@ export function ImageItem({resource,src,alt,picture,local,images,position=0}:{re
   const small=thumb.value?.src||(raster.test(src||'')?src:undefined)
   const image=useImage(small,local)
   const failed=image.invalid||!!image.url&&image.url===broken
+  useEffect(()=>{
+    if(!resource||!failed||!thumb.value?.src||repaired.current===resource)return
+    const repair=()=>{
+      if(client.status!=='online'||repaired.current===resource)return
+      repaired.current=resource
+      thumb.retry()
+    }
+    if(client.status==='online'){repair();return}
+    return client.subscribe(event=>{if(event.event==='connection')repair()})
+  },[resource,failed,thumb.value?.src,thumb.retry])
   if(!resource&&!small&&!local)return <span className="fileName"><ImageOff/>{alt||'图片已不可用'}</span>
   return <>
     <button ref={button} className="imageBtn" aria-label={alt||'查看图片'}
       onClick={()=>{setNear(true);if(thumb.error||failed)thumb.retry();setOpen(true)}}>
-      {image.url&&!failed?<img src={image.url} alt={alt} onError={()=>setBroken(image.url)}/>:thumb.value?.tap?<><Image/>查看图片</>:thumb.error||failed?<><ImageOff/>重试</>:<span className="mediaLoading"/>}
+      {image.url&&!failed?<img src={image.url} alt={alt} onError={()=>setBroken(image.url)}/>:thumb.value?.tap?<><Image/>查看图片</>:thumb.error||failed?<><ImageOff/>重试</>:<span className="mediaLoading" role="status" aria-label="正在加载图片"><Image/></span>}
     </button>
     {open&&<Viewer images={images||[{name:alt,resource,src:small,picture,local}]} initial={position}
       close={()=>{setOpen(false);if(thumb.value?.tap)thumb.reload()}}/>}

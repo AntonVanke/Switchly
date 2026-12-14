@@ -91,10 +91,13 @@ struct RemoteDeviceChecks {
             if denySave { throw RemoteFailure.invalid }
             try files.save(id, device)
         }
+        let relay = temp.appendingPathComponent("relay.json")
+        try verifyRelaySetup(model: model, store: store, file: relay)
         var sockets = [Data: RemoteConnection]()
-        let control = RemoteControl(model: model, defaults: defaults, store: store) { link, url, device in
+        let control = RemoteControl(model: model, defaults: defaults, store: store, relayFile: relay) { link, url, device in
             precondition(url.host == server && device.token == token)
             sockets[device.key] = link
+            link.onRelayReady()
         }
         control.restore()
         precondition(!control.state.paired && sockets.isEmpty)
@@ -262,5 +265,74 @@ struct RemoteDeviceChecks {
         precondition(!control.state.paired && !defaults.bool(forKey:"remoteDevicePaired"))
         control.shutdown()
         print("Remote re-pair, name preservation, restart, failure isolation, unlink and revocation passed")
+    }
+
+    @MainActor
+    static func verifyRelaySetup(model: AppModel, store: RemotePairingStore, file: URL) throws {
+        let suite = "switchly.clean." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var attempts: [(RemoteConnection, RemotePairing)] = []
+        func launch() -> RemoteControl {
+            RemoteControl(model: model, defaults: defaults, store: store, relayFile: file) { link, _, config in
+                attempts.append((link, config))
+            }
+        }
+        let clean = launch()
+        precondition(clean.state.host.isEmpty && !clean.state.hasRelayFile)
+        for bad in ["", "   ", "http://localhost", "https://", "host#pair=123",
+                    "foo@relay.example","relay.example:0","relay.example:65536","relay.example:",
+                    "a..b", "a-.test", "foo.bar.", "300.2.3.4", "example.com/q", "host?q"] {
+            clean.pair(host: bad, token: "")
+            precondition(!clean.state.pairing && !clean.state.status.isEmpty)
+        }
+        clean.pair(host: "fixture.example", token: "oops\n")
+        precondition(attempts.isEmpty)
+        clean.pair(host: " https://Fixture.example:8443/ ", token: "test")
+        precondition(attempts.count == 1 && clean.state.connectingRelay && clean.state.pairingURL == nil)
+        clean.pair(host: "other.example", token: "")
+        precondition(attempts.count == 1)
+        attempts[0].0.onRelayRejected("中继访问令牌缺失或无效")
+        precondition(!clean.state.pairing && clean.state.host.isEmpty && clean.state.status.contains("令牌"))
+        precondition(defaults.string(forKey: "remoteRelayHost") == nil)
+        clean.pair(host: "https://Fixture.example:8443/", token: "correct")
+        attempts[0].0.onRelayReady()
+        precondition(clean.state.pairingURL == nil)
+        attempts[1].0.onRelayReady()
+        precondition(clean.state.pairingURL?.hasPrefix("https://fixture.example:8443/#pair=") == true)
+        clean.revoke(nil)
+        attempts[1].0.onRelayReady()
+        precondition(!clean.state.pairing && clean.state.host.isEmpty)
+
+        let credential = "fixture-private-access"
+        defaults.set("", forKey: "remoteRelayHost")
+        try Data(#"{"host":"https://Fixture.example/","token":"fixture-private-access"}"#.utf8).write(to:file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath:file.path)
+        let unsafe = launch()
+        precondition(!unsafe.state.hasRelayFile && unsafe.state.host.isEmpty && unsafe.state.status.contains("权限"))
+        let imported = try RelayConfiguration.read(file)
+        precondition(imported.host == "fixture.example" && imported.token == credential)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath:file.path)
+        let configured = launch()
+        precondition(configured.state.hasRelayFile && configured.state.host == "fixture.example")
+        var revealed = [URL]()
+        unsafe.revealRelayFile { revealed.append($0) }
+        configured.revealRelayFile { revealed.append($0) }
+        precondition(revealed == [file])
+        configured.pair(host: "other.example", token: "")
+        precondition(attempts.last!.1.token.isEmpty)
+        configured.revoke(nil)
+        configured.pair(host: "fixture.example", token: "")
+        precondition(attempts.last!.1.token == credential)
+        attempts.last!.0.onRelayReady()
+        let display = try JSONEncoder().encode(configured.settingsState(trusted:{ false }))
+        precondition(!String(decoding:display, as:UTF8.self).contains(credential))
+        configured.revoke(nil)
+        try Data(repeating:32,count:1025).write(to:file)
+        precondition((try? RelayConfiguration.read(file)) == nil)
+        configured.revealRelayFile { revealed.append($0) }
+        precondition(revealed == [file] && !configured.state.hasRelayFile && !configured.state.status.isEmpty)
+        print("Empty Mac, bad relay, access rejection, cancellation, configuration import and credential isolation passed")
     }
 }

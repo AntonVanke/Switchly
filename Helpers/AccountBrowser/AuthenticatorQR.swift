@@ -58,7 +58,16 @@ struct AccountQRCode {
     static func recognize(_ image: CGImage, at point: CGPoint?, email: String) throws -> Self {
         let request = VNDetectBarcodesRequest()
         request.symbologies = [.qr]
-        try VNImageRequestHandler(cgImage: image).perform([request])
+        let scanner = VNImageRequestHandler(cgImage: image)
+        try scanner.perform([request])
+        // Some macOS 14 virtual displays return no detections with newer Vision revisions.
+        // Keep every ambiguous result a rejection, even if a second scanner might see less.
+        if request.results?.isEmpty == true, let compatible = VNDetectBarcodesRequest.supportedRevisions.first,
+           request.revision != compatible {
+            request.revision = compatible
+            request.symbologies = [.qr]
+            try scanner.perform([request])
+        }
         guard let codes = request.results, codes.count == 1, let code = codes.first,
               point.map(code.boundingBox.contains) ?? true, let payload = code.payloadStringValue else { throw Failure.noCode }
         return try Self(payload: payload, email: email)

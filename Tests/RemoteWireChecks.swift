@@ -30,6 +30,20 @@ struct RemoteWireChecks {
         _ = try? await receipts.deliver(failure) { throw RemoteFailure.message("rejected") }
         do { _ = try receipts.status(failure); preconditionFailure() }
         catch { precondition(error.localizedDescription == "rejected") }
+        let delayed = UUID(), proof = UUID()
+        _ = try await receipts.deliver(delayed) { ["unconfirmed":"等待核对", "lookup":proof] }
+        let inconclusive = try await receipts.status(delayed) { token in
+            precondition(token == proof)
+            return nil
+        }
+        precondition(inconclusive["threadId"] == nil)
+        let confirmed = try await receipts.status(delayed) { token in
+            precondition(token == proof)
+            return ["threadId":"original"]
+        }
+        precondition(confirmed["threadId"] as? String == "original")
+        let duplicateDelayed = try await receipts.deliver(delayed) { preconditionFailure("Late proof cannot replay a submission") }
+        precondition(duplicateDelayed["threadId"] as? String == "original")
         receipts.reset()
         let reset = try receipts.status(key)
         precondition(reset["unknown"] as? Bool == true)

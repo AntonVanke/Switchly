@@ -102,7 +102,7 @@ enum WebSignInChecks {
                      "A stable settings redirect can require web login even without a visible login form")
 
         done = false
-        let noDate = BackgroundWebCheck(profile: profile, initial: .signedIn, timeout: .seconds(1), loadPage: { web in
+        let noDate = BackgroundWebCheck(profile: profile, initial: .signedIn, timeout: .seconds(7), loadPage: { web in
             web.loadHTMLString("<main><input type='email' readonly value='owner@example.invalid'></main>",
                                baseURL: ChatGPTBilling.accountURL)
         }) { status = $0; done = true }

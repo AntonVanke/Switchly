@@ -3,51 +3,18 @@ import ApplicationServices
 import Combine
 import Foundation
 
-private struct RelayProvision: Decodable {
-    let host: String
-    let token: String
-
-    static func load() -> Self? {
-        let url = URL.applicationSupportDirectory.appendingPathComponent("Switchly/relay.json")
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { return nil }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? handle.close() }
-        var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
-              info.st_mode & 0o077 == 0, info.st_size <= 1024,
-              let data = try? handle.read(upToCount: 1025) else { return nil }
-        return try? JSONDecoder().decode(Self.self, from: data)
-    }
-}
-
 struct RemotePairing: Codable {
     let host: String
     let token: String
     let key: Data
 
     static func address(_ host: String, token: String) throws -> String {
-        let raw = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let address = raw.contains("://") ? raw : "https://" + raw
-        guard let url = URLComponents(string: address), url.scheme?.lowercased() == "https",
-              let name = url.host, (1...253).contains(name.utf8.count), name.utf8.allSatisfy({
-                  (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 46
-              }), url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-              url.path == "" || url.path == "/", url.port.map({ (1...65535).contains($0) }) ?? true,
-              token.utf8.count <= 256, !token.contains(where: \.isWhitespace) else {
-            throw RemoteFailure.message("请填写中继域名并核对访问令牌")
-        }
-        return name.lowercased() + (url.port.map { ":\($0)" } ?? "")
+        try RelayConfiguration(host: host, token: token).host
     }
 
     init(host: String, token: String) throws {
         self.host = try Self.address(host, token: token)
-        if token.isEmpty, let configured = RelayProvision.load(), configured.host == self.host {
-            _ = try Self.address(configured.host, token: configured.token)
-            self.token = configured.token
-        } else {
-            self.token = token
-        }
+        self.token = token
         self.key = RemoteWire.generate()
     }
 }
@@ -64,9 +31,10 @@ final class RemoteControl {
     private var answering = Set<String>()
     private let uploads = RemoteUploads()
     private var removals = AccountRemovalConfirmations()
+    private let relayFile: URL
     private var relayToken: String?
     private lazy var codex = RemoteCodex { [weak self] event in self?.broadcast(event) }
-    private var pending: (id: String, originalHost: String)?
+    private var pending: (id: String, originalHost: String, link: String)?
     private var expiry: Task<Void, Never>?
     private var idleCodex: Task<Void, Never>?
     private var listeners = Set<AnyCancellable>()
@@ -80,6 +48,7 @@ final class RemoteControl {
     private(set) var state = RemoteSettingsState() { didSet { onChange() } }
 
     init(model: AppModel, defaults: UserDefaults, store: RemotePairingStore = .local(),
+         relayFile: URL = RelayConfiguration.localFile,
          open: @escaping @MainActor (RemoteConnection, URL, RemotePairing) -> Void = { link, url, device in
              link.connect(url, secret: device.key, token: device.token)
          }) {
@@ -87,7 +56,18 @@ final class RemoteControl {
         self.defaults = defaults
         self.store = store
         self.open = open
-        state.host = defaults.string(forKey: "remoteRelayHost") ?? RelayProvision.load()?.host ?? ""
+        self.relayFile = relayFile
+        if let saved = defaults.string(forKey: "remoteRelayHost"),
+           let address = try? RemotePairing.address(saved, token: "") { state.host = address }
+        if FileManager.default.fileExists(atPath: relayFile.path) {
+            do {
+                let config = try RelayConfiguration.read(relayFile, automatic: true)
+                state.hasRelayFile = true
+                if state.host.isEmpty { state.host = config.host }
+            } catch {
+                if state.host.isEmpty { state.status = error.localizedDescription }
+            }
+        }
         state.desktopAnswersEnabled = defaults.bool(forKey: "remoteDesktopAnswers")
         codex.desktopAnswersEnabled = state.desktopAnswersEnabled
         state.desktopTasksEnabled = defaults.bool(forKey: "remoteDesktopTasks")
@@ -184,6 +164,25 @@ final class RemoteControl {
             if self.pending?.id == id { self.state.status = status == "离线" ? "等待扫码" : status }
             else if let i = self.index(id) { self.state.devices[i].status = status }
         }
+        link.onRelayReady = { [weak self, weak link] in
+            guard let self, let link, self.links[id] === link, let pending = self.pending,
+                  pending.id == id, self.state.connectingRelay else { return }
+            self.state.pairingURL = pending.link
+            self.state.connectingRelay = false
+            self.expire(id, after: .seconds(300), message: "配对码已过期")
+        }
+        link.onRelayRejected = { [weak self, weak link] reason in
+            guard let self, let link, self.links[id] === link else { return }
+            if self.pending?.id == id {
+                self.revoke(nil)
+                self.state.status = reason
+            } else if let i = self.index(id) {
+                self.links[id] = nil
+                self.state.devices[i].status = reason
+                self.state.devices[i].needsPairing = true
+                if !self.state.relayLocked { self.relayToken = nil }
+            }
+        }
         link.onAuthenticated = { [weak self, weak link] in
             guard let self, let link, self.links[id] === link else { throw RemoteFailure.invalid }
             try self.authenticated(id, device)
@@ -221,29 +220,53 @@ final class RemoteControl {
         open(link, url, device)
     }
 
+    // Only the main app can resolve the provisioned file outside the settings sandbox.
+    func revealRelayFile(_ reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }) {
+        guard state.hasRelayFile, !state.pairing else { return }
+        do {
+            _ = try RelayConfiguration.read(relayFile, automatic: true)
+            reveal(relayFile)
+        } catch {
+            state.hasRelayFile = false
+            state.status = error.localizedDescription
+        }
+    }
+
+    private func expire(_ id: String, after duration: Duration, message: String) {
+        expiry?.cancel()
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: duration) } catch { return }
+            guard let self, self.pending?.id == id else { return }
+            self.revoke(nil)
+            self.state.status = message
+        }
+    }
+
     func pair(host: String, token: String, replacing previous: String? = nil) {
         guard pending == nil else { return }
         if let previous {
             guard let i = index(previous), !state.devices[i].online else { return }
         }
         do {
-            let address = state.paired && !state.host.isEmpty ? state.host : host
-            let new = try RemotePairing(host: address, token: token.isEmpty ? relayToken ?? "" : token)
+            let address = try RemotePairing.address(state.relayLocked ? state.host : host, token: token)
+            if previous != nil && !state.host.isEmpty && address != state.host {
+                throw RemoteFailure.message("重新配对请使用原中继，切换中继请添加新设备")
+            }
+            var credential = token
+            if credential.isEmpty && state.relayLocked { credential = relayToken ?? "" }
+            if credential.isEmpty, let config = try? RelayConfiguration.read(relayFile, automatic: true),
+               config.host == address { credential = config.token }
+            let new = try RemotePairing(host: address, token: credential)
             let id = UUID().uuidString
-            pending = (id, state.host)
-            state.pairingDevice = previous
-            state.host = new.host
             let fragment = new.key.map { String(format: "%02x", $0) }.joined()
             let action = previous == nil ? "pair" : "relink"
-            state.pairingURL = "https://\(new.host)/#\(action)=" + fragment
+            pending = (id, state.host, "https://\(new.host)/#\(action)=" + fragment)
+            state.connectingRelay = true
+            state.pairingDevice = previous
+            state.host = new.host
+            state.status = "正在连接中继…"
+            expire(id, after: .seconds(15), message: "无法连接中继，请检查地址和网络")
             try start(id, new)
-            expiry = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(300))
-                if !Task.isCancelled, let self, self.pending?.id == id {
-                    self.revoke(nil)
-                    self.state.status = "配对码已过期"
-                }
-            }
         } catch {
             revoke(nil)
             state.status = error.localizedDescription
@@ -264,6 +287,7 @@ final class RemoteControl {
             defaults.set(device.host, forKey: "remoteRelayHost")
             expiry?.cancel()
             pending = nil
+            state.connectingRelay = false
             state.pairingURL = nil
             state.status = ""
             state.pairingDevice = nil
@@ -310,6 +334,7 @@ final class RemoteControl {
             self.pending = nil
             state.pairingDevice = nil
             links.removeValue(forKey: pending.id)?.stop()
+            state.connectingRelay = false
             state.pairingURL = nil
             state.host = pending.originalHost
             state.status = ""

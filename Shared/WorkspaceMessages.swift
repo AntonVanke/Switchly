@@ -55,6 +55,10 @@ struct RemoteSettingsState: Codable, Sendable, Equatable {
     var desktopTasksEnabled = false
     var accessibilityTrusted: Bool?
     var paired: Bool { !devices.isEmpty }
+    var connectingRelay = false
+    var pairing: Bool { connectingRelay || pairingURL != nil }
+    var relayLocked: Bool { !host.isEmpty && devices.contains { $0.needsPairing != true } }
+    var hasRelayFile = false
     var pairingURL: String?
     var pairingDevice: String?
 }

@@ -92,6 +92,24 @@ struct RemoteProjectChecks {
             let file = home.appendingPathComponent("rollout-sample-\(sidebar)\(suffix).jsonl")
             precondition(DesktopIndex.historyID(sidebar, rollout:file) == sidebar)
         }
-        print("Local projects, aliases, owner routes and resumed history IDs passed")
+        execute(DesktopIndex.history, """
+            CREATE TABLE thread_items(thread_id, item_id, turn_id, item_type, created_at_ms, rollout_ordinal, item_json);
+            INSERT INTO thread_items VALUES
+                ('\(sidebar)','s1','new','userMessage',1000,1,'{"id":"s1","text":"send_user_message_question_reply"}'),
+                ('\(active)','a1','new','userMessage',1002,2,'{"id":"a1","text":"send_user_message_question_reply"}'),
+                ('other','x1','new','userMessage',1003,3,'{"id":"x1","text":"send_user_message_question_reply"}'),
+                ('\(active)','a2','old','userMessage',999,4,'{"id":"a2","text":"send_user_message_question_reply"}'),
+                ('\(sidebar)','s2','new','agentMessage',1005,5,'{"id":"s2","text":"send_user_message_question_reply"}'),
+                ('\(sidebar)','s3','next','userMessage',1010,6,'{}');
+            """)
+        let history = DesktopIndex(home:home)
+        let messages = history.userItems(sidebar, rollout:resumed, since:1000, through:1006)
+        precondition(messages.map { $0[0] } == ["a1","s1"])
+        let replies = history.answerItems(sidebar, rollout:resumed, turn:"new")
+        precondition(replies.compactMap { $0["id"] as? String } == ["a1","s1"])
+        let plain = home.appendingPathComponent("rollout-sample-\(sidebar).jsonl")
+        precondition(history.userItems(sidebar, rollout:plain, since:1000, through:1006).map { $0[0] } == ["s1"])
+        precondition(history.answerItems(sidebar, rollout:plain, turn:"new").count == 1)
+        print("Projects, owner routes, resumed history messages and replies passed")
     }
 }

@@ -27,8 +27,8 @@ struct LoginItemChecks {
             status = .notRegistered
         }
 
-        func controller(_ defaults: Preferences) -> LoginItemController {
-            LoginItemController(defaults: defaults, service: self) { self.actions.append("settings") }
+        func controller(_ defaults: Preferences, installed: Bool = false) -> LoginItemController {
+            LoginItemController(defaults: defaults, service: self, installed: installed) { self.actions.append("settings") }
         }
     }
 
@@ -80,6 +80,23 @@ struct LoginItemChecks {
         let missing = unavailable.controller(Preferences())
         missing.prepareAtLaunch()
         precondition(missing.state.status == .unavailable && missing.state.message != nil && unavailable.actions.isEmpty)
+
+        precondition(!LoginItemController.isInstalledApp())
+        let fresh = Service()
+        let newMac = Preferences()
+        fresh.status = .notFound
+        fresh.controller(newMac).prepareAtLaunch()
+        let installed = fresh.controller(newMac, installed: true)
+        installed.prepareAtLaunch()
+        precondition(installed.state.status == .enabled && fresh.actions == ["register"])
+        installed.setEnabled(false)
+        fresh.status = .notFound
+        let restarted = fresh.controller(newMac, installed: true)
+        restarted.prepareAtLaunch()
+        precondition(restarted.state.status == .disabled && fresh.actions == ["register", "unregister"])
+        fresh.fail = true
+        restarted.setEnabled(true)
+        precondition(restarted.state.failure != nil && fresh.actions.last == "register")
 
         let denied = Service()
         denied.fail = true

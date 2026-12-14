@@ -147,6 +147,8 @@ final class RemoteSendReceipts {
 @MainActor
 final class RemoteConnection {
     var status: (String) -> Void = { _ in }
+    var onRelayReady: () -> Void = {}
+    var onRelayRejected: (String) -> Void = { _ in }
     var onAuthenticated: () throws -> Void = {}
     var onDisconnect: () -> Void = {}
     var onRequest: @MainActor ([String: Any]) async throws -> [String: Any] = { _ in [:] }
@@ -205,6 +207,12 @@ final class RemoteConnection {
                     }
                 } catch {
                     guard self.socket === task, !self.closing, !Task.isCancelled else { return }
+                    if task.closeCode == .policyViolation {
+                        let auth = task.closeReason == Data("authorization required".utf8)
+                        self.stop()
+                        self.onRelayRejected(auth ? "中继访问令牌缺失或无效" : "中继拒绝连接，请核对配置")
+                        return
+                    }
                     let duplicate = task.closeCode.rawValue == 4009
                     self.status(duplicate ? "此配对已在另一台 Mac 连接" : "中继连接中断，正在重试…")
                 }
@@ -322,6 +330,7 @@ final class RemoteConnection {
             canCache = message["snapshots"] as? Int == 1
             snapshotLimit = max(128 << 10, min(message["snapshotLimit"] as? Int ?? 0, 2 << 20))
             attempts = 0
+            onRelayReady()
             guard online else { status("离线"); return }
             status("正在验证设备…")
             wire = try RemoteWire(secret: secret)

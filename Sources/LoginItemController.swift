@@ -15,14 +15,24 @@ final class LoginItemController {
     private static let initialSetup = "didConfigureLoginItem"
     private let service: any LoginItemService
     private let defaults: UserDefaults
+    private let installed: Bool
     private let showSettings: () -> Void
     private(set) var state = LoginItemState(status: .unavailable)
 
     init(defaults: UserDefaults, service: any LoginItemService = SMAppService.mainApp,
+         installed: Bool = LoginItemController.isInstalledApp(),
          showSettings: @escaping () -> Void = SMAppService.openSystemSettingsLoginItems) {
         self.defaults = defaults
         self.service = service
+        self.installed = installed
         self.showSettings = showSettings
+    }
+
+    static func isInstalledApp(_ bundle: Bundle = .main) -> Bool {
+        let app = bundle.bundleURL.resolvingSymlinksInPath()
+        guard bundle.bundleIdentifier == "local.gpt20x.switcher", app.pathExtension == "app" else { return false }
+        let folders = FileManager.default.urls(for: .applicationDirectory, in: [.localDomainMask, .userDomainMask])
+        return folders.contains { app.path.hasPrefix($0.resolvingSymlinksInPath().path + "/") }
     }
 
     static func launchedAtLogin(_ event: NSAppleEventDescriptor?) -> Bool {
@@ -45,7 +55,8 @@ final class LoginItemController {
         case .notRegistered: status = .disabled
         case .enabled: status = .enabled
         case .requiresApproval: status = .requiresApproval
-        case .notFound: status = .unavailable
+        // Sonoma can report notFound until the installed main app registers for the first time.
+        case .notFound: status = installed ? .disabled : .unavailable
         @unknown default: status = .unavailable
         }
         if state.status != status { state = LoginItemState(status: status) }

@@ -23,7 +23,12 @@ export function taskChanged(before:{startedAt?:number,turnId?:string,steerTurnId
 
 type Route=Exclude<ReturnType<typeof routeSend>,'unavailable'>
 export type Outgoing=Pick<Draft,'text'|'files'|'tool'|'toolName'|'plan'|'model'|'depth'|'fast'> & {
-  id:string,route:Route,state:'upload'|'sending'|'uncertain'|'failed',issue?:string,relinked?:boolean
+  id:string,route:Route,state:'upload'|'sending'|'uncertain'|'failed',issue?:string,relinked?:boolean,checkingSince?:number
+}
+
+export function confirmationTime(sent:Outgoing|undefined,now=Date.now()){
+  if(sent?.state!=='uncertain'||sent.relinked||!sent.checkingSince||sent.issue?.includes('仍在 Mac 输入框'))return 0
+  return Math.max(0,Math.min(5000,sent.checkingSince+5000-now))
 }
 
 // A new chat has no bound thread yet. Only its request response or status lookup can choose that thread.

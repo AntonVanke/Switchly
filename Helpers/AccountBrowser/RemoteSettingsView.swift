@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import SwiftUI
+import UniformTypeIdentifiers
 
 private typealias MobileState<Value> = SwiftUI.State<Value>
 
@@ -9,10 +10,43 @@ struct RemoteSettingsView: View {
     @MobileState private var host = ""
     @MobileState private var token = ""
     @MobileState private var copied = false
+    @MobileState private var issue = ""
+    @MobileState private var editingRelay = false
+    private enum Field { case host, token }
+    @FocusState private var focus: Field?
 
     private func pair(replacing id: String? = nil) {
-        model.pair(model.remote.paired && !model.remote.host.isEmpty ? model.remote.host : host, token, id)
-        token = ""
+        do {
+            let remote = model.remote
+            let config = try RelayConfiguration(host: remote.relayLocked ? remote.host : host,
+                                                token: remote.relayLocked ? "" : token)
+            issue = ""
+            editingRelay = false
+            model.pair(config.host, config.token, id)
+            token = ""
+        } catch {
+            issue = error.localizedDescription
+            focus = (error as? RelayConfiguration.Issue) == .token ? .token : .host
+        }
+    }
+
+    private func chooseRelay() {
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = [.json]
+        picker.message = "选择受信任的中继配置文件 relay.json"
+        picker.prompt = "导入"
+        picker.begin { result in
+            guard result == .OK, let url = picker.url else { return }
+            do {
+                let config = try RelayConfiguration.read(url)
+                host = config.host
+                token = config.token
+                issue = ""
+                editingRelay = true
+            } catch {
+                issue = error.localizedDescription
+            }
+        }
     }
 
     var body: some View {
@@ -21,27 +55,66 @@ struct RemoteSettingsView: View {
             HStack {
                 Label("手机控制", systemImage: "iphone")
                 Spacer()
-                if !remote.status.isEmpty {
-                    Text(remote.status).foregroundStyle(.secondary)
+                if remote.connectingRelay {
+                    ProgressView().controlSize(.small)
+                }
+                if !remote.status.isEmpty && issue.isEmpty && (!editingRelay || remote.pairing) {
+                    Text(remote.status)
+                        .foregroundStyle(remote.pairing ? Color.secondary : Color.orange)
+                        .multilineTextAlignment(.trailing)
                 } else if remote.paired {
                     Text("\(remote.devices.filter(\.online).count) 台在线").foregroundStyle(.secondary)
                 }
             }
             .onAppear { if host.isEmpty { host = model.remote.host } }
-            .onChange(of: remote.host) { _, value in if host.isEmpty { host = value } }
-            if remote.paired && !remote.host.isEmpty || remote.pairingURL != nil {
-                LabeledContent("中继服务器", value: remote.host)
+            .onChange(of: remote.host) { _, value in
+                if host.isEmpty || remote.relayLocked { host = value; token = "" }
+            }
+            if remote.relayLocked || remote.pairing {
+                LabeledContent("中继服务器", value: remote.host).textSelection(.enabled)
             } else {
-                TextField("中继服务器", text: $host, prompt: Text("switchly.example.com"))
-                    .disableAutocorrection(true)
+                TextField("中继服务器", text: Binding(get: { host }, set: { value in
+                    if host != value { token = "" }
+                    host = value
+                    issue = ""
+                    editingRelay = true
+                }), prompt: Text("填写中继域名"))
+                    .disableAutocorrection(true).focused($focus, equals: .host)
+                SecureField("中继访问令牌", text: Binding(get: { token }, set: { value in
+                    token = value
+                    issue = ""
+                    editingRelay = true
+                }), prompt: Text("中继启用验证时必填"))
+                    .focused($focus, equals: .token)
             }
-            if remote.pairingURL == nil && remote.devices.allSatisfy({ $0.needsPairing == true }) {
-                SecureField("中继访问令牌", text: $token, prompt: Text("选填"))
-            }
-            if remote.pairingURL == nil {
-                Button(remote.paired ? "添加设备" : "生成配对码") {
-                    pair()
-                }.disabled(host.isEmpty).buttonStyle(.borderedProminent)
+            if remote.connectingRelay {
+                Button("取消") { model.revoke(nil) }
+            } else if !remote.pairing {
+                HStack {
+                    Button(remote.paired ? "添加设备" : "生成配对码") { pair() }
+                        .buttonStyle(.borderedProminent)
+                    if !remote.relayLocked {
+                        Button("导入中继配置…", action: chooseRelay)
+                    }
+                    if remote.hasRelayFile {
+                        Button("显示配置文件") {
+                            issue = ""
+                            editingRelay = false
+                            model.revealRelayFile()
+                        }
+                    }
+                }
+                if !issue.isEmpty || !remote.relayLocked {
+                    HStack {
+                        if issue.isEmpty {
+                            Text("首次配对请填写中继地址，或从另一台 Mac 导入 relay.json。")
+                        } else {
+                            Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                        }
+                        Spacer()
+                        Link("配置说明", destination: URL(string: "https://github.com/AntonVanke/Switchly/blob/main/Remote/README.md")!)
+                    }.font(.callout).foregroundStyle(.secondary)
+                }
             }
         }
         if let link = remote.pairingURL {
@@ -141,11 +214,11 @@ private struct RemoteDeviceRow: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if device.needsPairing == true && model.remote.pairingURL == nil {
+            if device.needsPairing == true && !model.remote.pairing {
                 Button("重新配对", action: relink).buttonStyle(.borderedProminent)
             }
             Menu {
-                if !device.online && device.needsPairing != true && model.remote.pairingURL == nil {
+                if !device.online && device.needsPairing != true && !model.remote.pairing {
                     Button("重新配对…", action: relink)
                 }
                 Button("重命名…") { name = device.name; editing = true }

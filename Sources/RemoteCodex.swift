@@ -421,7 +421,9 @@ extension RemoteCodex {
                                  directory:params["cwd"] as? String, priorTurn:prior?.turn, previous:previous,
                                  existing:existing, queued:Set(queued), since:submittedAt,
                                  digest:RemoteQueueEntry.digest(text), files:files)
-        for attempt in 0..<60 {
+        // Leave the desktop controls available for the next question. A slower
+        // history write is reconciled by sendStatus using this same proof.
+        for attempt in 0..<15 {
             // Draft restoration may have already taken longer than the local history write.
             if attempt > 0 {
                 do { try await Task.sleep(for: .milliseconds(attempt < 5 ? 75 : 190)) }
@@ -504,15 +506,14 @@ extension RemoteCodex {
                 return ["threadId":id, "queued":entry.token]
             }
         }
-        let history = DesktopIndex.historyID(id, rollout:file)
-        let records = index.userItems(history, since:proof.since, through:proof.through)
+        let records = index.userItems(id, rollout:file, since:proof.since, through:proof.through)
         var candidates = records.compactMap { record -> (String,String)? in
             guard proof.accepts(record[0], turn:record[1]),
                   let item = try? JSONSerialization.jsonObject(with:Data(record[2].utf8)) as? Object,
                   let content = item["content"] as? [Object], proof.matches(content) else { return nil }
             return (record[0],record[1])
         }
-        if records.isEmpty, let fresh = await monitor.timeline(id), let turn = fresh.turn {
+        if candidates.isEmpty, let fresh = await monitor.timeline(id), let turn = fresh.turn {
             candidates = fresh.items.compactMap { item in
                 guard item["type"] as? String == "userMessage", item["desktopTurn"] as? String == turn,
                       let key = item["id"] as? String, proof.accepts(key, turn:turn),
@@ -522,7 +523,7 @@ extension RemoteCodex {
                 return (key,turn)
             }
         }
-        guard candidates.count == 1, let (key,turn) = candidates.first,
+        guard let (key,turn) = candidates.first, candidates.allSatisfy({ $0 == (key,turn) }),
               !Task.isCancelled, epoch == proof.epoch, DesktopOwner.current() == proof.owner,
               index.file(id) == file else { return nil }
         let keyPath = id + "/" + key
@@ -586,8 +587,7 @@ extension RemoteCodex {
                 var received = Content.received(replies, call:card.call, in:snapshot.items)
                 if !received, attempt % 4 == 3 {
                     // The active history can commit the reply before its rollout is visible.
-                    let history = DesktopIndex.historyID(id, rollout:file)
-                    let items = index.answerItems(history, turn:turn)
+                    let items = index.answerItems(id, rollout:file, turn:turn)
                     received = Content.received(replies, call:card.call, in:items)
                 }
                 if received {

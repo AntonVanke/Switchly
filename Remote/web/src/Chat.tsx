@@ -9,7 +9,7 @@ import {Activity,activityTitle,normalizeDepth} from './Activity'
 import {Code} from './Code'
 import {animate,reducedMotion} from './motion'
 import {Gallery, ThreadMedia} from './Media'
-import {resolveQuestions,formatAnswerDraft,type AnswerDraft} from './questions'
+import {resolveQuestions,formatAnswerDraft,acknowledgedAnswer,type AnswerDraft} from './questions'
 import {Message, Prompt} from './Items'
 import {Elapsed} from './Elapsed'
 import {actionRoute,taskChanged,type SendMode} from './sendMode'
@@ -107,6 +107,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const [sendMode,setSendMode]=useState<SendMode>(mode)
   const [submitted,setSubmitted]=useState('')
   const [answering,setAnswering]=useState('')
+  const activeAnswer=useRef('')
   const [answerIssue,setAnswerIssue]=useState<{key:string,message:string}>()
   const [shown,setShown]=useState(140)
   const [error,setError]=useState('')
@@ -120,9 +121,11 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     target.sentFrom===undefined?undefined:{top:target.sentFrom}
   )
   const lastItem=useRef<string|undefined>(undefined)
+  const lastPrompt=useRef<string|undefined>(undefined)
   const textResize=useRef<Animation|undefined>(undefined)
   const didLayout=useRef(false)
   const [jump,setJump]=useState(false)
+  const [visiblePrompt,setVisiblePrompt]=useState('')
   const mounted=useRef(true)
   useEffect(()=>()=>{mounted.current=false},[])
   const inactiveSession=!threadId&&options.value?.sessionInactive
@@ -222,8 +225,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     }
   }
   const saved=Object.entries(draft.replies||{})
-  const acknowledged=([id,entry]:typeof saved[number])=>entry.requestId===submitted||
-    items.some(i=>i.id===id&&i.answered!==undefined)
+  const acknowledged=([id,entry]:typeof saved[number])=>acknowledgedAnswer(items,id,entry,submitted)
   useEffect(()=>{
     if(!draft.replies||!saved.some(acknowledged))return
     const rest=saved.filter(entry=>!acknowledged(entry))
@@ -255,6 +257,15 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     if(error)setError('')
     patch({text})
   }
+  useLayoutEffect(()=>{
+    const id=waiting?.requestId
+    const root=feed.current
+    const card=root?.querySelector('.question:not(.previous)')
+    if(!id||!root||!card||typeof IntersectionObserver==='undefined')return
+    const observer=new IntersectionObserver(([entry])=>setVisiblePrompt(entry.isIntersecting?id:''),{root})
+    observer.observe(card)
+    return ()=>observer.disconnect()
+  },[waiting?.requestId,shown])
   const scrollEnd=()=>{const el=feed.current;if(el){el.scrollTop=el.scrollHeight;follow.current=true;setJump(false)}}
   const fitText=(ta:HTMLTextAreaElement)=>{
     textResize.current?.cancel()
@@ -277,9 +288,20 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     const last=items.at(-1)?.id
     const appended=lastItem.current&&last&&last!==lastItem.current
     lastItem.current=last
+    const newPrompt=waiting?.requestId&&lastPrompt.current!==waiting.requestId
+    if(waiting?.requestId)lastPrompt.current=waiting.requestId
     if(anchor.current){el.scrollTop+=el.scrollHeight-anchor.current;anchor.current=0;return}
     if(!follow.current||el.contains(document.activeElement)&&document.activeElement?.matches('textarea,input')){
       pending.current=undefined;return
+    }
+    if(newPrompt){
+      const card=el.querySelector('.question:not(.previous)')?.getBoundingClientRect()
+      if(card&&card.height>el.clientHeight-24){
+        follow.current=false
+        pending.current=undefined
+        el.scrollTop+=card.top-el.getBoundingClientRect().top-12
+        return
+      }
     }
     const top=el.scrollTop
     scrollEnd()
@@ -305,7 +327,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       const recent=el.querySelector('.feedLog')?.lastElementChild
       if(recent&&!recent.matches('.sent,.stream'))animate(recent,[{transform:'translateY(10px)',opacity:.1},{transform:'none',opacity:1}],315)
     }
-  },[history.data,shown])
+  },[history.data,shown,waiting?.requestId])
   useLayoutEffect(()=>{
     const el=feed.current!
     const bar=footer.current!
@@ -329,11 +351,11 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       if(resized&&focused===ta)revealCaret(ta)
       const inFeed=el.contains(focused)
       if(follow.current&&!inFeed){scrollEnd();return}
-      const replying=bar.querySelector('.replyNotice')
+      const replying=bar.parentElement?.classList.contains('withPrompt')
       const typing=inFeed&&focused?.matches('textarea,input')
       if(!replying&&!typing)return
       const pane=el.getBoundingClientRect()
-      const prompt=replying&&el.querySelector('.question:not(.previous)')
+      const prompt=replying?el.querySelector('.question:not(.previous)'):null
       const card=prompt?.getBoundingClientRect()
       // After a fold or keyboard resize, show the whole question when it fits.
       // For a tall card, keep its focused field or option within reach.
@@ -361,7 +383,8 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     if(working)return
     const answerKey=method==='answer'?String(params.requestId):''
     if(answerKey){
-      if(answerKey===answering||!items.some(i=>i.requestId===answerKey))return
+      if(activeAnswer.current||submitted===answerKey||!items.some(i=>i.requestId===answerKey&&i.answered===undefined))return
+      activeAnswer.current=answerKey
       setAnswering(answerKey);setAnswerIssue(undefined)
     }else setWorking(true)
     setError('')
@@ -378,7 +401,10 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       void history.refresh()
     }
     finally {
-      if(answerKey)setAnswering(key=>key===answerKey?'':key)
+      if(answerKey){
+        activeAnswer.current=''
+        setAnswering('')
+      }
       else setWorking(false)
     }
   }
@@ -480,7 +506,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       </button>
       <IconButton icon={Ellipsis} label="对话选项" onClick={()=>setSheet('more')} kind=""/>
     </div>
-    <div className="chatBody" data-shot={working?undefined:shotId}>
+    <div className={waiting||needsReply?'chatBody withPrompt':'chatBody'} data-shot={working?undefined:shotId}>
       <div className="scroll feed" ref={feed} onScroll={e=>{
         const el=e.currentTarget
         follow.current=el.scrollHeight-el.clientHeight-el.scrollTop<56
@@ -528,12 +554,13 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       <div className="composerWrap" ref={footer}>
         {shot&&!working&&!sheet&&!editor&&<Screenshot file={shot} edit={()=>{setEditor({file:shot});setShot(undefined)}} close={()=>setShot(undefined)}/>}
 
-        {jump&&!needsReply&&<IconButton kind="round jump" label="回到最新消息" icon={ChevronDown} onClick={()=>moveTo(feed.current!.scrollHeight)}/>}
+        {jump&&!needsReply&&(!waiting||visiblePrompt!==waiting.requestId)&&<IconButton kind="round jump" label={waiting?'查看提问':'回到最新消息'} icon={ChevronDown}
+          onClick={waiting?reply:()=>moveTo(feed.current!.scrollHeight)}/>}
         {draft.outgoing&&<DeliveryStatus key={draft.outgoing.id} draft={draft} delivery={delivery} change={change}
           check={online?()=>{delivery.check();void history.refresh();refresh()}:undefined}/>}
         {answerIssue&&items.some(i=>i.requestId===answerIssue.key)&&<Problem message={answerIssue.message}/>}
         {recover&&<div role="status" className="notice">
-          <span>本轮已结束，回答未确认</span>
+          <span>{items.some(i=>i.kind==='question'&&i.id===recover[0]&&i.answered===undefined)?'这条回答未确认':'先前的回答草稿'}</span>
           <button className="link" disabled={working} onClick={()=>finishRecovery(true)}>放入草稿</button>
           <IconButton icon={X} label="丢弃未提交的回答" disabled={working} onClick={()=>finishRecovery(false)}/>
         </div>}

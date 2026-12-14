@@ -257,6 +257,8 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         switch event.kind {
         case "remotePair":
             model.remote.pair(host: event.relayHost ?? "", token: event.relayToken ?? "", replacing: event.remoteDevice)
+        case "remoteRevealRelayFile":
+            model.remote.revealRelayFile()
         case "remoteRevoke":
             model.remote.revoke(event.remoteDevice)
         case "remoteRename":

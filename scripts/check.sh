@@ -24,12 +24,17 @@ compiler=(/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library -target "$(un
 "$scratch/remote-question-label-check"
 if command -v node >/dev/null && node -e 'process.exit(process.features.typescript ? 0 : 1)'; then
     node Tests/RemoteReceiptChecks.mjs
+    if [[ -n "${SWITCHLY_TEST_ELECTRON:-}" && -d Remote/web/node_modules/vite ]]; then
+        node Tests/RemoteMediaChecks.mjs "$SWITCHLY_TEST_ELECTRON"
+    fi
 fi
 "${compiler[@]}" Shared/LoginItemState.swift Sources/LoginItemController.swift Tests/LoginItemChecks.swift -o "$scratch/login-item-check"
 "$scratch/login-item-check"
 "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteSteerChecks.swift -o "$scratch/remote-steer-check"
 if [[ -n "${SWITCHLY_TEST_ELECTRON:-}" ]]; then
     "$scratch/remote-steer-check" "$SWITCHLY_TEST_ELECTRON"
+    "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteQuestionWindowChecks.swift -o "$scratch/remote-question-window-check"
+    "$scratch/remote-question-window-check" "$SWITCHLY_TEST_ELECTRON"
     "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteComposerWindowChecks.swift -o "$scratch/remote-composer-window-check"
     "$scratch/remote-composer-window-check" "$SWITCHLY_TEST_ELECTRON"
 else

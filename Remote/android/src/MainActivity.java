@@ -52,6 +52,12 @@ public final class MainActivity extends Activity {
     };
     private UpdateCheck updates;
     private WebView page;
+    private int pageDensity;
+    private final Runnable rebuildForDensity = () -> {
+        if (!isFinishing() && !isDestroyed() && pageDensity != getResources().getConfiguration().densityDpi) {
+            recreate();
+        }
+    };
     PhonePhotos photos;
     private Boolean pageDark;
     private ValueCallback<Uri[]> files;
@@ -71,6 +77,7 @@ public final class MainActivity extends Activity {
                 return WindowInsets.CONSUMED;
             });
         }
+        pageDensity = getResources().getConfiguration().densityDpi;
         page = new WebView(this);
         photos = new PhonePhotos(this,page);
         page.setSaveEnabled(false);
@@ -130,6 +137,12 @@ public final class MainActivity extends Activity {
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
+        // A fold can switch display density. Wait for display metrics to settle
+        // before creating the WebView so its drawing scale matches touch input.
+        if (config.densityDpi != pageDensity) {
+            page.removeCallbacks(rebuildForDensity);
+            page.post(rebuildForDensity);
+        }
         getWindow().getDecorView().requestApplyInsets();
         page.requestLayout();
         updateBars(pageDark);
@@ -385,6 +398,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        page.removeCallbacks(rebuildForDensity);
         background.removeCallbacks(keepAlive);
         if (events!=null) events.close();
         if (!isChangingConfigurations()) stopService(new Intent(this,TaskService.class));

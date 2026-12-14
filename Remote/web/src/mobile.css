@@ -307,7 +307,7 @@ dialog::backdrop {background:#09101a54}
 .imageBtn:after{content:'';position:absolute;inset:0;border-radius:inherit;border:1px solid color-mix(in srgb,var(--ink) 9%,transparent)}
 .fileName{padding:10px 12px;gap:6px;max-width:80%;--is:16px}
 .imageProgress{font-size:12px;color:var(--mid);margin-bottom:6px}
-.mediaLoading{position:absolute;inset:0;background:linear-gradient(135deg,var(--soft),var(--alt))}
+.mediaLoading{position:absolute;inset:0;display:grid;place-items:center;background:linear-gradient(135deg,var(--soft),var(--alt));color:var(--mid)}
 .previewButton{display:inline-flex;width:100%;gap:11px;margin-block:10px;border:1px solid var(--line);border-radius:16px;min-height:56px;padding:12px 15px;background:var(--soft);color:var(--ink);font-size:14px;font-weight:550}
 .previewButton svg:first-child{color:var(--jade);--is:21px}
 .previewButton svg:last-child{margin-left:auto;color:var(--mid);--is:16px}

@@ -16,6 +16,19 @@ export function formatAnswerDraft(questions:Question[],draft:AnswerDraft){
   }).filter(Boolean).join('\n')
 }
 
+export function acknowledgedAnswer(items:Item[],id:string,draft:AnswerDraft,submitted:string){
+  if(submitted&&draft.requestId===submitted)return true
+  const keys=[...new Set([...Object.keys(draft.choices),...Object.keys(draft.notes)])]
+  const answers=keys.map(key=>({key,text:answerParts(key,draft).join('\n')})).filter(answer=>answer.text)
+  return items.some(item=>{
+    if(item.kind!=='question'||item.answered===undefined||item.id!==id&&item.replyTo!==id)return false
+    // A history page may contain just the reply. Never clear a different draft saved on the phone.
+    if(!answers.length)return true
+    if(item.answers)return answers.every(({key,text})=>item.answers![key]===text)
+    return answers.length===1&&answers[0].text===item.answered
+  })
+}
+
 const envelope=/^\s*<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>\s*$/u
 
 function unpack(item:Item):Item[]{

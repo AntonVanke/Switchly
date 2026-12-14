@@ -57,20 +57,22 @@ extension DesktopIndex {
             """, thread, active)
     }
 
-    func userItems(_ id: String, since: Int64, through: Int64) -> [[String]] {
-        rows(Self.history, """
-            SELECT item_id,turn_id,item_json FROM thread_items WHERE thread_id=? AND item_type='userMessage'
-              AND created_at_ms BETWEEN \(since) AND \(through) ORDER BY rollout_ordinal DESC LIMIT 4
-            """, id)
+    func userItems(_ id: String, rollout: URL, since: Int64, through: Int64) -> [[String]] {
+        let active = Self.historyID(id, rollout: rollout)
+        return rows(Self.history, """
+            SELECT item_id,turn_id,item_json FROM thread_items WHERE thread_id IN (?1,?2) AND item_type='userMessage'
+              AND created_at_ms BETWEEN \(since) AND \(through) ORDER BY rollout_ordinal DESC LIMIT 8
+            """, id, active)
     }
 
-    func answerItems(_ id: String, turn: String) -> [[String:Any]] {
-        rows(Self.history, """
+    func answerItems(_ id: String, rollout: URL, turn: String) -> [[String:Any]] {
+        let active = Self.historyID(id, rollout: rollout)
+        return rows(Self.history, """
             SELECT item_json FROM thread_items
-            WHERE thread_id=? AND turn_id=? AND item_type='userMessage'
+            WHERE thread_id IN (?1,?2) AND turn_id=?3 AND item_type='userMessage'
               AND length(item_json)<1048576 AND instr(item_json,'send_user_message_question_reply')>0
             ORDER BY rollout_ordinal DESC LIMIT 16
-            """, id, turn).compactMap {
+            """, id, active, turn).compactMap {
                 try? JSONSerialization.jsonObject(with: Data($0[0].utf8)) as? [String:Any]
             }
     }
