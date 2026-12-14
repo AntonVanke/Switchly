@@ -413,7 +413,7 @@ struct SwitchPanel: View {
 
     private func columnTitles(_ quotaTitle: String) -> some View {
         HStack(spacing: 9) {
-            Text("账号（\(model.slots.count)）").frame(maxWidth: .infinity, alignment: .leading)
+            Text("账号（\(model.slots.count)）").changingNumber(model.slots.count).frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 0) {
                 Text(quotaTitle)
                 if showResetTime {
@@ -775,7 +775,7 @@ private struct AccountRow: View {
         if let day = slot.subscriptionDay {
             let previous = slot.isPreviousSubscriptionPeriod(on: .now)
             VStack(alignment: .leading, spacing: 2) {
-                Text(day).font(.callout.monospacedDigit()).lineLimit(1)
+                Text(day).font(.callout).changingNumber(day).lineLimit(1)
                     .foregroundStyle(previous ? .secondary : .primary)
                 if let reminder = slot.subscriptionReminder(on: .now) {
                     Label(reminder, systemImage: "clock").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
@@ -804,8 +804,9 @@ private struct AccountDetails: View {
                 GridRow {
                     Text(slot.subscriptionTitle(on: context.date)).foregroundStyle(.secondary)
                     if let date = slot.subscriptionExpiresAt, let day = slot.subscriptionDay {
-                        Text(day)
-                        Text(subscriptionDistance(to: date, from: context.date))
+                        Text(day).changingNumber(day)
+                        let distance = subscriptionDistance(to: date, from: context.date)
+                        Text(distance).changingNumber(distance)
                             .foregroundStyle(.secondary)
                         if slot.subscriptionExpiryIsManual {
                             editButton("手动", icon: "pencil")
@@ -827,9 +828,9 @@ private struct AccountDetails: View {
                    context.date.timeIntervalSince(readAt) <= 300 {
                     GridRow {
                         Text("可用重置").foregroundStyle(.secondary)
-                        Text("\(credits.count(at: context.date)) 次")
+                        Text("\(credits.count(at: context.date)) 次").changingNumber(credits.count(at: context.date))
                         if let expiry = credits.nextExpiry(after: context.date) {
-                            Text("最早到期 " + SwitchPanel.monthDayTime(expiry)).foregroundStyle(.secondary)
+                            Text("最早到期 " + SwitchPanel.monthDayTime(expiry)).changingNumber(expiry).foregroundStyle(.secondary)
                                 .gridCellColumns(2)
                         }
                     }
@@ -857,12 +858,13 @@ private struct AccountDetails: View {
         GridRow {
             Text(quota.window + "重置").foregroundStyle(.secondary)
             if let reset = quota.reset {
-                Text(reset.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute()))
-                Text(resetDistance(to: reset, from: now)).foregroundStyle(.secondary)
+                Text(reset.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())).changingNumber(reset)
+                let distance = resetDistance(to: reset, from: now)
+                Text(distance).changingNumber(distance).foregroundStyle(.secondary)
             } else {
                 Text("未提供").foregroundStyle(.secondary).gridCellColumns(2)
             }
-            Text("余 \(quota.remaining)%").foregroundStyle(.secondary)
+            Text("余 \(quota.remaining)%").changingNumber(quota.remaining).foregroundStyle(.secondary)
         }
     }
 
@@ -935,10 +937,11 @@ private struct QuotaCell: View {
             let percent = max(0, min(100, quota.remaining))
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 2) {
-                    Text("\(percent)%").font(.callout.monospacedDigit().weight(.medium))
+                    Text("\(percent)%").font(.callout.weight(.medium)).changingNumber(percent)
                     if showResetTime {
                         Spacer(minLength: 2)
                         Text(quota.reset.map(SwitchPanel.monthDayTime) ?? "-")
+                            .changingNumber(quota.reset)
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
@@ -951,6 +954,7 @@ private struct QuotaCell: View {
                             Capsule().fill(Color.secondary.opacity(0.2))
                             Capsule().fill(percent < 10 ? Color.orange : Color.teal)
                                 .frame(width: geometry.size.width * CGFloat(percent) / 100)
+                                .changingBar(percent)
                         }
                     }.frame(height: 4)
                 }

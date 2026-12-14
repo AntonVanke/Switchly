@@ -5,6 +5,7 @@ import {client} from './transport'
 import {IconButton,Problem,Segments,Sheet,errorText} from './ui'
 import type {Accounts,useQuery} from './data'
 import {SessionUsage} from './SessionUsage'
+import {Digits,Tokens} from './Numbers'
 import './dashboard.css'
 
 type Totals={tokens:number,milliseconds:number,segments:number}
@@ -150,8 +151,16 @@ function Speed({online}:{online:boolean}){
   const [info,setInfo]=useState(false)
   const [now,setNow]=useState(Date.now)
   useEffect(()=>{
-    const id=setInterval(()=>setNow(Date.now()),1000)
-    return ()=>clearInterval(id)
+    let id:number
+    const tick=()=>{
+      clearInterval(id)
+      if(document.hidden)return
+      setNow(Date.now())
+      id=window.setInterval(()=>setNow(Date.now()),1000)
+    }
+    tick()
+    document.addEventListener('visibilitychange',tick)
+    return ()=>{clearInterval(id);document.removeEventListener('visibilitychange',tick)}
   },[])
   const showOutput=!!report?.generated?.length&&(!report.models.length||
     (output??(report.generated[0].lastAt>=report.models[0].lastAt)))
@@ -178,13 +187,13 @@ function Speed({online}:{online:boolean}){
       <div className="speedNow"><SpeedDigits value={m.latest} animate={pulse}/><span className="muted">Token/s</span>{m.slower&&online&&<b className="slowTag">近期偏慢</b>}</div>
       <div className="spread"><strong className="txt" title={m.id}>{name(m.id)}</strong><span className="tiny muted">{sources[m.source]}</span></div>
       <div className="speedMetrics">
-        <div>24 小时均速<b>{fixed(rate(m.day))}</b></div><div>7 天基线<b>{fixed(m.baseline)}</b></div><div>较基线<b>{difference(m.estimating?undefined:m.latest,m.baseline)}</b></div>
+        <div>24 小时均速<b><Digits value={fixed(rate(m.day))}/></b></div><div>7 天基线<b><Digits value={fixed(m.baseline)}/></b></div><div>较基线<b><Digits value={difference(m.estimating?undefined:m.latest,m.baseline)}/></b></div>
       </div>
       <div className="spread speedTitle"><h2>模型速度</h2><span>Token/s · 较基线</span></div>
       {rows.map(row=><button className="speedModel" key={row.id} aria-pressed={row.id===m.id}
         onClick={()=>{setChosen(row.id);setStamp(undefined)}}>
         <span className="txt" title={row.id}><b>{name(row.id)}</b><small>{since(row.lastAt,now)}</small></span>
-        <Plot model={row}/><b key={fixed(row.latest)} className={online&&Date.now()-row.lastAt<8000?'speedDigit':''}>{fixed(row.latest)}</b><b className={row.slower?'speedSlow':''}>{difference(row.estimating?undefined:row.latest,row.baseline)}</b>
+        <Plot model={row}/><b key={fixed(row.latest)} className={online&&Date.now()-row.lastAt<8000?'speedDigit':''}>{fixed(row.latest)}</b><b className={row.slower?'speedSlow':''}><Digits value={difference(row.estimating?undefined:row.latest,row.baseline)}/></b>
       </button>)}
     </section>
     <section className="speedTrend">
@@ -196,11 +205,11 @@ function Speed({online}:{online:boolean}){
         <b>{time}–{time.slice(0,2)}:59</b>
         <IconButton icon={ChevronRight} label="下一小时" disabled={index===23} onClick={()=>select(index+1)}/>
       </div>
-      <div className="line spread">时段均速<b>{withUnit(value)}</b></div>
-      <div className="line spread">较 7 天基线<b className={slow?'speedSlow':''}>{difference(value,m.baseline)}</b></div>
-      <div className="line spread">输出 Token<b>{hour.milliseconds?hour.tokens.toLocaleString('zh-CN'):'-'}</b></div>
-      <div className="line spread">生成用时<b>{hour.milliseconds?fixed(hour.milliseconds/1000)+' 秒':'-'}</b></div>
-      <div className="line spread">近 15 分钟均速<b className={m.slower?'speedSlow':''}>{withUnit(rate(m.recent))}</b></div>
+      <div className="line spread">时段均速<b><Digits value={withUnit(value)}/></b></div>
+      <div className="line spread">较 7 天基线<b className={slow?'speedSlow':''}><Digits value={difference(value,m.baseline)}/></b></div>
+      <div className="line spread">输出 Token<b><Tokens n={hour.milliseconds?hour.tokens:undefined}/></b></div>
+      <div className="line spread">生成用时<b><Digits value={hour.milliseconds?fixed(hour.milliseconds/1000)+' 秒':'-'}/></b></div>
+      <div className="line spread">近 15 分钟均速<b className={m.slower?'speedSlow':''}><Digits value={withUnit(rate(m.recent))}/></b></div>
     </section>
     {info&&<Sheet title="统计口径" close={()=>setInfo(false)}>
       <div className="speedInfo"><p>「模型输出」含推理、工具调用参数和正文。「回复正文」只计可见文本。流式估算不计入历史。</p><p>用实际 Token 数除以生成用时，排除工具执行和等待。仅统计至少 0.5 秒的有效片段，连续短片段按用时加权。</p>

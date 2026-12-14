@@ -58,6 +58,18 @@ actor LocalUsageMeter {
         return calendar.dateInterval(of: .day, for: date)!
     }
 
+    private var lastSample: (at: ContinuousClock.Instant, reading: LocalUsageReading)?
+
+    func sample() -> LocalUsageReading {
+        if let lastSample, !lastSample.reading.isCatchingUp, lastSample.at.duration(to: .now) < .seconds(2),
+           Calendar.current.isDateInToday(lastSample.reading.dayStart) {
+            return lastSample.reading
+        }
+        let reading = read()
+        lastSample = (.now, reading)
+        return reading
+    }
+
     func read(now: Date = Date()) -> LocalUsageReading {
         let day = Self.day(containing: now, timeZone: timeZone)
         if day.start != start {

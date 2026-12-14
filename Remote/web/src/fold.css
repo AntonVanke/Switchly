@@ -41,6 +41,7 @@
 .expanded{--left:47%;--gutter:1px;--space:clamp(18px,2.5vw,32px)}
 .expanded .tabs{padding-inline:4%;padding-block:4px}
 .expanded .tabs button{font-size:13px;flex-direction:row;gap:8px}
+.expanded .tabs :is(.expiredCount,.updateDot){position:static}
 .expanded .heading{padding-inline:var(--space);padding-bottom:17px}
 .expanded :is(.accountLayout,.settings){display:grid;grid-template-columns:var(--left) minmax(0,1fr);gap:var(--gutter);padding:0;align-items:stretch;grid-template-rows:minmax(0,1fr)}
 .expanded :is(.accountDetail,.settingsColumn){padding:0 var(--space) 22px;min-width:0}
@@ -79,15 +80,35 @@
 .queuedMessage .row:last-child{flex-wrap:wrap;row-gap:4px}
 .photoSheet .photoGrid{grid-auto-rows:max-content}
 .chatBody{container:chat / size}
+.chatBody:has(.feed textarea:focus) .composerWrap .jump{display:none}
+.chatBody:has(.feed textarea:focus) .composerWrap:before{top:-6px}
 .composer{max-height:min(60dvh,calc(100cqh - 48px));overflow-y:auto;scrollbar-width:none;scroll-padding-bottom:50px}
 .composer .tools{position:sticky;bottom:-9px;padding-bottom:9px;margin-bottom:-9px;background:var(--pop)}
 @container chat (max-height:320px){
+  .chatBody .feed{padding-top:6px;--bottom:min(calc(var(--footer-height,92px) + 6px),calc(100cqh - 8px))}
+  .chatBody:has(.feed textarea:focus) .composerWrap{display:none}
+  .chatBody:has(.feed textarea:focus) .feed{--bottom:6px}
+  .question textarea{max-height:min(90px,calc(100cqh - 14px))}
   .composerWrap{padding-bottom:6px}
   .composerWrap .composer{padding-block:6px;max-height:max(86px,calc(100cqh - 66px))}
   .composer .tools{bottom:-6px;padding-bottom:6px;margin-bottom:-6px}
   .composer .picks{margin-bottom:3px}
   .composer .draftPhoto .thumb{height:34px;width:34px}
   .composerWrap .shotPopup img{height:48px}
+}
+@container chat (max-height:150px){
+  .composerWrap .jump,.composerWrap:before{display:none}
+  .composerWrap:focus-within{background:var(--paper)}
+  .composerWrap .composer{max-height:calc(100cqh - 8px);padding-block:4px}
+  .composer .tools{bottom:-4px;padding-bottom:4px;margin-bottom:-4px}
+  .question textarea.field{padding-block:6px;margin-block:4px}
+  .composer :is(textarea,textarea:focus-visible){
+    padding-block:1px 3px;line-height:1.375;min-height:27px;
+    max-height:clamp(27px,calc(100cqh - 59px),48px);
+    max-height:clamp(1lh + 4px,100cqh - 59px,2lh + 4px)
+  }
+  .composer:has(textarea:focus) :is(.picks,.queueCount){display:none}
+  .composerWrap .composer:focus-within{transform:none}
 }
 @container home (max-height:420px){
   .homeScreen .top,.homeScreen .heading{padding-block:2px;min-height:0}
@@ -99,10 +120,31 @@
 @container home (max-height:305px){
   .homeScreen .top .device,.homeScreen .heading .sm{min-height:32px;padding-block:3px}
   .homeScreen .tabs button{flex-direction:row;gap:3px}
+  .homeScreen .tabs :is(.expiredCount,.updateDot){position:static;flex:none}
   .homeScreen .accountList{overflow:auto}
   .accountList>.scroll{min-height:84px}
+  .homeScreen:has(.searchBar) :is(.top,.heading,.tabs){display:none}
+  .homeScreen .searchBar{flex:none;margin-block:3px}
+  .homeScreen .groups{padding-block:0}
+  .homeScreen .groups .sect{min-height:32px;margin-block:0}
+}
+@container home (max-height:220px){
+  .split .homeScreen :is(.top,.heading,.tabs){display:none}
+  .split .homeScreen .groups{padding-block:0}
+}
+@media(max-height:440px){
+  .pair:has(.field:focus){padding-block:8px}
+  .pair:has(.field:focus)>img{display:none}
+  .pair .field:focus{margin:0}
+  .pair .stack{gap:8px}
 }
 @media(max-height:305px){
+  .pair:has(.field:focus)>:not(form){display:none}
+  dialog.sheet:has(.field:focus,.search:focus-within){max-height:100dvh;margin-block:0;padding-block:4px;border-radius:16px 16px 0 0}
+  dialog.sheet:has(.field:focus,.search:focus-within) :is(.handle,.panelTitle){margin-block:0}
+  dialog.sheet:has(form .field:focus)>:is(.blurb,.cardrow,.handle){display:none}
+  dialog.sheet form.stack:focus-within{margin-top:0;gap:6px}
+  dialog.sheet form.stack:focus-within .field{margin-block:3px}
   .homeScreen:has(.dashHead){overflow-y:auto}
   .homeScreen:has(.dashHead)>.scroll{flex:none}
   .homeScreen:has(.dashHead)>.tabs{position:sticky;bottom:0;margin-top:auto}
@@ -141,4 +183,26 @@
   :root{--upper:env(viewport-segment-bottom 0 0,50dvh)}
   #root{max-height:var(--upper)}
   dialog:is(.sheet,.photoEditor,.zoomImage)[open]{top:auto;bottom:calc(100dvh - var(--upper));max-height:var(--upper);margin-block:0}
+}
+@media(max-height:305px){
+  dialog.sheet:has(.toolMenu .search:focus-within)>.handle,
+  dialog.sheet:has(.toolMenu .search:focus-within)>.panelTitle>span{display:none}
+  dialog.sheet:has(.toolMenu .search:focus-within)>.panelTitle{position:absolute;right:16px;top:7px}
+  .toolMenu:has(.search:focus-within){padding-top:0}
+  .toolMenu .search:focus-within{margin-right:40px}
+  .toolMenu .kinds{position:static;padding-block:5px}
+  .toolMenu .actions{padding-block:4px}
+}
+@media(max-height:305px) and (min-width:510px){
+  dialog.photoEditor[open]:has(.insertText){
+    display:grid;grid-template-columns:minmax(0,1fr) minmax(295px,54%);
+    grid-template-rows:auto minmax(0,1fr);column-gap:12px
+  }
+  .photoEditor:has(.insertText) .canvasBox{grid-area:1/1/3/2}
+  .photoEditor:has(.insertText) .editorTools{align-self:center}
+}
+@media(max-height:205px){
+  .chatScreen:has(textarea:focus) .chatHead{padding-block:0;min-height:40px}
+  .chatScreen:has(textarea:focus) .chatHead .crumb:not(:has(.offlineMark)){display:none}
+  .photoEditor .editorTools:has(.insertText:focus-within)>.spread{display:none}
 }

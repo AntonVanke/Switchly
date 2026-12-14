@@ -1,7 +1,9 @@
-import {useEffect,useState,type ReactNode} from 'react'
+import {useEffect,useState} from 'react'
 import {Check,ChevronDown,ChevronRight,RefreshCw,Trash2,TriangleAlert,User,Users} from 'lucide-react'
 import {type Accounts, type Account, type Usage, type Unit, useQuery} from './data'
 import {client} from './transport'
+import {Digits,Tokens} from './Numbers'
+import {useUsageReport} from './useUsageReport'
 import {errorText,IconButton, Problem, Row, Segments, Sheet} from './ui'
 
 type UserData=ReturnType<typeof useQuery<Accounts>>
@@ -19,17 +21,18 @@ export function Avatar({a}:{a:Account}){
   return <span className="avatar" style={{background:colors[Math.abs(a.id)%colors.length]}}>{initials}</span>
 }
 function Track({n}:{n:number}){
-  return <div className="track"><div style={{width:Math.min(100,Math.max(0,n))+'%',background:tone(n)}}/></div>
+  return <div className="track"><div style={{transform:'scaleX('+Math.min(1,Math.max(0,n/100))+')',background:tone(n)}}/></div>
 }
 
 type Confirmation={account:number,name:string,current:boolean,confirmation:string}
-function RemoveAccount({account,users,online,close}:{account:Account,users:UserData,online:boolean,close:()=>void}){
+function useRemoval(account:Account|undefined,users:UserData,online:boolean,close:()=>void){
   const [pending,setPending]=useState<Confirmation>()
   const [working,setWorking]=useState(false)
   const [issue,setIssue]=useState('')
   const disabled=!online||users.busy||users.value?.busy||working
-  useEffect(()=>{setPending(undefined);setIssue('')},[online,account.current])
+  useEffect(()=>{setPending(undefined);setIssue('')},[online,account?.id,account?.current])
   const prepare=async()=>{
+    if(!account)return
     setWorking(true);setIssue('')
     try{
       const target:Confirmation=await client.request('prepareAccountRemoval',{account:account.id},10000)
@@ -39,25 +42,74 @@ function RemoveAccount({account,users,online,close}:{account:Account,users:UserD
     finally{setWorking(false)}
   }
   const remove=async()=>{
-    if(!pending||disabled)return
+    if(!pending||disabled||account?.id!==pending.account||account.current!==pending.current)return
     setWorking(true)
     const updated=await users.run('removeAccount',{account:pending.account,confirmation:pending.confirmation})
     setPending(undefined);setWorking(false)
     if(updated&&!updated.accounts.some(a=>a.id===account.id))close()
   }
-  if(!pending)return <div className="removeEntry">
+  const entry=<div className="removeEntry">
     {issue&&<Problem message={issue}/>}
     <button className="link" disabled={disabled} onClick={prepare}><Trash2/>从 Switchly 删除账号</button>
   </div>
-  return <section className="removeWarning" role="alert">
+  const cancel=()=>setPending(undefined)
+  const confirm=pending&&account?.id===pending.account&&account.current===pending.current&&online&&
+    <Sheet title="删除账号" close={cancel}>
+    <section className="removeWarning" role="alert">
     <strong>确认删除 {pending.name}？</strong>
     <p>将从 Mac 的 Switchly 清除本地授权、网页数据、用量缓存和验证器密钥。请先备份验证器密钥。</p>
     <p>不会注销 ChatGPT 账号或关闭双重验证。{pending.current&&'当前 ChatGPT 客户端会保持登录。'}</p>
     <div className="cta">
-      <button className="secondary" disabled={working} onClick={()=>setPending(undefined)}>取消</button>
+      <button className="secondary" disabled={working} onClick={cancel}>取消</button>
       <button className="danger" disabled={disabled} onClick={remove}>{working?'正在删除…':'确认删除'}</button>
     </div>
-  </section>
+    </section>
+    </Sheet>
+  return {entry,confirm}
+}
+
+function remainingTime(resetAt:number,now:number){
+  const minutes=Math.ceil((resetAt*1000-now)/60000)
+  if(minutes<=0)return '已到重置时间'
+  const hours=Math.floor(minutes/60),days=Math.floor(hours/24)
+  if(days)return '还有 '+days+' 天'+(hours%24?' '+hours%24+' 小时':'')
+  if(hours)return '还有 '+hours+' 小时'+(minutes%60?' '+minutes%60+' 分钟':'')
+  return '还有 '+minutes+' 分钟'
+}
+
+function QuotaDetails({account}:{account:Account}){
+  const [now,setNow]=useState(Date.now)
+  const credits=account.resetCredits
+  const until=credits?Math.min(credits.validUntil,credits.nextExpiry??Infinity)*1000:0
+  useEffect(()=>{
+    let timer:number
+    const tick=()=>{
+      clearTimeout(timer)
+      if(document.hidden)return
+      const time=Date.now()
+      setNow(time)
+      timer=window.setTimeout(tick,until>time?Math.min(60000,until-time):60000)
+    }
+    tick()
+    document.addEventListener('visibilitychange',tick)
+    return ()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',tick)}
+  },[until])
+  return <div className="block">{units.map((id,j)=>{
+    const q=account.quotas[id]
+    return <div key={id}>
+      <div className="spread line"><span>{labels[j]}</span><div className="grow"><Track n={q?.remaining??0}/></div>
+        <b><Digits value={q?.remaining===undefined?'-':q.remaining+'%'}/></b></div>
+      {q?.resetAt&&<div className="tiny muted spread quotaReset">
+        <span><Digits value={date(q.resetAt,true)}/> 重置</span><Digits value={remainingTime(q.resetAt,now)}/>
+      </div>}
+    </div>
+  })}
+    {credits&&now<until&&<div className="spread line quotaReset">
+      <span>可用重置</span>
+      {credits.nextExpiry&&<span className="tiny muted">最早到期 <Digits value={date(credits.nextExpiry,true)}/></span>}
+      <b><Digits value={credits.count}/> 次</b>
+    </div>}
+  </div>
 }
 
 export function AccountPage({users,online,wide,showStats}:{users:UserData,online:boolean,wide:boolean,showStats:(id:number)=>void}){
@@ -81,18 +133,13 @@ export function AccountPage({users,online,wide,showStats}:{users:UserData,online
     if(allowed&&account?.authorized&&!account.current)void users.run('switch',{account:account.id,mode})
   }
   const close=()=>setPicked(undefined)
+  const removal=useRemoval(account,users,online,close)
   const details=account&&<>
       <div className="row accountHeading"><Avatar a={account}/><div className="grow"><b>{displayName(account)}</b>
-        <div className="subtitle">{account.plan}{account.expiresAt?' · '+date(account.expiresAt)+' 到期':''}</div></div></div>
+        <div className="subtitle">{account.plan}{account.expiresAt&&<> · <Digits value={date(account.expiresAt)}/> 到期</>}</div></div></div>
       {account.authorizationExpired?<div className="expiredInfo" role="status"><TriangleAlert/><div>
         <strong>授权失效</strong><div>请在 Mac 的 Switchly 中选择此账号，点「重新授权」。</div>
-      </div></div>:<div className="block">{units.map((id,j)=>{
-        const q=account.quotas[id]
-        return <div key={id}>
-          <div className="spread line"><span>{labels[j]}</span><div className="grow"><Track n={q?.remaining??0}/></div><b>{q?.remaining===undefined?'-':q.remaining+'%'}</b></div>
-          {q?.resetAt&&<div className="tiny muted">{date(q.resetAt,true)} 重置</div>}
-        </div>
-      })}</div>}
+      </div></div>:<QuotaDetails account={account}/>}
       {!wide&&users.error&&<Problem message={users.error}/>}
       {!wide&&progress&&<div className="line plus" role="status">{progress}</div>}
       {!wide&&!progress&&users.value?.notice&&<div className="details" role="status">{users.value.notice}</div>}
@@ -109,7 +156,7 @@ export function AccountPage({users,online,wide,showStats}:{users:UserData,online
         </div>
       </>)}
       <div className="cta"><button className={wide?'secondary':'link'} onClick={()=>showStats(account.id)}>查看用量</button></div>
-      {users.value?.accountRemoval&&<RemoveAccount key={account.id} account={account} users={users} online={online} close={close}/>}
+      {users.value?.accountRemoval&&removal.entry}
     </>
   return <>
     <div className="heading spread"><h1 className="pageTitle">账号</h1>
@@ -119,7 +166,7 @@ export function AccountPage({users,online,wide,showStats}:{users:UserData,online
     <Segments inset options={labels} current={unit} select={setUnit}/>
     {expired.length>0&&<button className="expiredSummary" aria-pressed={filtered}
       onClick={()=>{setExpiredOnly(!filtered);setPicked(undefined)}}>
-      <TriangleAlert/><strong className="grow">{expired.length} 个账号授权失效</strong>
+      <TriangleAlert/><strong className="grow"><Digits value={expired.length}/> 个账号授权失效</strong>
       <span>{filtered?'查看全部':'仅看失效'}</span><ChevronRight/>
     </button>}
     <div className="scroll pad">
@@ -140,12 +187,12 @@ export function AccountPage({users,online,wide,showStats}:{users:UserData,online
               <span className="expiredLabel"><TriangleAlert/>授权失效</span></div>
             <div className="tiny muted">{a.plan} · 请在 Mac 重新授权</div>
           </div>:<div className="grow"><div className="spread"><strong className="txt">{displayName(a)}</strong>
-            <strong style={{color:tone(remaining??0)}}>{remaining===undefined?'-':remaining+'%'}</strong></div>
+            <strong style={{color:tone(remaining??0)}}><Digits value={remaining===undefined?'-':remaining+'%'}/></strong></div>
             <div className="barSpace"><Track n={remaining??0}/></div>
             <div className="spread tiny muted"><span className="txt">
               {a.current?<b className="plus">当前登录</b>:a.recommended?<b className="plus">推荐</b>:a.plan}
               {exp!==undefined && exp<3*86400000&&<b className="expiring">{exp<0?' 已到期':' 即将到期'}</b>}
-            </span><span>{q?.resetAt&&date(q.resetAt,true)+' 重置'}</span></div>
+            </span><span>{q?.resetAt&&<><Digits value={date(q.resetAt,true)}/> 重置</>}</span></div>
           </div>}<span className="tiny faint"><ChevronRight/></span>
         </button>
       })}
@@ -156,11 +203,10 @@ export function AccountPage({users,online,wide,showStats}:{users:UserData,online
         {details}
       </section>}
     </div>
-    {!wide&&account&&<Sheet title={title} close={close}>{details}</Sheet>}
+    {removal.confirm||(!wide&&account&&<Sheet key="details" title={title} close={close}>{details}</Sheet>)}
   </>
 }
 
-const amount=(n:number|undefined):ReactNode=>n===undefined?'-':n>=1e8?+(n/1e8).toFixed(2)+' 亿':n>=1e4?+(n/1e4).toFixed(2)+' 万':n.toLocaleString('zh-CN')
 const sum=(nums:(number|undefined)[])=>nums.some(n=>n!==undefined)?nums.reduce<number>((a,n)=>a+(n||0),0):undefined
 function datesAgo(days:number){
   const d=new Date()
@@ -172,12 +218,7 @@ export function UsagePage({users,online,scope,setScope}:{users:UserData,online:b
   const [range,setRange]=useState(0)
   const [index,setIndex]=useState(6)
   const [choosing,setChoosing]=useState(false)
-  const query=useQuery<Usage>('usage',online)
-  useEffect(()=>{
-    if(!online||query.busy||!query.value?.loading)return
-    const id=setTimeout(()=>void query.run(),3000)
-    return ()=>clearTimeout(id)
-  },[online,query.busy,query.value,query.run])
+  const query=useUsageReport<Usage>('usage',online)
   const accounts=users.value?.accounts||[]
   const current=accounts.find(a=>a.id===scope)
   const group=[1,5,15][range]
@@ -198,23 +239,23 @@ export function UsagePage({users,online,scope,setScope}:{users:UserData,online:b
     <Segments inset options={['近 7 天','近 30 天','近 90 天']} current={range} select={r=>{setRange(r);setIndex(r?5:6)}}/>
     <div className="scroll pad">
       {query.error&&<Problem message={query.error} retry={()=>void query.run()}/>}
-      <div className="quota"><div className="tiny muted">累计 Token</div><div className="number">{amount(sum(buckets.map(b=>b.n)))}</div>
-        <div className="line spread"><div>今日上报 <b>{amount(sum(series.map(s=>s.daily[datesAgo(0)])))}</b></div>
-          <div>本机估算 · 全部 <b>{amount(query.value?.localToday)}</b></div></div>
+      <div className="quota"><div className="tiny muted">累计 Token</div><div className="number"><Tokens n={sum(buckets.map(b=>b.n))}/></div>
+        <div className="line spread"><div>今日上报 <b><Tokens n={sum(series.map(s=>s.daily[datesAgo(0)]))}/></b></div>
+          <div>本机估算 · 全部 <b><Tokens n={query.value?.localToday}/></b></div></div>
       </div>
       <div className="line spread"><b>用量趋势</b>
         <button className="link" disabled={!online||query.busy} onClick={()=>query.run()}><RefreshCw/>{query.busy||query.value?.loading?'同步中':'刷新'}</button>
       </div>
       <div className="chart">
         {buckets.map((b,i)=><button key={i} className={i===index?'sel':''} aria-pressed={i===index} onClick={()=>setIndex(i)}>
-          <b style={{height:Math.max(b.n===undefined?0:1,86*(b.n||0)/max)+'%'}}><i/></b>{b.label}
+          <b style={{height:'86%',transform:'scaleY('+Math.max(b.n===undefined?0:.012,(b.n||0)/max)+')'}}><i/></b>{b.label}
         </button>)}
       </div>
-      <div className="line spread"><b>{selected.span}</b><b>{amount(selected.n)} Token</b></div>
+      <div className="line spread"><b>{selected.span}</b><b><Tokens n={selected.n}/> Token</b></div>
       {accounts.filter(a=>!current||a.id===current.id).map(a=>{
         const n=selected.items.find(i=>i.id===a.id)?.n
         return <div key={a.id} className="line"><Avatar a={a}/><span className="grow txt">{a.name}</span>
-          <b>{amount(n)}</b>{!current&&n!==undefined&&!!selected.n&&<span className="tiny muted">{Math.round(n/selected.n*100)}%</span>}</div>
+          <b><Tokens n={n}/></b>{!current&&n!==undefined&&!!selected.n&&<span className="tiny muted"><Digits value={Math.round(n/selected.n*100)+'%'}/></span>}</div>
       })}
     </div>
     {choosing&&<Sheet title="统计账号" close={()=>setChoosing(false)}><Row icon={Users} title="全部账号" checked={!current} onClick={()=>choose()}/>

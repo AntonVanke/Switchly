@@ -8,9 +8,53 @@ actor SessionUsageMeter {
     private var readingZone: TimeZone?
     private var lastReport: SessionUsageReport?
     private var revision = UUID().uuidString
+    private var lastSample: ContinuousClock.Instant?
+    private var latestChange: (from: String, update: Update)?
+
+    struct Update: Codable {
+        let today: String
+        let partial: Bool
+        let revision: String
+        let sessions: [SessionUsageRow]
+        let removed: [String]?
+
+        init(_ report: SessionUsageReport, revision: String, replacing previous: SessionUsageReport? = nil) {
+            today = report.today
+            partial = report.partial
+            self.revision = revision
+            if let previous {
+                var old = Dictionary(uniqueKeysWithValues: previous.sessions.map { ($0.id, $0) })
+                sessions = report.sessions.filter { old.removeValue(forKey: $0.id) != $0 }
+                removed = old.keys.sorted()
+            } else {
+                sessions = report.sessions
+                removed = nil
+            }
+        }
+    }
 
     init(home: URL? = nil) {
         index = DesktopIndex(home: home ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex"))
+    }
+
+    // Both visible dashboards can ask for the same snapshot.
+    func sample() -> (report: SessionUsageReport, revision: String) {
+        if let lastSample, lastSample.duration(to: .now) < .seconds(1), let lastReport,
+           readingZone == .current, lastReport.today == UsageDay.key(.now) {
+            return (lastReport, revision)
+        }
+        let snapshot = read()
+        lastSample = .now
+        return snapshot
+    }
+
+    func encodedUpdate(since known: String?, incremental: Bool) throws -> Data? {
+        let snapshot = sample()
+        if known == snapshot.revision { return nil }
+        if incremental, let latestChange, latestChange.from == known {
+            return try JSONEncoder().encode(latestChange.update)
+        }
+        return try JSONEncoder().encode(Update(snapshot.report, revision: snapshot.revision))
     }
 
     func read(now: Date = .now, timeZone: TimeZone = .current) -> (report: SessionUsageReport, revision: String) {
@@ -23,7 +67,7 @@ actor SessionUsageMeter {
         let first = calendar.date(byAdding: .day, value: -89, to: calendar.startOfDay(for: now))!
         let today = UsageDay.key(now, timeZone: timeZone)
         let threads = index.rows("state_5.sqlite", """
-            SELECT id,substr(coalesce(nullif(name,''),title),1,180),cwd,project_id
+            SELECT id,substr(coalesce(nullif(name,''),title),1,180),cwd,project_id,rollout_path
             FROM threads WHERE \(DesktopIndex.visible) AND updated_at>=\(Int(first.timeIntervalSince1970))
             ORDER BY updated_at DESC,id DESC
             """)
@@ -36,17 +80,20 @@ actor SessionUsageMeter {
         readers = readers.filter { visible.contains($0.key) }
         for thread in threads {
             let id = thread[0]
-            guard let file = index.file(id) else { result.partial = true; continue }
             var reader = readers.removeValue(forKey: id) ?? Reader(zone: timeZone)
-            do {
-                try reader.scan(file: file, id: id)
-            } catch {
-                result.partial = true
-                continue
+            if !reader.unchanged(path: thread[4]) {
+                guard let file = index.file(id, path: thread[4]) else { result.partial = true; continue }
+                do {
+                    try reader.scan(file: file, id: id)
+                    reader.path = thread[4]
+                    reader.displayDay = nil
+                } catch {
+                    result.partial = true
+                    continue
+                }
             }
             result.partial = result.partial || reader.partial
-            var turns = reader.turns.values.filter { $0.timestamp >= Int64(first.timeIntervalSince1970 * 1000) }
-            if !turns.isEmpty && reader.needsTitles {
+            if reader.needsTitles {
                 // Use the desktop's first user item, never a context block from the rollout.
                 for row in index.rows(DesktopIndex.history, """
                     SELECT t.turn_id,substr(json_extract(i.item_json,'$.content[0].text'),1,96)
@@ -57,21 +104,26 @@ actor SessionUsageMeter {
                 }
                 reader.needsTitles = false
             }
-            readers[id] = reader
-            guard !turns.isEmpty else { continue }
-            for i in turns.indices {
-                turns[i].title = reader.titles[turns[i].id] ?? ""
+            if reader.displayDay != today {
+                let lowerBound = Int64(first.timeIntervalSince1970 * 1000)
+                reader.displayTurns = reader.turns.values.filter { $0.timestamp >= lowerBound && $0.day <= today }
+                for i in reader.displayTurns.indices {
+                    reader.displayTurns[i].title = reader.titles[reader.displayTurns[i].id] ?? ""
+                }
+                reader.displayTurns.sort { ($0.timestamp, $0.id) > ($1.timestamp, $1.id) }
+                reader.displayDay = today
             }
-            turns.removeAll { $0.day > today }
-            guard !turns.isEmpty else { continue }
-            turns.sort { ($0.timestamp, $0.id) > ($1.timestamp, $1.id) }
+            readers[id] = reader
+            guard !reader.displayTurns.isEmpty else { continue }
             let project = projects.project(id, id: thread[3], directory: thread[2])?.name
             let title = Self.label(thread[1])
             result.sessions.append(SessionUsageRow(id: id, title: title.isEmpty ? "未命名会话" : title,
-                project: project ?? "未归入项目", turns: turns))
+                project: project ?? "未归入项目", turns: reader.displayTurns))
         }
         if result != lastReport {
-            revision = UUID().uuidString
+            let next = UUID().uuidString
+            latestChange = lastReport.map { (revision, Update(result, revision: next, replacing: $0)) }
+            revision = next
             lastReport = result
         }
         return (result, revision)
@@ -108,6 +160,8 @@ actor SessionUsageMeter {
     private struct Reader {
         let zone: TimeZone
         var turns = [String: SessionUsageTurn]()
+        var displayDay: String?
+        var displayTurns = [SessionUsageTurn]()
         var titles = [String: String]()
         var needsTitles = false
         var partial = false
@@ -119,6 +173,14 @@ actor SessionUsageMeter {
         var firstOwned = 0
         var turnID: String?
         var prior: Counts?
+        var path: String?
+
+        func unchanged(path: String) -> Bool {
+            var st = stat()
+            return path == self.path && lstat(path, &st) == 0 && st.st_mode & S_IFMT == S_IFREG
+                && st.st_uid == getuid() && st.st_ino == inode && st.st_size == offset
+                && "\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)" == modified
+        }
 
         mutating func scan(file: URL, id: String) throws {
             let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)

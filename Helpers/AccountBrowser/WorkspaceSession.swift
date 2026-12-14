@@ -196,6 +196,7 @@ private struct StatisticsPane: View {
         if let snapshot = selection.snapshot {
             UsagePresentationView(snapshot: snapshot,
                                   account: Binding(get: { selection.account }, set: selectAccount),
+                                  tabChanged: { BrowserSession.write(WorkspaceReply(kind: "dashboardTab", dashboardTab: $0)) },
                                   refresh: refresh)
         } else {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)

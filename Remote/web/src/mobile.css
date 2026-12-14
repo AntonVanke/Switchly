@@ -157,7 +157,7 @@ input::placeholder,textarea::placeholder{color:var(--dim)}
 .track>div{height:100%;border-radius:inherit;background:var(--tone,var(--teal))}
 .acrow{min-height:73px;gap:11px;display:flex;align-items:center;width:100%;padding:10px 0}
 .acrow+.acrow{border-top:1px solid var(--line)}
-.tabs .expiredCount{position:absolute;top:0;left:calc(50% + 6px);min-width:17px;height:17px;padding:0 4px;line-height:17px;border-radius:10px;text-align:center;color:var(--paper);background:var(--bad);font-size:10px;font-weight:680;box-shadow:0 0 0 2px var(--paper)}
+.tabs .expiredCount{position:absolute;top:0;left:calc(50% + 6px);display:grid;place-items:center;min-width:1.7em;min-height:1.7em;padding:0 4px;line-height:1.1;border-radius:999px;color:var(--paper);background:var(--bad);font-size:10px;font-weight:680;box-shadow:0 0 0 2px var(--paper)}
 .expiredSummary,.expiredInfo,.removeWarning{background:color-mix(in srgb,var(--bad) 8%,var(--paper));color:var(--bad);border-radius:13px;--is:17px;font-size:13px}
 .expiredSummary{min-height:44px;flex:none;margin:10px var(--space,18px) 0;padding:9px 12px;gap:7px}
 .expiredSummary .grow{text-align:left}
@@ -382,3 +382,7 @@ dialog.zoomImage[open]{position:fixed;inset:0;width:100%;height:100%;max-width:n
 .queueMove .ic.round{width:34px;height:34px;--is:16px}
 .queuedMessage .link{min-height:38px}
 .tools .link{flex:none}
+.quotaReset,.quota>.line{flex-wrap:wrap;row-gap:3px}
+.quotaReset>span{white-space:nowrap}
+.acrow .spread.tiny{flex-wrap:wrap;row-gap:2px}
+.acrow .spread.tiny>span:last-child{white-space:nowrap;margin-left:auto}

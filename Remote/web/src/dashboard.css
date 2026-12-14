@@ -50,5 +50,5 @@
   .sampleDot.pulse::after{content:"";position:absolute;inset:0;border:1px solid var(--teal);border-radius:50%;animation:samplePulse .9s ease-out 2 forwards}
   .speedDigit{display:inline-block;animation:speedDigit .34s cubic-bezier(.2,.7,.24,1)}
   @keyframes samplePulse{from{opacity:.65;transform:scale(.95)}to{opacity:0;transform:scale(2.5)}}
-  @keyframes speedDigit{from{opacity:.32;transform:translateY(.18em);color:var(--jade)}to{opacity:1;transform:translateY(0)}}
+  @keyframes speedDigit{from{opacity:.32;transform:translateY(.18em)}to{opacity:1;transform:translateY(0)}}
 }

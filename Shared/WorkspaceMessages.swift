@@ -116,11 +116,16 @@ struct WorkspaceAuthenticatorResult: Codable, Sendable {
     var error: String? = nil
 }
 
+enum DashboardTab: String, CaseIterable, Codable, Sendable {
+    case speed = "速度", usage = "用量", sessions = "会话"
+}
+
 struct WorkspaceReply: Codable, Sendable {
     let kind: String
     var setting: WorkspaceSettingChange? = nil
     var flow: UUID? = nil
     var visible: Bool? = nil
+    var dashboardTab: DashboardTab? = nil
     var account: Int? = nil
     var profile: UUID? = nil
     var status: WebSignInStatus? = nil

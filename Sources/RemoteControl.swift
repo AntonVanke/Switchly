@@ -344,20 +344,31 @@ final class RemoteControl {
         codex.stop()
     }
 
-    private func usage() -> [String: Any] {
+    private func usage(revision: String?) async -> [String: Any] {
         let dashboard = model.makeUsageDashboard()
+        let reading = await dashboard.sampleLocal()
         let reports = dashboard.cachedReports(for: model.usageTargets)
-        var result: [String: Any] = ["loading": dashboard.loading,
+        let local = reading.isAvailable && Calendar.current.isDateInToday(reading.dayStart) ? reading.tokens : nil
+        var key = Hasher()
+        key.combine(reading.dayStart)
+        key.combine(local)
+        key.combine(dashboard.loading)
+        for slot in model.slots {
+            key.combine(slot.id)
+            key.combine(reports[slot.id]?.fetchedAt)
+        }
+        let current = String(key.finalize())
+        if revision == current { return ["unchanged": true] }
+        var result: [String: Any] = ["revision": current, "loading": dashboard.loading,
             "series": model.slots.map { slot -> [String: Any] in
                 ["id": slot.id, "daily": reports[slot.id]?.daily ?? [:]]
             }]
-        if let reading = dashboard.local, reading.isAvailable, Calendar.current.isDateInToday(reading.dayStart) {
-            result["localToday"] = reading.tokens
-        }
+        result["localToday"] = local
         return result
     }
 
     private func accounts() -> [String: Any] {
+        let now = Date()
         let rows = model.slots.map { slot -> [String: Any] in
             var quotas = [String: Any]()
             for (name, period) in [("5h", QuotaPeriod.fiveHours), ("7d", .week), ("month", .month)] {
@@ -375,6 +386,14 @@ final class RemoteControl {
                 "recommended": model.recommendation?.accountID == slot.id, "quotas": quotas
             ]
             account["expiresAt"] = slot.subscriptionExpiresAt?.timeIntervalSince1970
+            if let credits = slot.resetCredits, let readAt = slot.resetCreditsReadAt,
+               now.timeIntervalSince(readAt) <= 300 {
+                var available: [String: Any] = [
+                    "count": credits.count(at: now), "validUntil": readAt.timeIntervalSince1970 + 300
+                ]
+                available["nextExpiry"] = credits.nextExpiry(after: now)?.timeIntervalSince1970
+                account["resetCredits"] = available
+            }
             return account
         }
         var result: [String: Any] = [
@@ -453,15 +472,14 @@ final class RemoteControl {
             model.switchAccount(id, waitForTask: mode == "wait", allowResume: mode == "resume")
             guard model.isSwitching else { throw RemoteFailure.message(model.notice ?? "未开始切换，请检查 Mac") }
             return accounts()
-        case "usage": return usage()
+        case "usage": return await usage(revision: args["revision"] as? String)
         case "sessionUsage":
-            let reading = await model.makeUsageDashboard().sessionMeter.read()
-            if args["revision"] as? String == reading.revision { return ["unchanged": true] }
-            let data = try JSONEncoder().encode(reading.report)
+            let meter = model.makeUsageDashboard().sessionMeter
+            guard let data = try await meter.encodedUpdate(since: args["revision"] as? String,
+                                                           incremental: args["incremental"] as? Bool == true)
+            else { return ["unchanged": true] }
             guard data.count < 15 << 20 else { throw RemoteFailure.message("会话记录过多，请在 Mac 仪表盘查看") }
-            var result = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-            result["revision"] = reading.revision
-            return result
+            return try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
         case "speed":
             let dashboard = model.makeUsageDashboard()
             let reading = await dashboard.sampleSpeed()

@@ -52,8 +52,21 @@
 .runningTrack{height:2px;border-radius:2px;overflow:hidden;background:var(--line);margin-top:8px}
 .runningTrack:before{content:'';display:block;width:35%;height:100%;border-radius:inherit;background:var(--teal);animation:workingTrail 1750ms ease-in-out infinite}
 .stream:after{animation:livePulse .97s ease-in-out infinite}
+[data-reduce-motion] *,[data-reduce-motion] *::before,[data-reduce-motion] *::after,[data-reduce-motion] *::backdrop{
+  animation:none!important;transition:none!important;scroll-behavior:auto!important
+}
+[data-reduce-motion] .composer:focus-within{transform:none}
+[data-reduce-motion] .runningTrack{display:none}
 @media(prefers-reduced-motion:reduce){
   *,*::after,*::before,*::backdrop{animation:none!important;transition:none!important;scroll-behavior:auto!important}
   .composer:focus-within{transform:none}
   .runningTrack{display:none}
+}
+
+.digits{display:inline-block;font-variant-numeric:tabular-nums;white-space:nowrap}
+.track>div,.suTrack i{transform-origin:left}
+.suBars i,.chart b{transform-origin:bottom}
+@media(prefers-reduced-motion:no-preference){
+  .track>div{transition:transform .34s var(--glide),background-color .34s}
+  .suTrack i,.suStack i,.suBars i,.chart b{transition:transform .34s var(--glide)}
 }

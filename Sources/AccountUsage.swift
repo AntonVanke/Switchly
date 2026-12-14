@@ -5,7 +5,7 @@ func tokenCount(_ count: Int64?) -> String {
     guard count >= 10_000 else { return count.formatted() }
     let scaled = Double(count)
     for (unit, divisor) in [("万", 1e4), ("亿", 1e8), ("万亿", 1e12)] {
-        let value = (scaled / divisor * 100).rounded() / 100
+        let value = (scaled / (divisor / 100)).rounded() / 100
         if value < 10_000 || unit == "万亿" {
             return value.formatted(.number.precision(.fractionLength(0...2))) + " " + unit
         }

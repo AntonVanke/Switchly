@@ -13,6 +13,7 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.database.ContentObserver;
 import android.graphics.Insets;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -36,6 +37,9 @@ import java.util.ArrayList;
 public final class MainActivity extends Activity {
     private static final int SCAN = 1, FILES = 2, INITIAL_CAMERA = 3, NOTIFICATIONS = 4, RELINK = 5;
     private final Handler background = new Handler(Looper.getMainLooper());
+    private final ContentObserver animationScale = new ContentObserver(background) {
+        @Override public void onChange(boolean selfChange) { syncMotion(); }
+    };
     private WebMessagePort events;
     private String openThread;
     private boolean resumed;
@@ -202,6 +206,7 @@ public final class MainActivity extends Activity {
     }
 
     void connectEvents(String host) {
+        syncMotion();
         if (events!=null) events.close();
         WebMessagePort[] pair=page.createWebMessageChannel();
         events=pair[0];
@@ -214,6 +219,11 @@ public final class MainActivity extends Activity {
         });
         page.postWebMessage(new WebMessage("switchly:events",new WebMessagePort[]{pair[1]}),Uri.parse("https://"+host));
         revealThread();
+    }
+
+    private void syncMotion() {
+        boolean reduced = Settings.Global.getFloat(getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+        page.evaluateJavascript("document.documentElement.toggleAttribute('data-reduce-motion'," + reduced + ")", null);
     }
 
     private void revealThread() {
@@ -348,6 +358,9 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         page.onResume();
+        getContentResolver().registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+                false, animationScale);
+        syncMotion();
         resumed=true;
         background.removeCallbacks(keepAlive);
         if (TaskService.enabled(this)) TaskService.toggle(this,true);
@@ -357,6 +370,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        getContentResolver().unregisterContentObserver(animationScale);
         resumed=false;
         updates.pause();
         if (TaskService.enabled(this)) background.postDelayed(keepAlive, 5000);

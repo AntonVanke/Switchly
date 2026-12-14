@@ -5,8 +5,6 @@ private typealias UsageState<T> = SwiftUI.State<T>
 
 private enum UsageScope: Hashable { case all, account(Int) }
 
-private enum DashboardTab: String, CaseIterable { case speed = "速度", usage = "用量", sessions = "会话" }
-
 private enum ActivityMode: String, CaseIterable { case daily = "每日", weekly = "每周", cumulative = "区间累计" }
 
 private func monthDay(_ key: String) -> String {
@@ -65,12 +63,15 @@ struct UsagePresentationView: View {
     let snapshot: UsagePresentation
     let refresh: () -> Void
     private let account: Binding<Int?>?
+    private let tabChanged: (DashboardTab) -> Void
     @UsageState private var scope: UsageScope? = .all
     @UsageState private var mode = ActivityMode.daily
     @UsageState private var period = 30
     @UsageState private var tab = DashboardTab.speed
 
-    init(snapshot: UsagePresentation, account: Binding<Int?>? = nil, refresh: @escaping () -> Void) {
+    init(snapshot: UsagePresentation, account: Binding<Int?>? = nil,
+         tabChanged: @escaping (DashboardTab) -> Void = { _ in }, refresh: @escaping () -> Void) {
+        self.tabChanged = tabChanged
         self.snapshot = snapshot
         self.account = account
         self.refresh = refresh
@@ -105,6 +106,7 @@ struct UsagePresentationView: View {
             case .sessions: SessionUsageView(report: snapshot.sessions).equatable()
             }
         }
+        .onChange(of: tab, initial: true) { _, selected in tabChanged(selected) }
     }
 
     private var header: some View {
@@ -260,7 +262,7 @@ struct UsagePresentationView: View {
     private func readout(_ label: String, value: String, help: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.callout).foregroundStyle(.secondary)
-            Text(value).font(.title.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+            Text(value).font(.title.weight(.semibold)).changingNumber(value).lineLimit(1).minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .help(help).accessibilityElement(children: .combine)
@@ -338,10 +340,11 @@ struct UsagePresentationView: View {
                             }
                         }
                         .lineLimit(1).minimumScaleFactor(0.65)
-                        .font(.callout.weight(.medium)).monospacedDigit()
+                        .font(.callout.weight(.medium)).changingNumber(captions[index])
                         RoundedRectangle(cornerRadius: 3)
                             .fill(Color.teal.opacity(value == peak ? 1 : 0.52))
                             .frame(height: 38 * Double(value ?? 0) / Double(max(peak, 1)))
+                            .changingBar(Double(value ?? 0) / Double(max(peak, 1)))
                         Text(labels[index]).font(.caption).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
@@ -391,7 +394,7 @@ struct UsagePresentationView: View {
     private func metric(_ label: String, _ value: String, help: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.callout).foregroundStyle(.secondary)
-            Text(value).font(.body.weight(.semibold)).monospacedDigit().minimumScaleFactor(0.8)
+            Text(value).font(.body.weight(.semibold)).changingNumber(value).minimumScaleFactor(0.8)
         }
         .lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -459,9 +462,9 @@ private struct UsageComparison: View {
                         .help(names[row.id] ?? "")
                     if !compact {
                         Text(row.reportedDays == 0 ? "-" : "\(row.activeDays) 天")
-                            .frame(width: 70, alignment: .trailing).help("已上报 \(row.reportedDays) 天")
+                            .changingNumber(row.activeDays).frame(width: 70, alignment: .trailing).help("已上报 \(row.reportedDays) 天")
                     }
-                    Text(tokenCount(row.total)).fontWeight(.medium).minimumScaleFactor(0.75)
+                    TokenAmount(row.total).fontWeight(.medium).minimumScaleFactor(0.75)
                         .frame(width: 86, alignment: .trailing)
                         .help(row.total.map { $0.formatted() + " Token" } ?? "-")
                     HStack(spacing: 8) {
@@ -470,14 +473,14 @@ private struct UsageComparison: View {
                                 Capsule().fill(.quaternary)
                                     .overlay(alignment: .leading) {
                                         Capsule().fill(Color.teal)
-                                            .frame(width: frame.size.width * (row.share ?? 0))
+                                            .frame(width: frame.size.width * (row.share ?? 0)).changingBar(row.share)
                                     }
                             }
                             .frame(width: 86, height: 5)
                         }
-                        Text(percentage(row.share)).frame(width: 52, alignment: .trailing)
+                        Text(percentage(row.share)).changingNumber(row.share).frame(width: 52, alignment: .trailing)
                     }
-                    Text(percentage(row.change, signed: true)).minimumScaleFactor(0.8)
+                    Text(percentage(row.change, signed: true)).changingNumber(row.change).minimumScaleFactor(0.8)
                         .frame(width: 66, alignment: .trailing)
                         .help(row.change?.formatted(.percent.precision(.fractionLength(0...2))) ?? "-")
                 }
@@ -752,7 +755,7 @@ private struct UsageDayDetail: View {
                     Text(names[account.id] ?? "账号 \(account.id)").lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
                     if let tokens = account.daily?[key] {
-                        Text(tokenCount(tokens)).monospacedDigit()
+                        TokenAmount(tokens)
                             .help(tokens.formatted() + " Token")
                     } else {
                         Text("-").foregroundStyle(.secondary)
@@ -771,7 +774,7 @@ private struct UsageDayDetail: View {
             HStack {
                 Text(partial ? "已报合计" : "当日合计").foregroundStyle(.secondary)
                 Spacer()
-                Text(total.map { tokenCount($0) + " Token" } ?? "-")
+                TokenAmount(total, unit: true)
                     .help(total.map { $0.formatted() + " Token" } ?? "-")
                     .fontWeight(.semibold).monospacedDigit()
             }

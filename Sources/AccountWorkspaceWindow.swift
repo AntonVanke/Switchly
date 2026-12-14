@@ -245,6 +245,8 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
             else { model.cancelWorkspaceAuthorization(flow: flow) }
         case "openAccount":
             if let id = event.account { model.openAccountWebsite(id) }
+        case "dashboardTab":
+            if let tab = event.dashboardTab { dashboard.showTab(tab) }
         case "visibility":
             if let visible = event.visible { setStatsVisible(visible) }
         case "refresh":

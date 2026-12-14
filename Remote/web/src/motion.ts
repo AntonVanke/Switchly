@@ -1,6 +1,9 @@
 import {useLayoutEffect,useRef,type PointerEvent,type MouseEvent} from 'react'
 
-export const reducedMotion=matchMedia('(prefers-reduced-motion:reduce)')
+const preference=matchMedia('(prefers-reduced-motion:reduce)')
+export const reducedMotion={
+  get matches(){return preference.matches||document.documentElement.hasAttribute('data-reduce-motion')}
+}
 const glide='cubic-bezier(.21,.82,.23,1)'
 const settle='cubic-bezier(.18,.87,.31,1.08)'
 export function animate(el:Element|null,frames:Keyframe[],duration:number,easing=glide){

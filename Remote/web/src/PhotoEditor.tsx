@@ -195,7 +195,7 @@ export function PhotoEditor({file,preview=false,close,save,label='完成'}:Props
     finally{setBusy(false)}
   }
   return <dialog className="photoEditor" ref={dialog} aria-label={editing?'编辑图片':'预览图片'}
-    onCancel={e=>{e.preventDefault();close()}}>
+    onCancel={e=>{e.preventDefault();e.stopPropagation();close()}}>
     <div className="spread"><IconButton icon={X} label="关闭图片" onClick={close}/>
       <strong>{editing?tools.find(t=>t[0]===tool)?.[1]:'预览'}</strong>
       <button className="finishPhoto" disabled={busy||!ready} onClick={()=>void finish()}>{label}</button>

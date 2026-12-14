@@ -31,6 +31,11 @@ struct DesktopIndex {
               let path = rows("state_5.sqlite", """
               SELECT rollout_path FROM threads WHERE id=? AND \(Self.visible)
               """, thread).first?.first else { return nil }
+        return file(thread, path: path)
+    }
+
+    func file(_ thread: String, path: String) -> URL? {
+        guard UUID(uuidString: thread) != nil else { return nil }
         let sessions = home.appendingPathComponent("sessions", isDirectory: true)
         let base = sessions.resolvingSymlinksInPath().standardizedFileURL
         let candidate = DesktopProjects.normalized(path)

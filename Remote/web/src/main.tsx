@@ -10,6 +10,7 @@ import {Conversations,newSelection,type Selection} from './Conversations'
 import {Chat} from './Chat'
 import {Avatar,AccountPage} from './Accounts'
 import {Dashboard} from './Dashboard'
+import {Digits} from './Numbers'
 import {reducedMotion,transitionTheme} from './motion'
 import './mobile.css'
 import './motion.css'
@@ -248,7 +249,12 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
   busyRef.current=users.busy
   useEffect(()=>{
     let timer:number
-    const schedule=()=>{clearTimeout(timer);timer=window.setTimeout(()=>busyRef.current?schedule():void users.run(),400)}
+    const schedule=()=>{
+      clearTimeout(timer)
+      timer=window.setTimeout(()=>{
+        if(!document.hidden)busyRef.current?schedule():void users.run()
+      },400)
+    }
     const unsub=client.subscribe(e=>{if(e.event==='accounts'&&online)schedule()})
     return ()=>{clearTimeout(timer);unsub()}
   },[online,users.run])
@@ -266,7 +272,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
       <div className="base homeScreen" inert={!!target&&!leaving&&(!split||!sidebar)}>
         <div className="spread top">
           <button className="device" onClick={device}><span className="machine"><Monitor/><span className={disconnected?'light warn':'light'}/></span><span className="txt">{host}</span><span className="down"><ChevronDown/></span></button>
-          {account&&<button className="quick" aria-label={'切换账号 '+account.name} onClick={()=>go(1)}><Avatar a={account}/>{remaining===undefined?'-':remaining+'%'}<ArrowLeftRight/></button>}
+          {account&&<button className="quick" aria-label={'切换账号 '+account.name} onClick={()=>go(1)}><Avatar a={account}/><Digits value={remaining===undefined?'-':remaining+'%'}/><ArrowLeftRight/></button>}
         </div>
         {tab===0&&<Conversations current={target?.id} list={threads} open={open} create={()=>setShow('new')} online={online}/>}
         {tab===1&&<AccountPage users={users} online={online} wide={wide} showStats={id=>{setScope(id);setTab(2)}}/>}

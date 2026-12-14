@@ -216,7 +216,7 @@ struct GenerationSpeedView: View {
     private func metric(_ name: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(name).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.title3.weight(.semibold))
+            Text(value).font(.title3.weight(.semibold)).changingNumber(value)
         }
         .frame(maxWidth: .infinity, alignment: .leading).lineLimit(1).minimumScaleFactor(0.72)
     }
@@ -263,7 +263,14 @@ struct GenerationSpeedView: View {
             .buttonStyle(.bordered).buttonBorderShape(.circle)
             detail("时段均速", slot.rate == nil ? "-" : rateText(slot.rate) + " Token/s")
             detail("较 7 天基线", change, warn: (slot.rate ?? 0) > 0 && (slot.rate ?? 0) < (model.baseline ?? 0) * 0.8)
-            detail("输出 Token", slot.milliseconds > 0 ? slot.tokens.formatted() : "-")
+            VStack(spacing: 11) {
+                HStack {
+                    Text("输出 Token")
+                    Spacer()
+                    TokenAmount(slot.milliseconds > 0 ? slot.tokens : nil).fontWeight(.semibold)
+                }
+                Divider()
+            }
             detail("生成用时", slot.milliseconds > 0 ? rateText(Double(slot.milliseconds) / 1000) + " 秒" : "-")
             detail("近 15 分钟均速", model.recent.rate == nil ? "-" : rateText(model.recent.rate) + " Token/s", warn: model.slower)
         }
@@ -275,7 +282,7 @@ struct GenerationSpeedView: View {
             HStack {
                 Text(label)
                 Spacer()
-                Text(text).fontWeight(.semibold).foregroundStyle(warn ? speedWarning : .primary)
+                Text(text).fontWeight(.semibold).changingNumber(text).foregroundStyle(warn ? speedWarning : .primary)
             }
             Divider()
         }

@@ -26,13 +26,14 @@ export type Unit = '5h'|'7d'|'month'
 export type Account = {
   id:number, name:string, plan:string, current:boolean, authorized:boolean, authorizationExpired?:boolean, recommended:boolean, expiresAt?:number,
   quotas:Partial<Record<Unit, {remaining:number, resetAt?:number}>>
+  resetCredits?:{count:number,validUntil:number,nextExpiry?:number}
 }
 export type Accounts = {
   sessionUsage?:boolean
   accounts:Account[], accountActions?:boolean, accountRemoval?:boolean, removalNotice?:string, refreshing?:boolean, busy:boolean, progress:string,
   notice?:string, autoSwitch:boolean, resumeEnabled:boolean, host:string
 }
-export type Usage = {series:{id:number, daily:Record<string,number>}[], loading:boolean, localToday?:number}
+export type Usage = {revision?:string,series:{id:number, daily:Record<string,number>}[], loading:boolean, localToday?:number}
 export type Draft = {text:string, outgoing?:import('./sendMode').Outgoing, replies?:Record<string,AnswerDraft&{text:string}>, model?:string, depth?:string, fast?:boolean, tool?:string, toolName?:string, plan?:boolean, files:File[]}
 
 export const running = (s:Phase) => ['running','thinking','reconnecting'].includes(s)

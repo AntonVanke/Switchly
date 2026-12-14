@@ -18,11 +18,10 @@ private func sessionShare(_ value: Int64?, of total: Int64?) -> String {
 
 private struct TokenReading: View {
     let value: Int64?
-    var compact = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(compact ? tokenCount(value) : value?.formatted() ?? "-")
+            TokenAmount(value)
                 .font(.system(size: 30, weight: .bold))
                 .monospacedDigit()
             Text("Token").foregroundStyle(.secondary)
@@ -247,21 +246,21 @@ private struct SessionColumns: View {
                 HStack {
                     Text(entry.session.title).fontWeight(.medium)
                     Spacer(minLength: 4)
-                    Text(tokenCount(entry.total)).fontWeight(.semibold).fixedSize()
+                    TokenAmount(entry.total).fontWeight(.semibold).fixedSize()
                 }
                 GeometryReader { bounds in
                     let ratio = Double(entry.total) / Double(max(1, period.total ?? 0))
                     Capsule().fill(.quaternary)
                         .overlay(alignment: .leading) {
-                            Capsule().fill(sessionTint).frame(width: bounds.size.width * ratio)
+                            Capsule().fill(sessionTint).frame(width: bounds.size.width * ratio).changingBar(ratio)
                         }
                 }
                 .frame(height: 4)
                 HStack {
                     Text(entry.session.project)
-                    Text("· \(entry.turns.count) 轮").fixedSize()
+                    Text("· \(entry.turns.count) 轮").changingNumber(entry.turns.count).fixedSize()
                     Spacer(minLength: 0)
-                    Text(sessionShare(entry.total, of: period.total)).fixedSize()
+                    Text(sessionShare(entry.total, of: period.total)).changingNumber(sessionShare(entry.total, of: period.total)).fixedSize()
                 }
                 .font(.callout).foregroundStyle(.secondary)
             }
@@ -283,14 +282,15 @@ private struct SessionChart: View {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("会话总用量").foregroundStyle(.secondary)
-                    TokenReading(value: period.total, compact: true)
+                    TokenReading(value: period.total)
                 }
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 6) {
-                    Text("\(period.entries.count) 个会话 · \(period.turnCount) 轮")
+                    Text("\(period.entries.count) 个会话 · \(period.turnCount) 轮").changingNumber(period.turnCount)
                         .font(.callout).foregroundStyle(.secondary)
                     if let current {
                         Text(current.range + " · " + tokenCount(current.total))
+                            .changingNumber(tokenCount(current.total))
                             .foregroundStyle(sessionTint).fontWeight(.semibold)
                     }
                 }
@@ -309,6 +309,7 @@ private struct SessionChart: View {
                                     .fill(sessionTint.opacity(active ? 0.95 : 0.46))
                                     .frame(width: bounds.size.width * 0.6,
                                            height: ratio == 0 ? 0 : max(2, bounds.size.height * ratio))
+                                    .changingBar(ratio)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                             }
                             .frame(height: 82)
@@ -361,7 +362,7 @@ private struct SessionDetail: View {
                         HStack {
                             Label(entry.session.project, systemImage: "folder")
                                 .lineLimit(1).help(entry.session.project)
-                            Text("·  \(period.range)  ·  \(entry.turns.count) 轮").fixedSize()
+                            Text("·  \(period.range)  ·  \(entry.turns.count) 轮").changingNumber(entry.turns.count).fixedSize()
                         }
                         .font(.callout).foregroundStyle(.secondary)
                     }
@@ -392,7 +393,8 @@ private struct SessionDetail: View {
             HStack {
                 Text("本会话用量").foregroundStyle(.secondary)
                 Spacer()
-                Text("占所选范围 " + sessionShare(entry.total, of: period.total)).foregroundStyle(sessionTint)
+                Text("占所选范围 " + sessionShare(entry.total, of: period.total))
+                    .changingNumber(sessionShare(entry.total, of: period.total)).foregroundStyle(sessionTint)
             }
             TokenReading(value: entry.total)
             GeometryReader { bounds in
@@ -401,7 +403,7 @@ private struct SessionDetail: View {
                         if let count = part.count, count > 0 {
                             let ratio = Double(count) / Double(max(entry.total, 1))
                             Rectangle().fill(part.color)
-                                .frame(width: bounds.size.width * ratio)
+                                .frame(width: bounds.size.width * ratio).changingBar(ratio)
                         }
                     }
                 }
@@ -412,8 +414,9 @@ private struct SessionDetail: View {
                     RoundedRectangle(cornerRadius: 3).fill(part.color).frame(width: 9, height: 9)
                     Text(part.id)
                     Spacer(minLength: 2)
-                    Text(part.count?.formatted() ?? "-").fontWeight(.semibold)
+                    TokenAmount(part.count).fontWeight(.semibold)
                     Text(sessionShare(part.count, of: entry.total))
+                        .changingNumber(sessionShare(part.count, of: entry.total))
                         .foregroundStyle(.secondary).frame(width: 55, alignment: .trailing)
                 }
             }
@@ -421,7 +424,7 @@ private struct SessionDetail: View {
             HStack {
                 Text("每轮平均用量")
                 Spacer()
-                Text(average.formatted() + " Token").fontWeight(.semibold)
+                TokenAmount(average, unit: true).fontWeight(.semibold)
             }
             .foregroundStyle(.secondary)
         }
@@ -448,28 +451,34 @@ private struct SessionTurnRow: View {
                         .background(.quaternary, in: .rect(cornerRadius: 5))
                     Text(turn.title.isEmpty ? time : turn.title).lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(turn.tokens.formatted()).monospacedDigit().fontWeight(.semibold).fixedSize()
+                    TokenAmount(turn.tokens).fontWeight(.semibold).fixedSize()
                     Image(systemName: open ? "chevron.up" : "chevron.down")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).help(turn.title.isEmpty ? time : time + " · " + turn.title)
+            .buttonStyle(.plain)
+            .help([time, turn.title, turn.tokens.formatted() + " Token"].filter { !$0.isEmpty }.joined(separator: " · "))
             .accessibilityValue(open ? "已展开" : "已折叠")
             if open {
                 let parts = SessionPortion.breakdown([turn])
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) {
                         ForEach(parts) { part in
-                            Text(part.id + " " + (part.count?.formatted() ?? "-")).fixedSize()
+                            HStack(spacing: 4) {
+                                Circle().fill(part.color).frame(width: 6, height: 6)
+                                Text(part.id)
+                                TokenAmount(part.count).fontWeight(.medium)
+                            }.fixedSize()
                         }
                     }
                     VStack(spacing: 5) {
                         ForEach(parts) { part in
                             HStack {
+                                Circle().fill(part.color).frame(width: 6, height: 6)
                                 Text(part.id)
                                 Spacer()
-                                Text(part.count?.formatted() ?? "-")
+                                TokenAmount(part.count).fontWeight(.medium)
                             }
                         }
                     }

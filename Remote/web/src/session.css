@@ -9,18 +9,21 @@
 .suEmpty,.suOffline{text-align:center;padding:30px 12px}
 .suOffline{padding-block:6px}
 .suFilter .seg{flex:1;min-width:0;max-width:295px}
-.suFilter label{position:relative;max-width:34%;padding:8px 0 8px 4px;gap:2px;--is:14px;font-size:13px}
-.suFilter label:focus-within{outline:2px solid var(--jade);border-radius:8px}
-.suFilter select{position:absolute;inset:0;opacity:0;width:100%;height:100%}
+.suProject{max-width:34%;min-height:40px;padding:8px 0 8px 4px;gap:2px;--is:14px;font-size:13px}
+.suProject:focus-within{outline:2px solid var(--jade);border-radius:8px}
 .suNote{margin:10px 0 0;gap:4px;--is:14px}
 .suOverview{padding:18px 0 15px;border-bottom:1px solid var(--line)}
 .suOverview>.spread{flex-wrap:wrap}
 .suAmount{font-size:clamp(24px,8cqi,32px);font-weight:700;letter-spacing:-.9px;line-height:1.25;margin-top:4px;overflow-wrap:anywhere}
-.suAmount small{font-size:13px;font-weight:500;color:var(--mid);letter-spacing:0;margin-left:6px}
+button.suAmount{justify-content:flex-start;flex-wrap:wrap;align-items:baseline;gap:0;max-width:100%;min-height:40px;border-radius:8px}
+.suAmount svg{color:var(--mid);margin-left:5px;align-self:center}
+.suAmount[aria-pressed=true]{font-size:clamp(18px,6cqi,26px)}
+.suAmount[aria-pressed=true] .digits{overflow-wrap:anywhere;white-space:normal}
+.suAmount small{white-space:nowrap;font-size:13px;font-weight:500;color:var(--mid);letter-spacing:0;margin-left:6px}
 .suNumbers{font-size:12px;text-align:right;color:var(--mid);line-height:1.85;margin-left:auto}
 .suBars{margin-top:18px;display:flex}
 .suBars button{min-width:0;flex:1;min-height:100px;flex-direction:column;justify-content:end;gap:6px;color:var(--mid);font-size:12px}
-.suBars i{display:block;background:color-mix(in srgb,var(--teal) 25%,var(--paper));width:70%;max-width:48px;border-radius:6px 6px 2px 2px}
+.suBars i{display:block;height:82px;background:color-mix(in srgb,var(--teal) 25%,var(--paper));width:70%;max-width:48px;border-radius:6px 6px 2px 2px}
 .suBars [aria-pressed=true]{color:var(--jade);font-weight:650}
 .suBars [aria-pressed=true] i{background:var(--teal)}
 .suListHead{margin-top:15px;min-height:38px}
@@ -28,18 +31,19 @@
 .suRank{width:100%;gap:9px;font-size:15px;text-align:left;padding:13px 0;font-weight:560}
 .suRank+.suRank,.suTurn+.suTurn{border-top:1px solid var(--line)}
 .suRank .tiny{font-weight:430}
-.suRank b,.suTurn b,.suMean b{font-size:14px;font-weight:600}
+.suRank b,.suTurn b,.suMean b{flex:none;white-space:nowrap;font-size:14px;font-weight:600}
 .suIndex,.suRank svg{color:var(--dim);font-size:13px}
 .suTrack{display:block;background:var(--soft);border-radius:9px;height:5px;margin:8px 0 7px}
-.suTrack i{display:block;height:100%;background:var(--teal);min-width:2px;border-radius:inherit}
+.suTrack i{display:block;height:100%;background:var(--teal);border-radius:inherit}
 .suBack{font-size:17px;font-weight:620;margin:-5px 0 10px -9px;gap:4px;--is:21px}
 .suSheet>.seg{margin:10px 0 14px}
 .suTopic{overflow-wrap:anywhere}
 .suMeta{margin:5px 0 15px;gap:5px;font-size:12px;white-space:nowrap}
 .suTile{background:var(--soft);border-radius:18px;padding:16px;font-size:13px}
 .suTile .spread{flex-wrap:wrap;row-gap:4px}
-.suTile .suAmount{font-size:clamp(22px,7.4cqi,31px)}
-.suStack{display:flex;gap:2px;border-radius:5px;height:10px;overflow:hidden;margin:16px 0 11px}
+.suTile .suAmount:not([aria-pressed=true]){font-size:clamp(22px,7.4cqi,31px)}
+.suStack{position:relative;border-radius:5px;height:10px;overflow:hidden;margin:16px 0 11px}
+.suStack i{position:absolute;inset:0;transform-origin:left}
 .suStack i:first-child{background:var(--teal)}
 .suLegend{display:flex;align-items:center;gap:6px;min-height:30px;flex-wrap:wrap}
 .suLegend .row{margin-right:auto;gap:7px}
@@ -60,7 +64,7 @@
 @container session (max-width:345px){
   .suLayout>.scroll{padding-inline:12px}
   .suFilter{gap:5px}
-  .suFilter button,.suFilter label{font-size:12px}
+  .suFilter button,.suProject{font-size:12px}
   .suRank{font-size:14px;gap:5px}
   .suBars button{font-size:11px}
   .suTile{padding:12px}
@@ -69,13 +73,17 @@
 @container session (max-width:290px){
   .suFilter{flex-wrap:wrap}
   .suFilter .seg{flex-basis:100%}
-  .suFilter label{max-width:100%}
+  .suProject{max-width:100%}
   .suMeta{flex-wrap:wrap;white-space:normal}
 }
 @container session (min-width:680px){
   .suLayout>.scroll{display:block;padding:20px 18px 22px}
   .suLayout>.suDetailPane{border-left:1px solid var(--line)}
   .suDetailPane .suBack{display:none}
+  .suLayout>.scroll{flex:1 1 50%}
+  .suOverview .suAmount:not([aria-pressed=true]){font-size:clamp(21px,3.25cqi,30px)}
+  .suOverview .suAmount small{font-size:12px}
+  .suOverview .suAmount svg{width:13px;margin-left:3px}
   .suRank[aria-current=true]{background:var(--mint);box-shadow:8px 0 var(--mint),-8px 0 var(--mint);border-radius:7px;border-color:transparent}
   .suRank[aria-current=true]+.suRank{border-color:transparent}
   .suRank[aria-current=true] .suIndex{color:var(--jade)}

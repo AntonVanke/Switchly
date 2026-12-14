@@ -12,11 +12,11 @@ struct UsageTarget: Equatable, Sendable {
 @MainActor
 final class UsageDashboard: ObservableObject {
     private var visibleOnMac = false
-    private var visibleOnPhone = false
+    private var selectedTab: DashboardTab = .speed
     @Published private(set) var reports: [Int: AccountUsage] = [:]
     @Published private(set) var failed = Set<Int>()
     @Published private(set) var loading = false
-    @Published private(set) var local: LocalUsageReading?
+    private(set) var local: LocalUsageReading?
     @Published private(set) var targets: [UsageTarget] = []
 
     private let accounts: CodexAccounts
@@ -28,7 +28,7 @@ final class UsageDashboard: ObservableObject {
     private var streams = GenerationStream()
     private var speedTask: Task<Void, Never>?
     var samplingSpeedOnMac: Bool { speedTask != nil }
-    @Published private(set) var speed: GenerationSpeed?
+    private(set) var speed: GenerationSpeed?
     private(set) var speedRevision = UUID().uuidString
     private let cacheURL: URL
     private var saved: [Int: AccountUsage]
@@ -75,43 +75,64 @@ final class UsageDashboard: ObservableObject {
         let report = await speedMeter.read()
         let reading = report.overlay(streams.latest(at: Int64(Date().timeIntervalSince1970 * 1000)))
         if speed != reading {
+            if visibleOnMac && selectedTab == .speed { objectWillChange.send() }
             speedRevision = UUID().uuidString
             speed = reading
         }
         return reading
     }
 
-    func open(targets: [UsageTarget], isSwitching: Bool, mobile: Bool = false) {
-        if mobile { visibleOnPhone = true } else { visibleOnMac = true }
+    @discardableResult
+    func sampleLocal() async -> LocalUsageReading {
+        let reading = await meter.sample()
+        if local?.tokens != reading.tokens || local?.dayStart != reading.dayStart ||
+            local?.isAvailable != reading.isAvailable || local?.isCatchingUp != reading.isCatchingUp ||
+            local?.hasGaps != reading.hasGaps {
+            if visibleOnMac && selectedTab == .usage { objectWillChange.send() }
+            local = reading
+        }
+        return reading
+    }
+
+    func open(targets: [UsageTarget], isSwitching: Bool) {
+        visibleOnMac = true
         configure(targets, isSwitching: isSwitching, force: true)
-        if !mobile && speedTask == nil {
+        showTab(selectedTab)
+    }
+
+    func showTab(_ tab: DashboardTab) {
+        if visibleOnMac && selectedTab != tab { objectWillChange.send() }
+        selectedTab = tab
+        guard visibleOnMac else { return }
+        if tab != .speed { speedTask?.cancel(); speedTask = nil }
+        if tab != .sessions { sessionTask?.cancel(); sessionTask = nil }
+        if tab != .usage { localTask?.cancel(); localTask = nil }
+        switch tab {
+        case .speed where speedTask == nil:
             speedTask = Task { [weak self] in
                 while !Task.isCancelled, let reading = await self?.sampleSpeed() {
                     do { try await Task.sleep(for: reading.sampleInterval) }
                     catch { return }
                 }
             }
-        }
-        if !mobile && sessionTask == nil {
+        case .sessions where sessionTask == nil:
             sessionTask = Task(priority: .utility) { [weak self, sessionMeter] in
                 while !Task.isCancelled {
-                    let report = await sessionMeter.read().report
+                    let report = await sessionMeter.sample().report
                     guard !Task.isCancelled else { return }
                     if self?.sessions != report { self?.sessions = report }
-                    do { try await Task.sleep(for: .seconds(8)) }
+                    do { try await Task.sleep(for: .seconds(2)) }
                     catch { return }
                 }
             }
-        }
-        guard localTask == nil else { return }
-        localTask = Task { [weak self, meter] in
-            while !Task.isCancelled {
-                let reading = await meter.read()
-                guard !Task.isCancelled else { return }
-                self?.local = reading
-                do { try await Task.sleep(for: reading.isCatchingUp ? .milliseconds(500) : .seconds(5)) }
-                catch { return }
+        case .usage where localTask == nil:
+            localTask = Task(priority: .utility) { [weak self] in
+                while !Task.isCancelled, let reading = await self?.sampleLocal() {
+                    do { try await Task.sleep(for: reading.isCatchingUp ? .milliseconds(500) : .seconds(3)) }
+                    catch { return }
+                }
             }
+        default: break
         }
     }
 
@@ -187,15 +208,12 @@ final class UsageDashboard: ObservableObject {
         } catch { return } // A failed optional cache write leaves the live report usable.
     }
 
-    func stop(mobile: Bool = false) {
-        if mobile { visibleOnPhone = false } else { visibleOnMac = false }
-        if !visibleOnMac {
-            sessionTask?.cancel()
-            sessionTask = nil
-            speedTask?.cancel()
-            speedTask = nil
-        }
-        guard !visibleOnMac && !visibleOnPhone else { return }
+    func stop() {
+        visibleOnMac = false
+        sessionTask?.cancel()
+        sessionTask = nil
+        speedTask?.cancel()
+        speedTask = nil
         generation = UUID()
         officialTask?.cancel()
         localTask?.cancel()
@@ -260,6 +278,7 @@ struct UsageDashboardView: View {
     @AppStorage("hideAccountAddresses") private var hidden = false
 
     var body: some View {
-        UsagePresentationView(snapshot: dashboard.presentation(model: model, hideAddresses: hidden), refresh: dashboard.refresh)
+        UsagePresentationView(snapshot: dashboard.presentation(model: model, hideAddresses: hidden),
+                              tabChanged: dashboard.showTab, refresh: dashboard.refresh)
     }
 }

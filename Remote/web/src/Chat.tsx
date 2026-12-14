@@ -33,6 +33,30 @@ function Attachment({file,remove,edit}:{file:File,remove:()=>void,edit:()=>void}
   </button>
 }
 
+// Restoring height after a fold can leave the selection below the new viewport.
+function revealCaret(field:HTMLTextAreaElement){
+  if(field.scrollHeight<=field.clientHeight)return
+  const caret=field.selectionDirection==='backward'?field.selectionStart:field.selectionEnd
+  if(caret===field.value.length){field.scrollTop=field.scrollHeight;return}
+  // The native textarea includes Android's font scale in its line wrapping.
+  const mirror=field.cloneNode(false) as HTMLTextAreaElement
+  Object.assign(mirror.style,{
+    position:'absolute',visibility:'hidden',pointerEvents:'none',top:'0',left:'0',
+    width:field.clientWidth+'px',height:'0',minHeight:'0',paddingBlock:'0'
+  })
+  mirror.rows=1
+  mirror.value=' '
+  field.after(mirror)
+  const line=mirror.scrollHeight
+  mirror.value=field.value.slice(0,caret)+'\u200b'
+  const bottom=mirror.scrollHeight
+  mirror.remove()
+  const style=getComputedStyle(field)
+  const room=field.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)
+  const visibleLines=Math.max(1,Math.floor((room+1)/line))
+  field.scrollTop=Math.max(0,bottom-line*visibleLines)
+}
+
 function repeatsPrompt(text:string, prompt:Item){
   const question=prompt.questions?.[0]
   if(!text||!question?.question||prompt.questions?.length!==1)return false
@@ -198,7 +222,9 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     const appended=lastItem.current&&last&&last!==lastItem.current
     lastItem.current=last
     if(anchor.current){el.scrollTop+=el.scrollHeight-anchor.current;anchor.current=0;return}
-    if(!follow.current){pending.current=undefined;return}
+    if(!follow.current||el.contains(document.activeElement)&&document.activeElement?.matches('textarea,input')){
+      pending.current=undefined;return
+    }
     const top=el.scrollTop
     scrollEnd()
     if(reducedMotion.matches){pending.current=undefined;return}
@@ -228,20 +254,36 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     const el=feed.current!
     const bar=footer.current!
     const ta=text.current!
-    let width=ta.clientWidth
+    let width=ta.clientWidth,paneHeight=el.clientHeight
+    let footerHeight=-1,frame=0
     const resize=()=>{
+      frame=0
+      const resized=width!==ta.clientWidth||paneHeight!==el.clientHeight
+      paneHeight=el.clientHeight
       if(width!==ta.clientWidth){
         width=ta.clientWidth
         fitText(ta)
       }
-      el.style.setProperty('--footer-height',bar.offsetHeight+'px')
-      if(follow.current&&!el.contains(document.activeElement))scrollEnd()
+      const height=bar.offsetHeight
+      if(height!==footerHeight){
+        footerHeight=height
+        el.style.setProperty('--footer-height',height+'px')
+      }
+      const focused=document.activeElement
+      if(resized&&focused===ta)revealCaret(ta)
+      if(el.contains(focused)&&focused?.matches('textarea,input')){
+        const box=focused.getBoundingClientRect(),pane=el.getBoundingClientRect()
+        const after=Math.max(6,Math.min(68,pane.height-height-box.height-12))
+        const bottom=pane.bottom-height-after
+        if(box.bottom>bottom)el.scrollTop+=box.bottom-bottom
+        else if(box.top<pane.top+6)el.scrollTop+=box.top-pane.top-6
+      }else if(follow.current&&!el.contains(focused))scrollEnd()
     }
     resize()
-    const observer=new ResizeObserver(resize)
+    const observer=new ResizeObserver(()=>{if(!frame)frame=requestAnimationFrame(resize)})
     observer.observe(el,{box:'border-box'})
     observer.observe(bar,{box:'border-box'})
-    return ()=>observer.disconnect()
+    return ()=>{observer.disconnect();cancelAnimationFrame(frame)}
   },[])
 
   const run=async(method:string,params:Record<string,unknown>)=>{

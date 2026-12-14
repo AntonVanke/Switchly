@@ -102,6 +102,13 @@ enum SessionUsageChecks {
         precondition(uncommitted.report == first.report)
         try append(String(next.suffix(7)), to: file)
         let appended = await meter.read(now: now, timeZone: zone)
+        let update = SessionUsageMeter.Update(appended.report, revision: appended.revision, replacing: first.report)
+        precondition(update.removed == [] && update.sessions == appended.report.sessions)
+        let encoded = try JSONEncoder().encode(update)
+        let decoded = try JSONDecoder().decode(SessionUsageMeter.Update.self, from: encoded)
+        precondition(decoded.revision == appended.revision && decoded.removed == [] && decoded.sessions == update.sessions)
+        let unchanged = SessionUsageMeter.Update(appended.report, revision: appended.revision, replacing: appended.report)
+        precondition(unchanged.sessions.isEmpty && unchanged.removed == [])
         let latest = appended.report.sessions[0].turns[0]
         precondition(latest.tokens == 85 && latest.input == 60 && latest.cached == 32 && latest.output == 25)
         try append(next + context("future") + count(usage(305), at: "2026-05-02T12:00:00Z"), to: file)
@@ -156,6 +163,13 @@ enum SessionUsageChecks {
         sql(database, "UPDATE threads SET archived=1 WHERE id='\(id)'")
         let empty = await meter.read(now: now, timeZone: zone)
         precondition(empty.report.sessions.isEmpty && !empty.report.partial)
+        let removed = SessionUsageMeter.Update(empty.report, revision: empty.revision, replacing: appended.report)
+        precondition(removed.removed == [id] && removed.sessions.isEmpty)
+        let full = try await meter.encodedUpdate(since: "old", incremental: true)!
+        let snapshot = try JSONDecoder().decode(SessionUsageMeter.Update.self, from: full)
+        precondition(snapshot.removed == nil && snapshot.sessions.isEmpty)
+        let same = try await meter.encodedUpdate(since: snapshot.revision, incremental: true)
+        precondition(same == nil)
         print("Session usage offline checks passed")
     }
 }

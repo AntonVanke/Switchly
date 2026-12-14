@@ -1,6 +1,6 @@
-import {memo,useLayoutEffect,useRef} from 'react'
+import {createContext,memo,useContext,useLayoutEffect,useRef} from 'react'
 import type {Root,Element as MarkElement} from 'hast'
-import Markdown from 'react-markdown'
+import Markdown,{type Components} from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {ArrowRight, Check, MessageCircleQuestion, ShieldCheck} from 'lucide-react'
 import type {Item,Question} from './data'
@@ -123,6 +123,29 @@ function revealTail(offset:number){
   }
 }
 
+const MarkdownItem=createContext<Pick<Item,'id'|'blocks'>>({id:''})
+
+// Stable renderers keep open previews, zoom and expanded code intact on history refresh.
+const markdownComponents:Components={
+  a:({href,children})=>href?.startsWith('switchly-preview:')?<Preview resource={href.slice(17)}/>:
+    href&&/^https?:\/\//i.test(href)?<a href={href} target="_blank" rel="noreferrer noopener">{children}</a>:<span>{children}</span>,
+  img:function InlineImage({src,alt,node}){
+    const {id}=useContext(MarkdownItem)
+    return <ImageItem src={src} picture={'reply/'+id+'/'+(node?.position?.start.offset??src)}
+      resource={src?.startsWith('switchly-image:')?src.slice(15):undefined} alt={alt||''}/>
+  },
+  pre:function CodeBlock({node,children}){
+    const {blocks}=useContext(MarkdownItem)
+    const code=node?.children[0]
+    if(code?.type!=='element'||code.children[0]?.type!=='text') return <pre>{children}</pre>
+    const language=String(code.properties.className||'').replace(/^language-/,'')
+    const key=language.startsWith('switchly-')?language.slice(9):''
+    const block=blocks?.[key]
+    return <Code text={code.children[0].value} language={block?.language??language} resource={block?key:undefined} lines={block?.lines}/>
+  },
+  table:({children})=><div className="tableScroll"><table>{children}</table></div>
+}
+
 export const Message=memo(function Message({item}:{item:Item}){
   const previous=useRef('')
   const ref=useRef<HTMLDivElement>(null)
@@ -141,19 +164,8 @@ export const Message=memo(function Message({item}:{item:Item}){
   if(item.kind==='error')return <Problem message={item.text||item.title||'执行失败'}/>
   if(item.kind==='image')return <ImageItem resource={item.resource} picture={'image/'+item.id} src={item.src} alt={item.title||item.text} />
   return <div className={item.streaming?'response stream':'response'} ref={ref}>
-    <Markdown rehypePlugins={start===undefined?[]:[revealTail(start)]} remarkPlugins={[remarkGfm]} skipHtml urlTransform={s=>/^switchly-(image|preview):[a-f0-9-]{36}$/i.test(s)||/^https?:\/\//i.test(s)||/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(s)?s:''} components={{
-      a:({href,children})=>href?.startsWith('switchly-preview:')?<Preview resource={href.slice(17)}/>:href&&/^https?:\/\//i.test(href)?<a href={href} target="_blank" rel="noreferrer noopener">{children}</a>:<span>{children}</span>,
-      img:({src,alt,node})=><ImageItem src={src} picture={'reply/'+item.id+'/'+(node?.position?.start.offset??src)}
-        resource={src?.startsWith('switchly-image:')?src.slice(15):undefined} alt={alt||''}/>,
-      pre:({node,children})=>{
-        const code=node?.children[0]
-        if(code?.type!=='element'||code.children[0]?.type!=='text') return <pre>{children}</pre>
-        const language=String(code.properties.className||'').replace(/^language-/,'')
-        const key=language.startsWith('switchly-')?language.slice(9):''
-        const block=item.blocks?.[key]
-        return <Code text={code.children[0].value} language={block?.language??language} resource={block?key:undefined} lines={block?.lines}/>
-      },
-      table:({children})=><div className="tableScroll"><table>{children}</table></div>
-    }}>{item.text}</Markdown>
+    <MarkdownItem.Provider value={item}>
+      <Markdown rehypePlugins={start===undefined?[]:[revealTail(start)]} remarkPlugins={[remarkGfm]} skipHtml urlTransform={s=>/^switchly-(image|preview):[a-f0-9-]{36}$/i.test(s)||/^https?:\/\//i.test(s)||/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(s)?s:''} components={markdownComponents}>{item.text}</Markdown>
+    </MarkdownItem.Provider>
   </div>
 })
