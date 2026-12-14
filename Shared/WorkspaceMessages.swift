@@ -76,6 +76,7 @@ struct WorkspaceDisplayCommand: Codable, Sendable {
     var authenticator: WorkspaceAuthenticatorResult? = nil
     var backup: WorkspaceBackupResult? = nil
     var remote: RemoteSettingsState? = nil
+    var loginItem: LoginItemState? = nil
 }
 
 enum VerificationBackupAction: String, Codable, Identifiable, Sendable {
@@ -131,6 +132,7 @@ struct WorkspaceReply: Codable, Sendable {
     var status: WebSignInStatus? = nil
     var email: String? = nil
     var billingPeriod: BillingPeriod? = nil
+    var billingIssue: BillingStatus? = nil
     var avatar: URL? = nil
     var badge: WebAvatarBadge? = nil
     var authenticator: WorkspaceAuthenticatorRequest? = nil
@@ -141,4 +143,5 @@ struct WorkspaceReply: Codable, Sendable {
     var deviceName: String? = nil
     var desktopAnswersEnabled: Bool? = nil
     var desktopTasksEnabled: Bool? = nil
+    var loginItemEnabled: Bool? = nil
 }

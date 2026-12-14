@@ -105,7 +105,10 @@ function QuotaDetails({account}:{account:Account}){
     document.addEventListener('visibilitychange',tick)
     return ()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',tick)}
   },[until])
-  return <div className="block">{units.map((id,j)=>{
+  return <div className="block">
+    {account.billingPending&&['login','mismatch'].includes(account.billingStatus||'')&&
+      <div className="details">请在 Mac 的 Switchly 中打开此账号的网页版，登录对应账号后会自动核对订阅日期。</div>}
+    {units.map((id,j)=>{
     const q=account.quotas[id]
     return <div key={id}>
       <div className="spread line"><span>{labels[j]}</span><div className="grow"><Track n={q?.remaining??0}/></div>
@@ -192,7 +195,7 @@ export function AccountOverview({users,online,threads,speed}:{users:UserData,onl
             <div className="ovMeta tiny muted">
               {a.current&&<span className="ovSigned">当前登录</span>}
               <span>{a.plan}</span>
-              {a.billingPending?<span>订阅日期待核对</span>:!!a.expiresAt&&<span className={reminder?'ovReminder':''}>
+              {a.billingPending?<span className={a.billingStatus==='login'?'ovReminder':''}>{a.billingMessage||'订阅日期待核对'}</span>:!!a.expiresAt&&<span className={reminder?'ovReminder':''}>
                 <Digits value={a.billingDay??date(a.expiresAt)}/> {reminder??(a.renews?'续费':'到期')}
               </span>}
             </div>
@@ -230,7 +233,7 @@ export function AccountPage({users,online,wide,showStats}:{users:UserData,online
   const removal=useRemoval(account,users,online,close)
   const details=account&&<>
       <div className="row accountHeading"><Avatar a={account}/><div className="grow"><b>{displayName(account)}</b>
-        <div className="subtitle">{account.plan}{account.billingPending?' · 订阅日期待核对':
+        <div className="subtitle">{account.plan}{account.billingPending?' · '+(account.billingMessage||'订阅日期待核对'):
           account.expiresAt&&<> · <Digits value={account.billingDay??date(account.expiresAt)}/> {account.renews?'续费':'到期'}</>}
         </div></div></div>
       {account.authorizationExpired?<div className="expiredInfo" role="status"><TriangleAlert/><div>
@@ -287,7 +290,8 @@ export function AccountPage({users,online,wide,showStats}:{users:UserData,online
             <div className="barSpace"><Track n={remaining??0}/></div>
             <div className="spread tiny muted"><span className="txt">
               {a.current?<b className="plus">当前登录</b>:a.recommended?<b className="plus">推荐</b>:a.plan}
-              {reminder&&<b className="expiring"> {reminder}</b>}
+              {a.billingPending&&a.billingMessage?<b className={a.billingStatus==='login'||a.billingStatus==='mismatch'?'expiring':''}> · {a.billingMessage}</b>:
+                reminder&&<b className="expiring"> {reminder}</b>}
             </span><span>{q?.resetAt&&<><Digits value={date(q.resetAt,true)}/> 重置</>}</span></div>
           </div>}<span className="tiny faint"><ChevronRight/></span>
         </button>

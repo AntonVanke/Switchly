@@ -398,7 +398,11 @@ final class RemoteControl {
             }
             account["billingDay"] = slot.subscriptionDay
             if slot.subscriptionIsRenewal { account["renews"] = true }
-            if slot.subscriptionPending { account["billingPending"] = true }
+            if slot.subscriptionPending {
+                account["billingPending"] = true
+                account["billingStatus"] = slot.billingState.rawValue
+                account["billingMessage"] = slot.billingState.message
+            }
             if let credits = slot.resetCredits, let readAt = slot.resetCreditsReadAt,
                now.timeIntervalSince(readAt) <= 300 {
                 var available: [String: Any] = [

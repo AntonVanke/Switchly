@@ -245,12 +245,13 @@ private struct OverviewAccountRow: View, Equatable {
 
     @ViewBuilder private var date: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(row.day ?? (row.pending ? "待核对" : "–"))
+            Text(row.displayedDay)
                 .foregroundStyle(row.day == nil ? .secondary : .primary)
+                .lineLimit(1).minimumScaleFactor(0.9)
             if let message = row.reminder { Text(message).font(.caption).foregroundStyle(.orange) }
             else if row.day != nil && row.dayTitle == "订阅续费" { Text("续费日").font(.caption).foregroundStyle(.secondary) }
         }
-        .help(row.dayTitle + " " + (row.day ?? (row.pending ? "待核对" : "–")))
+        .help(row.dayTitle + " " + row.displayedDay)
     }
 
     @ViewBuilder private var quota: some View {
@@ -280,7 +281,7 @@ private struct OverviewAccountRow: View, Equatable {
         Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
             GridRow {
                 Text(row.dayTitle).foregroundStyle(.secondary)
-                Text(row.day ?? (row.pending ? "待核对" : "–"))
+                Text(row.displayedDay)
                 if let reminder = row.reminder { Text(reminder).foregroundStyle(.orange) }
             }
             if !row.expired {

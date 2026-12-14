@@ -543,14 +543,17 @@ private final class ProfileRecovery: NSObject, NSApplicationDelegate {
     private func next() {
         guard let profile = profiles.popFirst() else { NSApp.terminate(nil); return }
         let url = billing ? ChatGPTBilling.accountURL : URL(string: "https://chatgpt.com/")!
-        let probe = BackgroundWebCheck(profile: profile, initial: .unknown, timeout: .seconds(billing ? 25 : 12),
-            loadPage: { web in web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)) }) { [weak self] _ in
+        var verified: (email: String, period: BillingPeriod)?
+        let probe = BackgroundWebCheck(profile: profile, initial: billing ? .signedIn : .unknown, timeout: .seconds(billing ? 25 : 12),
+            loadPage: { web in web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)) }) { [weak self] status in
+            if let self, billing {
+                BrowserSession.write(WorkspaceReply(kind: "billing", profile: profile, status: status, email: verified?.email,
+                    billingPeriod: verified?.period, billingIssue: verified == nil ? check?.billingIssue : nil))
+            }
             DispatchQueue.main.async { self?.next() }
         }
         if billing {
-            probe.onBilling = { email, period in
-                BrowserSession.write(WorkspaceReply(kind: "billing", profile: profile, email: email, billingPeriod: period))
-            }
+            probe.onBilling = { verified = ($0, $1) }
         } else {
             probe.onPortrait = { portrait in
                 BrowserSession.write(WorkspaceReply(kind: "avatar", profile: profile, email: portrait.email,

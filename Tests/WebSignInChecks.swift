@@ -87,6 +87,30 @@ enum WebSignInChecks {
         probe.start()
         while !done { try? await Task.sleep(for: .milliseconds(40)) }
         precondition(observed == expiration, "Read the signed-in plan and ignore invoice rows and chat content")
+        done = false
+        var status: WebSignInStatus?
+        let expired = BackgroundWebCheck(profile: profile, initial: .signedIn, timeout: .seconds(7), loadPage: { web in
+            web.loadHTMLString("""
+                <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+                <script>history.replaceState({}, '', '/auth/login')</script>
+                """, baseURL: ChatGPTBilling.accountURL)
+        }) { status = $0; done = true }
+        expired.onBilling = { _, _ in preconditionFailure("A login redirect must not yield a date") }
+        expired.start()
+        while !done { try? await Task.sleep(for: .milliseconds(40)) }
+        precondition(status == .expired && expired.billingIssue == .login,
+                     "A stable settings redirect can require web login even without a visible login form")
+
+        done = false
+        let noDate = BackgroundWebCheck(profile: profile, initial: .signedIn, timeout: .seconds(1), loadPage: { web in
+            web.loadHTMLString("<main><input type='email' readonly value='owner@example.invalid'></main>",
+                               baseURL: ChatGPTBilling.accountURL)
+        }) { status = $0; done = true }
+        noDate.onBilling = { _, _ in preconditionFailure("An absent billing tab must not yield a date") }
+        noDate.start()
+        while !done { try? await Task.sleep(for: .milliseconds(40)) }
+        precondition(status?.requiresLogin != true && noDate.billingIssue == .unconfirmed,
+                     "An unrecognized billing page is not evidence of an expired login")
         await withCheckedContinuation { done in
             WKWebsiteDataStore.remove(forIdentifier: profile) { _ in done.resume() }
         }

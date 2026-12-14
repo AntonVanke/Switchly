@@ -6,7 +6,7 @@ enum RemoteModelOptions {
         "none":["关闭","关闭推理","None"], "minimal":["最低","Minimal"], "low":["低","Low"],
         "medium":["中","中等","标准","Medium","Standard"], "high":["高","High"],
         "xhigh":["极高","極高","超高","Extra high","XHigh"], "max":["最大","Max","Maximum"],
-        "ultra":["Ultra"], "persistent":["持续","持續","持续模式","持續模式","Persistent","Persistent mode"]
+        "ultra":["Ultra"], "persistent":["持续","持續","持续模式","持續模式","Persistent","Persistent mode","∞"]
     ]
 
     static func catalog(_ entry: Object) -> Object? {

@@ -40,7 +40,7 @@ extension PanelSlot {
                      quota: quota(for: period).map(window), windows: [primary, secondary].compactMap { $0.map(window) },
                      day: subscriptionDay, dayTitle: subscriptionTitle(on: now), reminder: subscriptionReminder(on: now),
                      pending: subscriptionPending, credits: credits?.count(at: now), nextExpiry: credits?.nextExpiry(after: now),
-                     updated: updatedAt)
+                     updated: updatedAt, billingMessage: subscriptionPending ? billingState.message : nil)
     }
 }
 

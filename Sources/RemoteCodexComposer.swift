@@ -136,11 +136,14 @@ extension DesktopQuestionControl {
     }
 
     static func currentModel(_ app: NSRunningApplication, home: URL, models: [RemoteModelOptions.Object],
-                             thread: String? = nil) -> RemoteModelOptions.Object? {
+                             thread: String? = nil, project: String? = nil) -> RemoteModelOptions.Object? {
         guard !models.isEmpty, let web = windowArea(app),
-              let editor = Composer(app:app,home:home,web:web,thread:thread,project:nil),
-              thread == nil || editor.matches() else { return nil }
-        return editor.selection(models:models)
+              let editor = Composer(app:app,home:home,web:web,thread:thread,project:project),
+              var selection = editor.selection(models:models) else { return nil }
+        let matched = editor.matches()
+        guard thread == nil || matched else { return nil }
+        selection["source"] = matched ? "composer" : "desktop"
+        return selection
     }
 
     static func matchingComposer(_ app: NSRunningApplication, home: URL, thread: String?, project: String?) -> Composer? {

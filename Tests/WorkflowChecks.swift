@@ -355,6 +355,47 @@ private func checkDownloadRetries(in directory: URL) async throws {
     }
 }
 
+@MainActor
+private func checkBillingRecovery(in directory: URL) throws {
+    let store = WorkspaceStore(directory: directory)
+    let profile = UUID()
+    var record = AccountRecord(snapshot: FixtureAccount(user: "subscriber").snapshot())
+    record.browserProfileID = profile
+    record.browserStatus = .signedIn
+    record.subscriptionActiveUntil = Date().addingTimeInterval(-172_800)
+    var revoked = record
+    revoked.signedIn = false
+    revoked.browserProfileID = UUID()
+    try store.save(WorkspaceState(accounts: [1: record, 2: revoked]))
+    let model = AppModel(store: store, accounts: CodexAccounts(baseDirectory: directory.appendingPathComponent("Profiles")),
+                         originalHome: directory)
+    var rechecked = false
+    try check(model.billingProfiles(manual: true) == [profile],
+              "Do not probe an unauthorized account even on a manual billing refresh")
+    model.billingLoginChanged = { [weak model] id in
+        rechecked = id == profile && model?.billingProfiles(manual: false) == [profile]
+        model?.setBillingProgress(nil, profile: id)
+    }
+    model.setBillingProgress(.checking, profile: profile)
+    try check(model.slots.first?.billingState == .checking, "Show a running billing check")
+    let unavailable = WorkspaceReply(kind: "billing", profile: profile, billingIssue: .offline)
+    model.setBillingProgress(model.receivedBilling(unavailable, profile: profile), profile: profile)
+    try check(model.slots.first?.billingState == .offline && model.slots.first?.webStatus == .signedIn,
+              "A temporary outage must not end the web session")
+    let expired = WorkspaceReply(kind: "billing", profile: profile, status: .expired, billingIssue: .login)
+    model.setBillingProgress(model.receivedBilling(expired, profile: profile), profile: profile)
+    try check(model.slots.first?.billingState == .login && model.billingProfiles(manual: true).isEmpty &&
+              store.load().accounts[1]?.signedIn == true, "Web login expiry does not invalidate Codex")
+    model.receivedWebStatus(.signedIn, profile: profile)
+    try check(rechecked && model.slots.first?.billingState == .pending, "Recheck as soon as the owner logs in")
+    let date = SubscriptionDateRecord(date: Date().addingTimeInterval(864_000), kind: .renewal, source: .billing)
+    let verified = WorkspaceReply(kind: "billing", profile: profile, status: .signedIn, email: record.email,
+                                  billingPeriod: BillingPeriod(plan: "plus", day: date))
+    try check(model.receivedBilling(verified, profile: profile) == nil &&
+              model.slots.first?.subscriptionPending == false && model.slots.first?.subscriptionExpiresAt == date.date,
+              "Replace the pending label only with the verified date")
+}
+
 @main enum WorkflowChecks {
     @MainActor
     static func main() async throws {
@@ -369,6 +410,7 @@ private func checkDownloadRetries(in directory: URL) async throws {
         let profiles = temp.appendingPathComponent("Profiles")
         try fm.createDirectory(at: home, withIntermediateDirectories: true)
         try fm.createDirectory(at: profiles, withIntermediateDirectories: true)
+        try checkBillingRecovery(in: temp.appendingPathComponent("Billing"))
         try checkGitHubUpdates(in: temp)
         try await checkDownloadRetries(in: temp)
         try await checkUpdateMirror(in: temp)

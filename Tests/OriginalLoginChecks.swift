@@ -105,6 +105,24 @@ private func snapshot(_ name: String, workspace: String? = "personal", signedIn:
         try require(!state.accounts[1]!.needsBillingDate(at: today), "A manual date does not cause a background check")
         state.accounts[1]?.subscriptionDate = nil
         try require(state.accounts[1]!.needsBillingDate(at: today), "Check the signed-in web account after expiration")
+        let firstFailure = BillingAttempt(issue: .offline, now: today)
+        let next = today.addingTimeInterval(900)
+        let secondFailure = BillingAttempt(issue: .offline, previous: firstFailure, now: next)
+        try require(!firstFailure.canRetry(at: today.addingTimeInterval(899), manual: false) &&
+                    firstFailure.canRetry(at: next, manual: false) &&
+                    !secondFailure.canRetry(at: next.addingTimeInterval(3599), manual: false) &&
+                    secondFailure.canRetry(at: next.addingTimeInterval(120), manual: true) &&
+                    secondFailure.canRetry(at: next.addingTimeInterval(3600), manual: false),
+                    "Stagger transient retries and let a manual refresh retry earlier")
+        try require(!BillingAttempt(issue: .login, now: today).canRetry(at: day, manual: true) &&
+                    !BillingAttempt(issue: .restricted, now: today).canRetry(at: next, manual: false),
+                    "Do not repeat requests on a signed-out or rate-limited website")
+        try require(state.recordWebStatus(.expired, profile: profile) &&
+                    state.accounts[1]?.billingStatus == .login && state.accounts[1]?.signedIn == true &&
+                    !state.recordBillingPeriod(billing, profile: profile, email: initial.email!, now: today),
+                    "An expired web session leaves Codex signed in and rejects stale billing replies")
+        try require(state.recordWebStatus(.signedIn, profile: profile) && state.accounts[1]?.billingStatus == .pending,
+                    "Signing back in makes the missing date eligible for verification")
         try require(state.recordBillingPeriod(billing, profile: profile, email: initial.email!.uppercased(), now: today),
                     "A matching verified billing period should apply")
         var stale = reading(900, primary: first, secondary: second)

@@ -26,7 +26,7 @@ export type Options = {selection?:DesktopSelection,modelSwitch?:boolean,accountB
 export type Unit = '5h'|'7d'|'month'
 export type Account = {
   id:number, name:string, plan:string, current:boolean, authorized:boolean, authorizationExpired?:boolean, recommended:boolean, expiresAt?:number,
-  billingDay?:string, renews?:boolean, billingPending?:boolean,
+  billingDay?:string, renews?:boolean, billingPending?:boolean, billingStatus?:string, billingMessage?:string,
   displayQuota?:{label:string,remaining:number,resetAt?:number}
   quotas:Partial<Record<Unit, {remaining:number, resetAt?:number}>>
   resetCredits?:{count:number,validUntil:number,nextExpiry?:number}

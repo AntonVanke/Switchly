@@ -5,6 +5,9 @@ import SwiftUI
 final class WorkspaceSettingsModel: ObservableObject {
     enum Pane: String { case display, accounts, remote, updates }
     @Published var remote = RemoteSettingsState()
+    @Published var loginItem: LoginItemState?
+    var setLoginItem: (Bool) -> Void = { _ in }
+    var showLoginItems: () -> Void = {}
     var pair: (String, String, String?) -> Void = { _, _, _ in }
     var revoke: (String?) -> Void = { _ in }
     var rename: (String, String) -> Void = { _, _ in }
@@ -132,6 +135,24 @@ struct WorkspaceSettingsView: View {
     }
 
     @ViewBuilder private var displaySections: some View {
+        if let loginItem = model.loginItem {
+            Section {
+                Toggle("登录时自动启动 Switchly", isOn: Binding(
+                    get: { model.loginItem?.status == .enabled }, set: { model.setLoginItem($0) }
+                ))
+                .disabled(loginItem.status == .unavailable)
+                if let message = loginItem.message {
+                    HStack {
+                        Text(message).foregroundStyle(.secondary)
+                        Spacer()
+                        if loginItem.status == .requiresApproval {
+                            Button("取消登记") { model.setLoginItem(false) }
+                        }
+                        Button("打开登录项", action: model.showLoginItems)
+                    }
+                }
+            }
+        }
         Section {
             Picker("菜单栏显示", selection: model.binding(\.statusBarContent, change: WorkspaceSettingChange.statusBarContent)) {
                 ForEach(StatusBarContent.allCases, id: \.self) { Text($0.title).tag($0) }

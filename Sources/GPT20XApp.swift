@@ -24,6 +24,7 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private lazy var workspaceWindow = AccountWorkspaceWindow(model: model)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let launchedAtLogin = LoginItemController.launchedAtLogin(NSAppleEventManager.shared().currentAppleEvent)
         model.prepareWebStatusesForThisMac()
         DockShortcuts.repairInstalledLinks()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -40,6 +41,7 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         panel.delegate = self
         panel.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         model.authorizationWindow = workspaceWindow
+        workspaceWindow.loginItem.prepareAtLaunch()
         model.presentWebsite = { [weak self] profile, id, url, afterAuthorization in
             guard let self else { return }
             try workspaceWindow.showWebsite(profile: profile, account: id, url: url, afterAuthorization: afterAuthorization)
@@ -90,6 +92,7 @@ final class GPT20XDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         workspaceWindow.restoreMissingPortraits()
         // AppKit attaches the status button to its window after finishing launch.
         DispatchQueue.main.async { [weak self] in
+            guard !launchedAtLogin else { return }
             self?.openPanel()
             self?.workspaceWindow.requestInitialAccess()
         }

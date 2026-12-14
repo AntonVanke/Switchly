@@ -77,6 +77,7 @@ final class WebSignInObserver {
     private weak var webView: WKWebView?
     private let onChange: (WebSignInStatus) -> Void
     var onConfirmed: ((WebSignInStatus) -> Void)?
+    var checkingBilling = false
     private var evidence: WebSignInEvidence
     private var active = false
     private var polling: Task<Void, Never>?
@@ -147,7 +148,9 @@ final class WebSignInObserver {
             arguments: ["host": url.host ?? "", "path": path.isEmpty ? "/" : path],
             in: nil, contentWorld: .defaultClient)
         guard active, pageRevision == revision, !Task.isCancelled, webView.url == url, let value = raw as? String else { return }
-        let routeEvidence = signal == .guest && value != "loginForm" ? nil : signal
+        // An expired settings session can land on a login route without a form.
+        // The guest signal still needs two stable samples.
+        let routeEvidence = signal == .guest && value != "loginForm" && !checkingBilling ? nil : signal
         apply(WebSignInSignal(rawValue: value) ?? routeEvidence)
     }
 

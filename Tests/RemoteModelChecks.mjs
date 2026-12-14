@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {composerModel,modelDepths,confirmedSelection} from '../Remote/web/src/modelOptions.ts'
+import {composerModel,modelDepths,confirmedSelection,preselectModel,canApplyModel} from '../Remote/web/src/modelOptions.ts'
 
 const model='gpt-6.3-astra'
 const depths=['low','medium','high','xhigh','max']
@@ -43,3 +43,20 @@ for(const selection of [undefined,desktop,{...draft,source:'recent'},{...draft,s
   assert.throws(()=>confirmedSelection(draft,{selection}),/核实/)
 }
 console.log('Live composer, current turn, pending choice and verified Mac confirmations passed')
+
+const available={modelSwitch:true,models:[current]}
+const preset=preselectModel(draft,{model,depth:'persistent'})
+assert.deepEqual(preset,{model,depth:'persistent',fast:false})
+assert.deepEqual(preselectModel(preset,{model:'other'}),{model:'other',depth:undefined,fast:undefined})
+assert.ok(canApplyModel(available,desktop,false,preset))
+for(const [config,ref,active,choice] of [
+  [available,undefined,false,preset],
+  [available,{...desktop,source:'recent'},false,preset],
+  [available,{...desktop,source:'desktop'},false,preset],
+  [available,desktop,true,preset],
+  [available,desktop,false,desktop],
+  [{...available,modelSwitch:false},desktop,false,preset],
+  [{...available,models:[standard]},desktop,false,preset],
+  [available,desktop,false,{...preset,depth:'disabled'}]
+])assert.equal(canApplyModel(config,ref,active,choice),false)
+console.log('Phone presets and desktop selection scope passed')

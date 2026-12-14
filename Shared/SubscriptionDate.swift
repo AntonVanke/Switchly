@@ -46,3 +46,19 @@ struct BillingPeriod: Codable, Equatable, Sendable {
     let plan: String
     let day: SubscriptionDateRecord
 }
+
+enum BillingStatus: String, Codable, Sendable {
+    case pending, checking, login, offline, restricted, mismatch, unconfirmed
+
+    var message: String {
+        switch self {
+        case .pending: "待核对账单"
+        case .checking: "正在核对账单"
+        case .login: "需登录网页版"
+        case .offline: "账单连接失败"
+        case .restricted: "账单访问受限"
+        case .mismatch: "网页账号不符"
+        case .unconfirmed: "未获取到日期"
+        }
+    }
+}

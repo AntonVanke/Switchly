@@ -379,6 +379,8 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
         settingsModel.rename = { BrowserSession.write(WorkspaceReply(kind: "remoteRename", remoteDevice: $0, deviceName: $1)) }
         settingsModel.setDesktopTasks = { BrowserSession.write(WorkspaceReply(kind: "remoteTasks", desktopTasksEnabled: $0)) }
         settingsModel.setDesktopAnswers = { BrowserSession.write(WorkspaceReply(kind: "remoteAnswers", desktopAnswersEnabled: $0)) }
+        settingsModel.setLoginItem = { BrowserSession.write(WorkspaceReply(kind: "setLoginItem", loginItemEnabled: $0)) }
+        settingsModel.showLoginItems = { BrowserSession.write(WorkspaceReply(kind: "showLoginItems")) }
         settingsModel.checkForUpdates = { BrowserSession.write(WorkspaceReply(kind: "checkForUpdates")) }
         settingsModel.installUpdate = { BrowserSession.write(WorkspaceReply(kind: "installUpdate")) }
         settingsModel.showAccessibility = { BrowserSession.write(WorkspaceReply(kind: "showAccessibility")) }
@@ -497,6 +499,7 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
             if let busy = command.settingsBusy { settingsModel.busy = busy }
             if let update = command.update { settingsModel.update = update }
             if let remote = command.remote { settingsModel.remote = remote }
+            if let loginItem = command.loginItem { settingsModel.loginItem = loginItem }
             settingsModel.removalNotice = command.removalNotice
         case "snapshot":
             var update = command.snapshot
@@ -511,6 +514,12 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
                accounts.first(where: \.current)?.id != list.first(where: \.current)?.id ||
                 !list.contains(where: { expanded.matches($0) && settingsModel.displayName(for: $0) == expanded.title }) {
                 verifier.collapse()
+            }
+            // The separate billing check can discover an expired session while this window stays open.
+            for entry in list where entry.status.requiresLogin {
+                if let profile = entry.profile, accounts.first(where: { $0.profile == profile })?.status == .signedIn {
+                    observedStatuses[profile] = entry.status
+                }
             }
             accounts = list
             settingsModel.accounts = list
@@ -825,6 +834,7 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     @objc private func showSettingsFromMenu() {
+        BrowserSession.write(WorkspaceReply(kind: "refreshLoginItem"))
         showPage(.settings, contentView: settingsPage)
     }
 
@@ -1341,7 +1351,10 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) { otpFill.refresh() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        otpFill.refresh()
+        if regularPage == .settings { BrowserSession.write(WorkspaceReply(kind: "refreshLoginItem")) }
+    }
     func applicationDidResignActive(_ notification: Notification) {
         otpFill.stop()
         verifier.collapse()

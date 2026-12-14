@@ -56,6 +56,8 @@ final class AppModel: ObservableObject {
     private let loginLinks: LoginLinkServices
     private let webBrowser: any AccountWebBrowsing
     var checkBilling: ((_ manual: Bool) -> Void)?
+    var billingLoginChanged: ((UUID) -> Void)?
+    private var billingProgress: [UUID: BillingStatus] = [:]
     var presentWebsite: ((UUID, Int, URL, Bool) throws -> Void)?
     weak var authorizationWindow: (any WorkspaceAuthorizationPresenting)?
     private static let website = URL(string: "https://chatgpt.com/")!
@@ -287,6 +289,10 @@ final class AppModel: ObservableObject {
             let historical = id != currentSlot && !authorized
             if historical { record.signedIn = true }
             var row = Self.present(id: id, record: record)
+            if row.subscriptionPending, row.billingState == .pending,
+               let profile = record.browserProfileID, let progress = billingProgress[profile] {
+                row.billingState = progress
+            }
             row.pinned = state.pinnedAccounts.contains(id)
             row.hasAuthorization = authorized
             if authorized && !record.signedIn { row.state = .expired }
@@ -384,6 +390,7 @@ final class AppModel: ObservableObject {
         row.subscriptionIsRenewal = day?.kind == .renewal
         row.subscriptionPending = record.needsBillingDate(at: now) &&
             (record.subscriptionActiveUntil ?? .distantPast) < Calendar.current.startOfDay(for: now)
+        if row.subscriptionPending { row.billingState = record.billingStatus }
         row.subscriptionExpiresAt = day?.date ?? (row.subscriptionPending ? nil : record.subscriptionActiveUntil)
         row.updatedAt = record.quotaTimestamp
         if record.signedIn, record.error == nil, record.spendRestricted != true, let credits = record.resetCredits {
@@ -1025,7 +1032,11 @@ final class AppModel: ObservableObject {
     func receivedWebAvatar(_ avatar: URL?, badge: WebAvatarBadge? = nil, email: String?, profile: UUID) {
         var updated = state
         let photo = avatar.flatMap { CodexAccountSnapshot.isUsableAvatarURL($0) ? $0 : nil }
-        if updated.recordBrowserAvatar(photo, badge: badge, email: email, profile: profile) { persist(updated) }
+        if updated.recordBrowserAvatar(photo, badge: badge, email: email, profile: profile) {
+            let wasMismatch = state.accounts.values.contains { $0.browserProfileID == profile && $0.browserAppearance?.mismatched == true }
+            persist(updated)
+            if wasMismatch { billingLoginChanged?(profile) }
+        }
     }
 
     func billingProfiles(at now: Date = .now, manual: Bool) -> [UUID] {
@@ -1043,9 +1054,33 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func receivedBillingPeriod(_ period: BillingPeriod, email: String, profile: UUID) {
+    func setBillingProgress(_ status: BillingStatus?, profile: UUID) {
+        billingProgress[profile] = status
+        guard let index = slots.firstIndex(where: { state.accounts[$0.id]?.browserProfileID == profile }),
+              slots[index].subscriptionPending, let account = state.accounts[slots[index].id] else { return }
+        let next = account.billingStatus == .pending ? status ?? .pending : account.billingStatus
+        if slots[index].billingState != next { slots[index].billingState = next }
+    }
+
+    func receivedBilling(_ event: WorkspaceReply, profile: UUID) -> BillingStatus? {
+        let matches = state.accounts.filter { $0.value.browserProfileID == profile }
+        guard matches.count == 1, let (id, account) = matches.first, account.signedIn, account.webStatus == .signedIn,
+              account.subscriptionDate == nil, account.browserAppearance?.mismatched != true else { return nil }
         var updated = state
-        if updated.recordBillingPeriod(period, profile: profile, email: email) { persist(updated) }
+        if let status = event.status, status.requiresLogin {
+            if updated.recordWebStatus(status, profile: profile) { persist(updated) }
+            return .login
+        }
+        guard let period = event.billingPeriod, let email = event.email else {
+            return event.billingIssue ?? .unconfirmed
+        }
+        if updated.recordCheckedWebIdentity(email: email, profile: profile) {
+            persist(updated)
+            return .mismatch
+        }
+        guard updated.recordBillingPeriod(period, profile: profile, email: email) else { return .unconfirmed }
+        persist(updated)
+        return state.accounts[id]?.billingPeriod == period ? nil : .unconfirmed
     }
 
     var missingWebPortraits: [UUID] {
@@ -1060,7 +1095,7 @@ final class AppModel: ObservableObject {
         var updated = state
         if updated.recordWebStatus(status, profile: profile) {
             persist(updated)
-            if status == .signedIn { checkBilling?(true) }
+            billingLoginChanged?(profile)
         }
     }
 
@@ -1071,7 +1106,10 @@ final class AppModel: ObservableObject {
 
     func receivedCheckedWebIdentity(_ email: String, profile: UUID) {
         var updated = state
-        if updated.recordCheckedWebIdentity(email: email, profile: profile) { persist(updated) }
+        if updated.recordCheckedWebIdentity(email: email, profile: profile) {
+            persist(updated)
+            billingLoginChanged?(profile)
+        }
     }
 
     func prepareWebStatusesForThisMac() {

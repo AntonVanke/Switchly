@@ -116,12 +116,22 @@ struct DesktopProjects: Sendable {
     }
     var assignments = [String: String]()
     var byID = [String: Project]()
-    var roots = [String: String]()
+    private var roots = [String: Set<String>]()
 
-    mutating func add(_ project: Project) {
-        byID[project.id] = project
-        for path in project.paths where path.hasPrefix("/") && path != "/" {
-            roots[Self.normalized(path)] = project.id
+    private mutating func add(id: String, name: String, paths: [String]) {
+        guard !id.isEmpty, byID[id] == nil else { return }
+        var seen = Set<String>()
+        let paths = paths.filter { $0.hasPrefix("/") }.map(Self.normalized)
+            .filter { $0 != "/" && seen.insert($0).inserted }
+        // A migrated project may still be listed under its legacy ID without an explicit alias.
+        if let first = paths.first, let ids = roots[first],
+           let match = ids.compactMap({ byID[$0] }).first(where: { $0.name == name && Set($0.paths) == seen }) {
+            byID[id] = match
+            return
+        }
+        byID[id] = Project(id: id, name: name, paths: paths)
+        for path in paths {
+            roots[path, default: []].insert(id)
         }
     }
 
@@ -136,19 +146,21 @@ struct DesktopProjects: Sendable {
             """) {
             settings[row[0]] = (try? JSONSerialization.jsonObject(with: Data(row[1].utf8))) as? [String: Any]
         }
-        for row in db.rows("state_5.sqlite", """
+        let rows = db.rows("state_5.sqlite", """
             SELECT p.id,p.name,r.path FROM projects p LEFT JOIN project_roots r ON r.project_id=p.id
-            ORDER BY p.position,r.position
-            """) {
-            let paths = (byID[row[0]]?.paths ?? []) + (row[2].isEmpty ? [] : [row[2]])
-            add(Project(id: row[0], name: row[1], paths: paths))
+            ORDER BY p.position,p.id,r.position
+            """)
+        let grouped = Dictionary(grouping: rows) { $0[0] }
+        for row in rows where byID[row[0]] == nil {
+            add(id: row[0], name: row[1], paths: grouped[row[0]]?.map { $0[2] } ?? [])
         }
         let aliases = settings["app-server-project-id-by-legacy-project-id-by-host"]?["local"] as? [String: String] ?? [:]
-        for (legacy, entry) in settings["local-projects"] ?? [:] {
+        for (legacy, entry) in (settings["local-projects"] ?? [:]).sorted(by: { $0.key < $1.key }) {
             guard let p = entry as? [String: Any], let name = p["name"] as? String else { continue }
-            let project = Project(id: aliases[legacy] ?? legacy, name: name, paths: p["rootPaths"] as? [String] ?? [])
-            add(project)
-            byID[legacy] = project
+            add(id: aliases[legacy] ?? legacy, name: name, paths: p["rootPaths"] as? [String] ?? [])
+        }
+        for (legacy, id) in aliases where byID[legacy] == nil {
+            byID[legacy] = byID[id]
         }
         for (thread, entry) in settings["thread-project-assignments"] ?? [:] {
             if let host = settings["thread-project-membership-host-ids"]?[thread] as? String, host != "local" { continue }
@@ -162,6 +174,17 @@ struct DesktopProjects: Sendable {
         }
     }
 
+    private func uniqueRoot(_ path: String) -> Project? {
+        guard let ids = roots[path], ids.count == 1, let id = ids.first else { return nil }
+        return byID[id]
+    }
+
+    func newChatProject(at directory: String) -> Project? {
+        guard directory.hasPrefix("/"), let project = uniqueRoot(Self.normalized(directory)), !project.name.isEmpty,
+              !byID.values.contains(where: { $0.name == project.name && $0.id != project.id }) else { return nil }
+        return project
+    }
+
     func project(_ thread: String, id: String?, directory: String) -> Project? {
         if let assignment = assignments[thread] {
             if assignment.isEmpty { return nil }
@@ -171,7 +194,7 @@ struct DesktopProjects: Sendable {
         guard directory.hasPrefix("/") else { return nil }
         var path = Self.normalized(directory)
         while path.count > 1 {
-            if let root = roots[path] { return byID[root] }
+            if roots[path] != nil { return uniqueRoot(path) }
             path = (path as NSString).deletingLastPathComponent
         }
         return nil
@@ -574,7 +597,8 @@ extension DesktopProjects {
                 scope).first?.first,
               let json = try? JSONSerialization.jsonObject(with: Data(route.utf8), options: .fragmentsAllowed),
               let path = (json as? String) ?? (json as? [String: Any])?["route"] as? String,
-              let url = URLComponents(string: path), url.host == nil, url.scheme == nil,
+              let url = URLComponents(string: path), url.host == nil, url.scheme == nil, url.fragment == nil,
+              url.path.hasPrefix("/"),
               url.query == nil || url.query == "hostId=local" else { return nil }
         return url.path
     }

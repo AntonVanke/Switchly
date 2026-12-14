@@ -31,3 +31,16 @@ export function confirmedSelection(choice:Selection,reply:{selection?:DesktopSel
   }
   return actual
 }
+
+export function preselectModel(draft:Selection,choice:Selection):Selection{
+  const fast=choice.fast??(choice.model===draft.model?draft.fast:undefined)
+  return {model:choice.model,depth:choice.depth,fast}
+}
+
+export function canApplyModel(config:Options|undefined,desktop:DesktopSelection|undefined,inTurn:boolean,draft:Selection){
+  if(inTurn||!config?.modelSwitch||desktop?.source!=='composer'||!draft.model)return false
+  const model=config.models.find(m=>m.id===draft.model)
+  if(!model||draft.depth&&!modelDepths(model).includes(draft.depth)||draft.fast!=null&&!model.fast)return false
+  return desktop.model!==draft.model||draft.depth!=null&&desktop.depth!==draft.depth||
+    draft.fast!=null&&desktop.fast!==draft.fast
+}

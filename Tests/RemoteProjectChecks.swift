@@ -1,0 +1,87 @@
+import Foundation
+import SQLite3
+
+@main
+struct RemoteProjectChecks {
+    static func main() throws {
+        let physical = realpath(FileManager.default.temporaryDirectory.path, nil)!
+        defer { free(physical) }
+        let home = URL(fileURLWithPath: String(cString: physical)).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: home) }
+        func execute(_ file: String, _ sql: String) {
+            var db: OpaquePointer?
+            precondition(sqlite3_open(home.appendingPathComponent(file).path, &db) == SQLITE_OK)
+            defer { sqlite3_close(db) }
+            precondition(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        }
+        let state = "state_5.sqlite"
+        execute(state, """
+            CREATE TABLE projects(id,name,position);
+            CREATE TABLE project_roots(project_id,path,position);
+            INSERT INTO projects VALUES ('current','GPT20X',0), ('nested','Docs',1), ('multi','Multi',2);
+            INSERT INTO project_roots VALUES ('current','/dev/GPT20X',0), ('nested','/dev/GPT20X/docs',0),
+                ('multi','/dev/tools',0), ('multi','/dev/more',1);
+            """)
+        execute(DesktopIndex.settings, """
+            CREATE TABLE settings(scope,key,value);
+            INSERT INTO settings VALUES ('global','local-projects','{
+              "old":{"name":"GPT20X","rootPaths":["/dev/./tmp/../GPT20X//"]},
+              "alias":{"name":"Earlier title","rootPaths":["/old/location"]},
+              "many":{"name":"Multi","rootPaths":["/dev/more/","/dev/tools","/dev/more"]},
+              "legacy":{"name":"Local","rootPaths":["/dev/local"]}
+            }');
+            INSERT INTO settings VALUES ('global','app-server-project-id-by-legacy-project-id-by-host',
+              '{"local":{"alias":"current","former":"current"}}');
+            INSERT INTO settings VALUES ('global','thread-project-assignments',
+              '{"moved":{"projectId":"old"},"pinned":{"projectId":"alias"},"none":null}');
+            """)
+        let projects = DesktopProjects(home: home)
+        let match = projects.newChatProject(at: "/dev//folder/../GPT20X/")
+        precondition(match?.id == "current" && match?.paths == ["/dev/GPT20X"])
+        for id in ["old", "current", "alias", "former"] {
+            precondition(projects.project("thread", id: id, directory: "/dev/local")?.id == "current")
+        }
+        for thread in ["moved", "pinned"] {
+            precondition(projects.project(thread, id: "legacy", directory: "/dev/local")?.id == "current")
+        }
+        precondition(projects.project("none", id: "current", directory: "/dev/GPT20X") == nil)
+        precondition(projects.project("other", id: nil, directory: "/dev/GPT20X/docs/chapter")?.id == "nested")
+        precondition(projects.newChatProject(at: "/dev/local")?.id == "legacy")
+        precondition(projects.newChatProject(at: "/dev/tools")?.paths == ["/dev/tools","/dev/more"])
+        for directory in ["/", "", "dev/GPT20X", "/dev/GPT20X/child", "/old/location"] {
+            precondition(projects.newChatProject(at: directory) == nil)
+        }
+        execute(state, """
+            INSERT INTO projects VALUES ('different','GPT20X',3), ('partial','Multi',4), ('shared','Shared',5);
+            INSERT INTO project_roots VALUES ('different','/work/GPT20X',0), ('partial','/dev/tools',0),
+                ('shared','/dev/GPT20X/docs',0);
+            """)
+        let conflict = DesktopProjects(home: home)
+        for directory in ["/dev/GPT20X", "/work/GPT20X", "/dev/tools", "/dev/more", "/dev/GPT20X/docs"] {
+            precondition(conflict.newChatProject(at: directory) == nil)
+        }
+        precondition(conflict.project("moved", id: nil, directory: "/work/GPT20X")?.id == "current")
+        precondition(conflict.project("other", id: nil, directory: "/dev/GPT20X/docs/chapter") == nil)
+        execute(DesktopIndex.settings, """
+            INSERT INTO settings VALUES ('electron-owner-atoms:previous','desktop-last-route-v1','"/"');
+            """)
+        precondition(DesktopProjects.route(home: home) == nil)
+        execute(DesktopIndex.settings, """
+            INSERT INTO settings VALUES ('global','electron-renderer-content-owner','"owner"');
+            """)
+        precondition(DesktopProjects.route(home: home) == nil)
+        for path in ["", "new", "/?hostId=remote", "/#/local/other", "https://example.org/new", "//remote/new", "/new?x=y"] {
+            execute(DesktopIndex.settings, """
+                DELETE FROM settings WHERE scope='electron-owner-atoms:owner';
+                INSERT INTO settings VALUES ('electron-owner-atoms:owner','desktop-last-route-v1','"\(path)"');
+                """)
+            precondition(DesktopProjects.route(home: home) == nil)
+        }
+        execute(DesktopIndex.settings, """
+            UPDATE settings SET value='{"route":"/new?hostId=local"}' WHERE scope='electron-owner-atoms:owner'
+            """)
+        precondition(DesktopProjects.route(home: home) == "/new")
+        print("Local project migration, normalized roots, aliases, ambiguous projects and owner routes passed")
+    }
+}

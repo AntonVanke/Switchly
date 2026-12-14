@@ -26,18 +26,22 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
     private lazy var dashboard = model.makeUsageDashboard()
     private let executable: URL
     private let defaults: UserDefaults
+    private(set) lazy var loginItem = LoginItemController(defaults: defaults)
     private struct SettingsState: Equatable {
         let preferences: WorkspaceSettingsPreferences
         let busy: Bool
         let removalNotice: String?
         let update: UpdateState
         let remote: RemoteSettingsState
+        let loginItem: LoginItemState
     }
     private var lastSettings: SettingsState?
     private var connection: WorkspaceConnection?
     private var billingCheck: WorkspaceConnection?
-    private var billingAttempts: [UUID: Date] = [:]
+    private var billingAttempts: [UUID: BillingAttempt] = [:]
     private var checkingBilling = Set<UUID>()
+    private var billingAfterLogin = Set<UUID>()
+    private var billingResume: AnyCancellable?
     private var portraitRecovery: WorkspaceConnection?
     private var attemptedPortraits = Set<UUID>()
     private var observers = Set<AnyCancellable>()
@@ -55,6 +59,17 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         self.executable = executable
         model.remote.onChange = { [weak self] in self?.updateSettings() }
         model.checkBilling = { [weak self] manual in self?.checkBilling(manual: manual) }
+        model.billingLoginChanged = { [weak self] profile in
+            guard let self else { return }
+            if checkingBilling.remove(profile) != nil, checkingBilling.isEmpty {
+                billingCheck?.close()
+                billingCheck = nil
+            }
+            billingAttempts[profile] = nil
+            self.model.setBillingProgress(nil, profile: profile)
+            billingAfterLogin.insert(profile)
+            checkBilling(manual: false, afterLogin: true)
+        }
     }
 
     func requestInitialAccess(trusted: () -> Bool = { AXIsProcessTrusted() }, prompt: () -> Void = {
@@ -76,10 +91,13 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
     func showStats() throws { try present(WorkspaceDisplayCommand(kind: "stats")) }
 
     func retireWebsite(profile: UUID) {
+        billingAttempts[profile] = nil
+        billingAfterLogin.remove(profile)
+        model.setBillingProgress(nil, profile: profile)
         if checkingBilling.contains(profile) {
             billingCheck?.close()
             billingCheck = nil
-            for profile in checkingBilling { billingAttempts[profile] = nil }
+            for pending in checkingBilling { model.setBillingProgress(nil, profile: pending) }
             checkingBilling.removeAll()
         }
         if portraitRecovery != nil, attemptedPortraits.contains(profile) {
@@ -91,28 +109,45 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         if connection != nil { updateAccounts() }
     }
 
-    private func checkBilling(manual: Bool) {
+    private func finishBilling(_ profile: UUID, issue: BillingStatus?) {
+        billingAttempts[profile] = BillingAttempt(issue: issue, previous: billingAttempts[profile])
+        model.setBillingProgress(issue, profile: profile)
+    }
+
+    private func checkBilling(manual: Bool, afterLogin: Bool = false) {
         guard billingCheck == nil, authorizations.isEmpty else { return }
+        if afterLogin && billingAfterLogin.isEmpty { return }
+        if model.busy {
+            if !billingAfterLogin.isEmpty {
+                billingResume = model.$busy.first(where: { !$0 }).receive(on: RunLoop.main).sink { [weak self] _ in
+                    self?.checkBilling(manual: false, afterLogin: true)
+                }
+            }
+            return
+        }
         let now = Date()
         let profiles = model.billingProfiles(at: now, manual: manual).filter { profile in
-            now.timeIntervalSince(billingAttempts[profile] ?? .distantPast) >= (manual ? 60 : 6 * 3600)
+            (!afterLogin || billingAfterLogin.contains(profile)) && (billingAttempts[profile]?.canRetry(at: now, manual: manual) ?? true)
         }
+        billingAfterLogin.removeAll()
         guard !profiles.isEmpty else { return }
         let args = ["--check-billing"] + profiles.map(\.uuidString)
         billingCheck = try? WorkspaceConnection(executable: executable, arguments: args, onReply: { [weak self] process, event in
             guard let self, billingCheck?.process === process, event.kind == "billing",
-                  let profile = event.profile, checkingBilling.contains(profile), let email = event.email,
-                  let period = event.billingPeriod else { return }
-            model.receivedBillingPeriod(period, email: email, profile: profile)
+                  let profile = event.profile, checkingBilling.remove(profile) != nil else { return }
+            finishBilling(profile, issue: model.receivedBilling(event, profile: profile))
         }, onExit: { [weak self] process in
             guard let self, billingCheck?.process === process else { return }
             billingCheck = nil
+            for profile in checkingBilling { finishBilling(profile, issue: .unconfirmed) }
             checkingBilling.removeAll()
-            checkBilling(manual: false)
+            checkBilling(manual: false, afterLogin: true)
         })
         if billingCheck != nil {
             checkingBilling = Set(profiles)
-            for profile in profiles { billingAttempts[profile] = now }
+            for profile in profiles { model.setBillingProgress(.checking, profile: profile) }
+        } else {
+            for profile in profiles { finishBilling(profile, issue: .unconfirmed) }
         }
     }
 
@@ -230,6 +265,14 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
             if let enabled = event.desktopTasksEnabled { model.remote.setDesktopTasks(enabled) }
         case "remoteAnswers":
             if let enabled = event.desktopAnswersEnabled { model.remote.setDesktopAnswers(enabled) }
+        case "setLoginItem":
+            if let enabled = event.loginItemEnabled { loginItem.setEnabled(enabled) }
+            updateSettings()
+        case "refreshLoginItem":
+            loginItem.refresh()
+            updateSettings()
+        case "showLoginItems":
+            loginItem.openSettings()
         case "verificationBackup":
             guard let request = event.backup, let channel = connection else { return }
             model.handleVerificationBackup(request, showingOwnerCheck: { [weak self, weak channel] showing in
@@ -312,17 +355,18 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
         guard let auth = authorizations.removeValue(forKey: flow) else { return }
         if let action = auth.onRelease { action() }
         else { model.cancelWorkspaceAuthorization(flow: flow) }
+        checkBilling(manual: false, afterLogin: true)
     }
 
     private func updateSettings() {
         guard let connection else { return }
         let state = SettingsState(preferences: WorkspaceSettingsPreferences(defaults: defaults),
                                   busy: model.busy, removalNotice: model.removalNotice, update: model.updater.state,
-                                  remote: model.remote.settingsState())
+                                  remote: model.remote.settingsState(), loginItem: loginItem.state)
         guard state != lastSettings else { return }
         connection.send(WorkspaceDisplayCommand(kind: "settingsState", preferences: state.preferences,
                                                settingsBusy: state.busy, removalNotice: state.removalNotice,
-                                               update: state.update, remote: state.remote))
+                                               update: state.update, remote: state.remote, loginItem: state.loginItem))
         lastSettings = state
     }
 

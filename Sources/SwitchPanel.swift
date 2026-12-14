@@ -42,6 +42,7 @@ struct PanelSlot: Identifiable, Equatable {
     var subscriptionExpiryIsManual = false
     var subscriptionIsRenewal = false
     var subscriptionPending = false
+    var billingState: BillingStatus = .pending
     var plan: String? = nil
     var updatedAt: Date? = nil
     var resetCredits: CodexResetCredits?
@@ -458,7 +459,7 @@ struct SwitchPanel: View {
                 activate: { activate(slot.id) },
                 saveExpiry: { date, renewal in model.setManualExpiry(date, for: slot.id, renewal: renewal) },
                 authorize: { model.authorizeAccount(slot.id, using: $0) },
-                openWebsite: { model.openAccountWebsite(slot.id) },
+                openWebsite: { model.openAccountWebsite(slot.id, login: slot.subscriptionPending && slot.billingState == .login) },
                 switchAccount: { model.switchAccount(slot.id, waitForTask: $0) }
             )
             .contextMenu {
@@ -679,7 +680,7 @@ private struct AccountRow: View {
             parts.append("\(value.window)剩余 \(value.remaining)%")
             if let reset = value.reset { parts.append("重置于 " + SwitchPanel.monthDayTime(reset)) }
         }
-        parts.append(slot.subscriptionTitle(on: .now) + "，" + (slot.subscriptionDay ?? "未提供"))
+        parts.append(slot.subscriptionTitle(on: .now) + "，" + (slot.subscriptionDay ?? (slot.subscriptionPending ? slot.billingState.message : "未提供")))
         return parts.joined(separator: "，")
     }
 
@@ -757,7 +758,7 @@ private struct AccountRow: View {
             .lineLimit(1)
         } else {
             HStack(spacing: 8) {
-                Button("打开网页版", action: openWebsite)
+                Button(slot.subscriptionPending && slot.billingState == .login ? "登录网页版" : "打开网页版", action: openWebsite)
                 LoginMenu(title: authorized || slot.authorizationExpired ? "重新授权…" : "授权此账号…",
                           symbol: "person.badge.key", browsers: browsers, use: authorize)
                 if !current && authorized {
@@ -794,8 +795,10 @@ private struct AccountRow: View {
             }
             .help(slot.subscriptionTitle(on: .now) + " " + day + (slot.subscriptionExpiryIsManual ? "（手动）" : ""))
         } else if slot.subscriptionPending {
-            Text("待核对").font(.callout).foregroundStyle(.secondary)
-                .help(slot.webStatus == .signedIn ? "刷新账号以核对本期账单" : "登录该账号的网页版以核对本期账单")
+            Text(slot.billingState.message).font(.callout)
+                .foregroundStyle(slot.billingState == .login || slot.billingState == .mismatch ? Color.orange : .secondary)
+                .lineLimit(1).minimumScaleFactor(0.9)
+                .help(slot.billingState == .login || slot.billingState == .mismatch ? "登录该账号的网页版以核对本期账单" : "刷新账号以重新核对本期账单")
         } else {
             Text("—").foregroundStyle(.secondary).help("未提供订阅日期")
         }
@@ -821,7 +824,7 @@ private struct AccountDetails: View {
                             editButton("手动", icon: "pencil")
                         } else { editButton("编辑", icon: "pencil") }
                     } else {
-                        Text(slot.subscriptionPending ? (slot.webStatus == .signedIn ? "待核对账单" : "需登录网页版") : "未提供")
+                        Text(slot.subscriptionPending ? slot.billingState.message : "未提供")
                             .foregroundStyle(.secondary)
                         editButton("填写日期", icon: "calendar.badge.plus").gridCellColumns(2)
                     }

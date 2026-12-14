@@ -13,6 +13,7 @@ final class BackgroundWebCheck: NSObject, WKNavigationDelegate {
     private var portraitRead: Task<Void, Never>?
     var onPortrait: ((WebProfilePortrait) -> Void)?
     var onBilling: ((String, BillingPeriod) -> Void)?
+    private(set) var billingIssue: BillingStatus = .unconfirmed
     var onAccountEmail: ((String) -> Void)?
     var onIssue: ((_ reason: String, _ transient: Bool) -> Void)?
 
@@ -34,6 +35,7 @@ final class BackgroundWebCheck: NSObject, WKNavigationDelegate {
         web.navigationDelegate = self
         webView = web
         let observation = WebSignInObserver(webView: web, initial: initial) { _ in }
+        observation.checkingBilling = onBilling != nil
         observation.onConfirmed = { [weak self] status in self?.confirmed(status) }
         observer = observation
         observation.activate()
@@ -41,7 +43,7 @@ final class BackgroundWebCheck: NSObject, WKNavigationDelegate {
             do { try await Task.sleep(for: timeout) } catch { return }
             guard let self else { return }
             let reason = webView?.isLoading == true ? "网页加载超时" : "未识别网页登录状态"
-            finish(nil, issue: reason, transient: true)
+            finish(nil, issue: reason, transient: true, billing: webView?.isLoading == true ? .offline : .unconfirmed)
         }
         loadPage(web)
     }
@@ -65,7 +67,8 @@ final class BackgroundWebCheck: NSObject, WKNavigationDelegate {
             portraitRead = Task { [weak self] in
                 let result = await ChatGPTBilling.read(from: webView)
                 guard !Task.isCancelled, let self, self.result != nil else { return }
-                if let result { onBilling(result.0, result.1) }
+                guard let result else { portraitRead = nil; return }
+                onBilling(result.0, result.1)
                 finish(status)
             }
             return
@@ -137,8 +140,10 @@ final class BackgroundWebCheck: NSObject, WKNavigationDelegate {
         return nil
     }
 
-    private func finish(_ status: WebSignInStatus?, issue: String? = nil, transient: Bool = false) {
+    private func finish(_ status: WebSignInStatus?, issue: String? = nil, transient: Bool = false,
+                        billing: BillingStatus = .unconfirmed) {
         let callback = result
+        billingIssue = status?.requiresLogin == true ? .login : billing
         if let issue { onIssue?(issue, transient) }
         cancel()
         callback?(status)
@@ -161,10 +166,13 @@ final class BackgroundWebCheck: NSObject, WKNavigationDelegate {
            let response = navigationResponse.response as? HTTPURLResponse, response.statusCode >= 400 {
             decisionHandler(.cancel)
             if response.statusCode == 401, let url = response.url, WebSignInEvidence.accepts(url),
-               url.host == "chatgpt.com", url.path == "/settings/account" || WebSignInEvidence.navigation(url, statusCode: 401) == .unauthorized {
+               url.host == "chatgpt.com", url.path == "/settings/account" || url.path == "/settings/billing" ||
+               WebSignInEvidence.navigation(url, statusCode: 401) == .unauthorized {
                 finish(initial == .signedIn ? .expired : .signedOut)
             } else {
-                finish(nil, issue: response.statusCode == 403 ? "网页访问受限（403）" : "网页请求失败（\(response.statusCode)）")
+                let code = response.statusCode
+                let billing: BillingStatus = [403, 429].contains(code) ? .restricted : (code >= 500 || code == 408 ? .offline : .unconfirmed)
+                finish(nil, issue: code == 403 ? "网页访问受限（403）" : "网页请求失败（\(code)）", billing: billing)
             }
             return
         }
@@ -189,7 +197,7 @@ final class BackgroundWebCheck: NSObject, WKNavigationDelegate {
         let transient = error.domain == NSURLErrorDomain &&
             [NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost,
              NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed, NSURLErrorNotConnectedToInternet].contains(error.code)
-        finish(nil, issue: issue, transient: transient)
+        finish(nil, issue: issue, transient: transient, billing: transient ? .offline : .unconfirmed)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { finish(nil, issue: "网页进程已停止") }

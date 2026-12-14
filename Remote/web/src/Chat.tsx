@@ -18,7 +18,7 @@ import {DeliveryStatus,MessageQueue} from './SendControls'
 import {StructuredText} from './StructuredText'
 import {IconButton, Problem, Row, Sheet, errorText} from './ui'
 
-import {confirmedSelection,type Selection as ModelChoice} from './modelOptions'
+import {canApplyModel,confirmedSelection,preselectModel,type Selection as ModelChoice} from './modelOptions'
 import {ModelChooser,modelLabel,composerModel} from './ModelChooser'
 import {PhotoEditor,photoTypes,useFileURL} from './PhotoEditor'
 import {PhotoPicker,Screenshot,useScreenshot} from './PhotoPicker'
@@ -174,29 +174,35 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const needsReply=ready&&phase==='waiting'&&!reason&&!error&&!draft.outgoing
   const models=options.value?.models||[]
   const inTurn=active||phase==='waiting'
-  const desktop=options.value?.selection
+  const desktop=online&&!options.error?options.value?.selection:undefined
   const current=composerModel(draft,task,models,inTurn,desktop)
   const chosen=models.find(m=>m.id===current.model)
   const modelName=chosen?.name||current.model
   const nextChoice=inTurn&&draft.model?composerModel(draft,task,models,false):current
   const nextModel=models.find(m=>m.id===nextChoice.model)
-  const macChoice=desktop&&modelLabel(models.find(m=>m.id===desktop.model)?.name||desktop.model)
-  const source=inTurn?'本轮':draft.model?'下次发送':desktop?.source==='recent'?'最近使用':
-    desktop?'Mac 当前':current.model?'上次使用':''
+  const source=inTurn?'本轮':desktop?.source==='recent'?'最近使用':desktop?.source==='desktop'?'Mac 窗口':
+    desktop?'Mac 当前':task?.model?'上次使用':''
+  const reference=inTurn?task:desktop??task
+  const referenceLabel=reference?.model&&modelLabel(models.find(m=>m.id===reference.model)?.name||reference.model)
+  const canApply=(!threadId||!!actions)&&canApplyModel(options.value,desktop,inTurn,draft)
   const catalog=useQuery<Options>('options',online&&(sheet==='add'||sheet==='commands'||!!draft.tool),0,45000,threadId,cwd)
   const tool=catalog.value?.tools?.find(t=>t.id===draft.tool)?.name||draft.toolName||draft.tool?.replace(/^\w+:\/\//,'')
   const quick=()=>setSheet('commands')
   const patch=(d:Partial<Draft>)=>change(prev=>({...prev,...d}))
-  const inheritModel=()=>patch({model:undefined,depth:undefined,fast:undefined})
-  const switchModel=async(choice:ModelChoice)=>{
-    const config=options.value
-    if(working||!online||!choice.model||!config||draft.outgoing)return
+  const inheritModel=()=>{
     setSwitchError('')
-    const pending={...choice,fast:choice.fast??(choice.model===draft.model?draft.fast:undefined)}
-    if(inTurn||!config.modelSwitch){
-      patch(pending)
-      return
-    }
+    patch({model:undefined,depth:undefined,fast:undefined})
+  }
+  const switchModel=(choice:ModelChoice)=>{
+    if(working||!online||!choice.model||!options.value||draft.outgoing)return
+    setSwitchError('')
+    patch(preselectModel(draft,choice))
+  }
+  const applyModel=async()=>{
+    const config=options.value
+    if(!canApply||!config||working||!online||draft.outgoing)return
+    const pending={model:draft.model,depth:draft.depth,fast:draft.fast}
+    setSwitchError('')
     setSwitching(true)
     try{
       const result=await client.request('setModel',{
@@ -207,7 +213,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       if(selection){
         options.accept({...config,selection})
         inheritModel()
-      }else patch(pending)
+      }else setSwitchError('Mac 未切换，已保留手机预选')
     }catch(e){
       if(mounted.current)setSwitchError(errorText(e))
     }finally{
@@ -561,6 +567,8 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
             </div>}
             <div className="grow"/>
             <button className="model" onClick={()=>setSheet('model')} disabled={working} aria-label="模型、速度和思考深度">
+              {!switching&&!inTurn&&(draft.model?<small>预选</small>:
+                (desktop?.source==='recent'||!desktop&&current.model)&&<small>上次</small>)}
               <span className="txt">{switching?'正在切换…':modelName?modelLabel(modelName):options.busy?'正在同步…':'模型与思考'}</span>
               {!switching&&modelName&&current.fast&&<Zap/>}{!switching&&current.depth&&<i>{normalizeDepth(current.depth)}</i>}<ChevronDown/>
             </button>
@@ -580,32 +588,37 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
         setEditor(undefined)
       }}/>}
     {(sheet==='add'||sheet==='commands')&&<ToolMenu commands={sheet==='commands'} draft={draft} patch={patch} close={close}
-      catalog={catalog} active={active} model={modelName} fast={current?.fast} canFast={chosen?.fast} threadId={threadId}
+      catalog={catalog} active={active} model={nextModel?.name||modelName} fast={nextChoice.fast} canFast={nextModel?.fast} threadId={threadId}
       action={key=>{
         if(key==='files')pick('')
         else if(key==='draw'){close();void newSketch().then(file=>setEditor({file})).catch(e=>setError(errorText(e)))}
         else if(key==='activity')showActivity()
         else if(key==='usage'){close();usage()}
-        else if(key==='fast'){void switchModel({model:chosen?.id,fast:!current.fast,depth:current.depth});close()}
+        else if(key==='fast'){switchModel({model:nextModel?.id,fast:!nextChoice.fast,depth:nextChoice.depth});close()}
         else setSheet(key)
       }}/>}
     {sheet==='goal'&&<GoalMenu threadId={threadId} close={close}/>}
     {sheet==='model'&&<Sheet title="模型与思考" close={close}>
-      {modelName&&<div className="modelSource" aria-live="polite">
-        <span>{switching?'正在切换…':source}</span>
-        <strong>{modelLabel(modelName)}{current.depth&&' · '+normalizeDepth(current.depth)}</strong>
-        {draft.model&&!inTurn&&<button className="link" disabled={switching} onClick={inheritModel}>跟随 Mac</button>}
+      {referenceLabel&&<div className="modelSource" aria-live="polite">
+        <span>{source}</span>
+        <strong>{referenceLabel}{reference?.depth&&' · '+normalizeDepth(reference.depth)}{reference?.fast&&' · 快速'}</strong>
       </div>}
-      {draft.model&&!inTurn&&desktop&&<div className="modelSource">
-        <span>{desktop.source==='recent'?'最近使用':'Mac 当前'}</span>
-        <strong>{macChoice}{desktop.depth&&' · '+normalizeDepth(desktop.depth)}</strong>
+      {draft.model&&<div className="modelSource preselected" aria-live="polite">
+        <span>手机预选</span>
+        <strong>{modelLabel(nextModel?.name||draft.model)}{nextChoice.depth&&' · '+normalizeDepth(nextChoice.depth)}{nextChoice.fast&&' · 快速'}</strong>
+        <button className="link" disabled={working||!!draft.outgoing} onClick={inheritModel}>取消预选</button>
       </div>}
-      {inTurn&&<div className="details">跟随和引导沿用本轮设置。下方选择用于下一轮。{draft.model&&<button className="link" onClick={inheritModel}>取消预选</button>}</div>}
+      {inTurn?<div className="details">跟随和引导沿用本轮设置。预选仅用于下一轮。</div>:
+        draft.model&&<div className="modelApply">
+          <span className="details">普通发送时会尝试切换，未确认则保留草稿。</span>
+          {canApply&&<button className="link" disabled={working||!!draft.outgoing} onClick={applyModel}>
+            {switching?'正在核对…':'应用到 Mac'}</button>}
+        </div>}
       {switchError&&<Problem message={switchError} action="重新同步" retry={()=>{setSwitchError('');void options.run()}}/>}
       {options.error&&<Problem message={options.error} retry={()=>void options.run()}/>}
       {!models.length&&!options.error&&<div className="details">{options.busy?'正在读取…':'使用 Mac 当前设置'}</div>}
       {!!models.length&&<ModelChooser models={models} chosen={nextModel} depth={nextChoice.depth} fast={nextChoice.fast}
-        disabled={!online||working||!!draft.outgoing||!!threadId&&!actions} update={switchModel}/>}
+        disabled={!online||working||!!draft.outgoing} update={switchModel}/>}
     </Sheet>}
     {sheet==='more'&&<Sheet title={target.title} close={close}>
       <Row icon={Command} title="快捷指令" onClick={quick}/>

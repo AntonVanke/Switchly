@@ -16,6 +16,10 @@ compiler=(/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library -target "$(un
 "$scratch/remote-codex-check"
 "${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteModelChecks.swift -o "$scratch/remote-model-check"
 "$scratch/remote-model-check"
+"${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteProjectChecks.swift -o "$scratch/remote-project-check"
+"$scratch/remote-project-check"
+"${compiler[@]}" Shared/LoginItemState.swift Sources/LoginItemController.swift Tests/LoginItemChecks.swift -o "$scratch/login-item-check"
+"$scratch/login-item-check"
 "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteSteerChecks.swift -o "$scratch/remote-steer-check"
 if [[ -n "${SWITCHLY_TEST_ELECTRON:-}" ]]; then
     "$scratch/remote-steer-check" "$SWITCHLY_TEST_ELECTRON"

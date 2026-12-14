@@ -67,6 +67,8 @@ struct DashboardOverview: Codable, Equatable, Sendable {
         let credits: Int?
         let nextExpiry: Date?
         let updated: Date?
+        var billingMessage: String? = nil
+        var displayedDay: String { day ?? billingMessage ?? (pending ? "待核对" : "–") }
     }
     let accounts: [Account]
     let status: ActivityIndicator

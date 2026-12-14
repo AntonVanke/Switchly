@@ -13,6 +13,27 @@ struct BrowserAppearance: Codable, Equatable {
     var mismatched = false
 }
 
+struct BillingAttempt {
+    let finishedAt: Date
+    let issue: BillingStatus?
+    let offlineFailures: Int
+
+    init(issue: BillingStatus?, previous: BillingAttempt? = nil, now: Date = .now) {
+        finishedAt = now
+        self.issue = issue
+        offlineFailures = issue == .offline ? (previous?.offlineFailures ?? 0) + 1 : 0
+    }
+
+    func canRetry(at now: Date, manual: Bool) -> Bool {
+        if issue == .login || issue == .mismatch { return false }
+        let elapsed = now.timeIntervalSince(finishedAt)
+        if manual { return elapsed >= 60 }
+        if offlineFailures == 1 { return elapsed >= 15 * 60 }
+        if offlineFailures == 2 { return elapsed >= 3600 }
+        return elapsed >= 6 * 3600
+    }
+}
+
 struct AccountRecord: Codable {
     var email: String?
     var plan: String?
@@ -202,6 +223,12 @@ private struct AccountIdentity: Codable, Hashable {
 }
 
 extension AccountRecord {
+    var billingStatus: BillingStatus {
+        if browserAppearance?.mismatched == true { return .mismatch }
+        if browserProfileID == nil || webStatus.requiresLogin { return .login }
+        return webStatus == .signedIn ? .pending : .unconfirmed
+    }
+
     var personalPlan: String? {
         guard let plan = plan?.lowercased(), ["go", "plus", "pro", "prolite"].contains(plan) else { return nil }
         return plan

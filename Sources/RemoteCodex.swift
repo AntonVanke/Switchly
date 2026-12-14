@@ -293,7 +293,7 @@ final class RemoteCodex {
 extension RemoteCodex {
     private func options(_ params: Object) async throws -> Object {
         let models = RemoteModelOptions.models(home: home)
-        var result: Object = ["models":models, "desktopOnly":true, "modelSwitch":true]
+        var result: Object = ["models":models, "desktopOnly":true, "modelSwitch":false]
         let access = blocked(submitting: false)
         if let access { result["blockedReason"] = access }
         else if let issue = accountIssue?() {
@@ -306,9 +306,12 @@ extension RemoteCodex {
         if let row {
             if await monitor.timeline(row.id)?.open == true || DesktopProjects.selected(home: home) != row.id { return result }
         }
+        let project = try? await projectName(params, row: row)
+        let hasProject = row == nil && (params["cwd"] as? String)?.isEmpty == false
         if access == nil, operation == nil, let app = try? DesktopOwner.current()?.application(),
-           var selection = DesktopQuestionControl.currentModel(app, home: home, models: models, thread: row?.id) {
-            selection["source"] = row == nil && DesktopProjects.selected(home: home) != nil ? "desktop" : "composer"
+           var selection = DesktopQuestionControl.currentModel(app, home: home, models: models, thread: row?.id, project: project) {
+            if hasProject && project == nil { selection["source"] = "desktop" }
+            result["modelSwitch"] = app.isActive && !app.isHidden && selection["source"] as? String == "composer"
             result["selection"] = selection
         } else if row == nil {
             result["selection"] = RemoteModelOptions.recent(home: home, models: models)
@@ -351,8 +354,7 @@ extension RemoteCodex {
     private func projectName(_ params: Object, row: DesktopIndex.Thread?) async throws -> String? {
         if row == nil, let cwd = params["cwd"] as? String, !cwd.isEmpty {
             let available = await monitor.projects()
-            guard let key = available.roots[DesktopProjects.normalized(cwd)], let value = available.byID[key],
-                  Set(available.byID.values.filter { $0.name == value.name }.map(\.id)).count == 1 else {
+            guard let value = available.newChatProject(at: cwd) else {
                 throw RemoteCodexError.detail("请重新选择项目")
             }
             return value.name

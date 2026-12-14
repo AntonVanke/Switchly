@@ -14,6 +14,10 @@ struct RemoteModelChecks {
         ]
         let row = RemoteModelOptions.catalog(model)!
         precondition(row["depths"] as? [String] == levels)
+        for suffix in ["∞", "持续", "Persistent mode"] {
+            let selection = RemoteModelOptions.selection("GPT-6.3 Astra " + suffix, models:[row])
+            precondition(selection?["depth"] as? String == "persistent")
+        }
         precondition(RemoteModelOptions.catalog(["slug":"hidden","visibility":"hide"]) == nil)
         for level in levels {
             let choice = try RemoteModelOptions.Choice(["model":slug, "depth":level], models:[row])
