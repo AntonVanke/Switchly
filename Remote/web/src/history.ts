@@ -18,7 +18,8 @@ export function joinIndex(older:Thread[],latest:Thread[]){
   for(const t of latest){
     const old=rows.get(t.id)
     if(old&&t.cachedAt&&old.updatedAt>t.updatedAt)continue
-    rows.set(t.id,{...t,state:settledState(t.state,t.durationMs),cwd:t.cwd??old?.cwd})
+    const sameProject=t.project&&old?.project===t.project&&t.projectId===old.projectId
+    rows.set(t.id,{...t,state:settledState(t.state,t.durationMs),cwd:t.cwd??(sameProject?old.cwd:undefined)})
   }
   return Array.from(rows.values()).sort((a,b)=>b.updatedAt-a.updatedAt)
 }

@@ -787,6 +787,42 @@ private func checkBillingRecovery(in directory: URL) throws {
         guard let ticket = await continuation.capture(login: login, process: desktop.process) else {
             throw CheckFailure("No foreground task to resume")
         }
+        for succeeded in [true, false] {
+            let quick = FixtureTask(home:home)
+            try quick.indexBackground()
+            try task.selectRoute(quick.thread)
+            guard let original = await continuation.capture(login:login, process:desktop.process) else {
+                throw CheckFailure("Missing short task")
+            }
+            let immediate = DesktopTaskContinuation(home:home, controls:.init(hasAccess:{ true }, press:{ _, id, verify in
+                guard verify() else { return false }
+                return await MainActor.run {
+                    let execution = UUID().uuidString.lowercased()
+                    quick.presses.append(id)
+                    try? quick.event("task_started", id:execution, fields:["turn_attribution":["turn_trigger":"resume_interrupted_task"]])
+                    try? quick.event("task_complete", id:execution, fields:succeeded ? [:] : ["error":["codex_error_info":"other"]])
+                    return true
+                }
+            },timeout:.seconds(1))) { _,_ in true }
+            let result = await immediate.resume(original,login:login,desktop:desktop,automatically:true)
+            try check(result == (succeeded ? .completed : .interrupted) && quick.presses == [quick.thread],
+                      "A native resume ending between two polls must report its own completion or failure")
+        }
+        for sameID in [false, true] {
+            let fast = FixtureTask(home:home)
+            try fast.indexBackground()
+            try task.selectRoute(fast.thread)
+            guard let pending = await continuation.capture(login:login,process:desktop.process) else {
+                throw CheckFailure("Missing task before automatic recovery")
+            }
+            let execution = sameID ? fast.turn : UUID().uuidString.lowercased()
+            try fast.event("task_started", id:execution, fields:["turn_attribution":["turn_trigger":"app_update_resume"]])
+            try fast.event("task_complete", id:execution)
+            let result = await continuation.resume(pending,login:login,desktop:desktop,automatically:true)
+            try check(result == .completed && task.presses.isEmpty,
+                      "A native recovery may complete before account verification returns. Never press again.")
+        }
+        try task.selectRoute(task.thread)
         let child = FixtureTask(home: home)
         try child.indexBackground(source: "subagent")
         let ended = FixtureTask(home: home)

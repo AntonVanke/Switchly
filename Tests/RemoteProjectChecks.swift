@@ -19,7 +19,7 @@ struct RemoteProjectChecks {
         execute(state, """
             CREATE TABLE projects(id,name,position);
             CREATE TABLE project_roots(project_id,path,position);
-            INSERT INTO projects VALUES ('current','GPT20X',0), ('nested','Docs',1), ('multi','Multi',2);
+            INSERT INTO projects VALUES ('current','GPT20X',0), ('nested','Docs',1), ('multi','Multi',2), ('empty','空项目',3);
             INSERT INTO project_roots VALUES ('current','/dev/GPT20X',0), ('nested','/dev/GPT20X/docs',0),
                 ('multi','/dev/tools',0), ('multi','/dev/more',1);
             """)
@@ -37,6 +37,17 @@ struct RemoteProjectChecks {
               '{"moved":{"projectId":"old"},"pinned":{"projectId":"alias"},"none":null}');
             """)
         let projects = DesktopProjects(home: home)
+        precondition(projects.catalog.compactMap { $0["id"] as? String } == ["current","nested","multi","empty","legacy"])
+        precondition(projects.newChatProject(id:"empty",directory:nil)?.name == "空项目")
+        precondition(projects.newChatProject(id:"empty",directory:"/elsewhere") == nil)
+        precondition(projects.newChatProject(id:"bad",directory:"/dev/GPT20X") == nil)
+        precondition(projects.newChatProject(id:"old",directory:"/dev/./GPT20X")?.id == "current")
+        precondition(projects.newChatProject(id:"current",directory:"/dev/local") == nil)
+        precondition((try? projects.proposedName("  研究 🐳  ")) == "研究 🐳")
+        precondition((try? projects.proposedName("工程 👩‍💻")) == "工程 👩‍💻")
+        for name in [".",".."," ","a/b","a:b",#"a\b"#,"a\u{1}b","a\u{202e}b","  空项目  ","docs","GPT20x",String(repeating:"项",count:81)] {
+            precondition((try? projects.proposedName(name)) == nil, "Invalid name was accepted")
+        }
         let match = projects.newChatProject(at: "/dev//folder/../GPT20X/")
         precondition(match?.id == "current" && match?.paths == ["/dev/GPT20X"])
         for id in ["old", "current", "alias", "former"] {
@@ -61,6 +72,8 @@ struct RemoteProjectChecks {
         for directory in ["/dev/GPT20X", "/work/GPT20X", "/dev/tools", "/dev/more", "/dev/GPT20X/docs"] {
             precondition(conflict.newChatProject(at: directory) == nil)
         }
+        precondition(conflict.newChatProject(id:"current",directory:nil) == nil)
+        precondition(conflict.newChatProject(id:"nested",directory:"/dev/GPT20X/docs")?.id == "nested")
         precondition(conflict.project("moved", id: nil, directory: "/work/GPT20X")?.id == "current")
         precondition(conflict.project("other", id: nil, directory: "/dev/GPT20X/docs/chapter") == nil)
         execute(DesktopIndex.settings, """

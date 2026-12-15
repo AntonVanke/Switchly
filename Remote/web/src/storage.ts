@@ -3,6 +3,10 @@ import {joinHistory,joinIndex} from './history.ts'
 import type {Selection} from './Conversations'
 import {packDraft,unpackDraft} from './sendMode.ts'
 
+export function editorKey(target?:Pick<Selection,'id'|'cwd'|'projectId'>){
+  return target?.id||(target?.projectId?'new:project:'+target.projectId:'new:'+(target?.cwd||''))
+}
+
 const enc=new TextEncoder(),dec=new TextDecoder()
 const historyLimit=128*1024*1024
 const maxSize=384*1024*1024
@@ -83,7 +87,7 @@ export class DeviceStorage{
   async rememberEditor(target?:Selection){
     const task=(this.writers.get('@editor')??Promise.resolve()).catch(()=>{}).then(async()=>{
       const data=target?await this.seal('@editor',enc.encode(JSON.stringify({
-        id:target.id,cwd:target.cwd,project:target.project,title:target.title
+        id:target.id,cwd:target.cwd,projectId:target.projectId,project:target.project,title:target.title
       }))):undefined
       await transaction(await this.open(),['drafts'],'readwrite',tx=>{
         const store=tx.objectStore('drafts')
@@ -103,7 +107,7 @@ export class DeviceStorage{
     })
     if(!meta)return
     const target:Selection=JSON.parse(dec.decode(await this.unseal('@editor',meta)))
-    const name=target.id||'new:'+(target.cwd||'')
+    const name=editorKey(target)
     const draft=await this.draft(name)
     if(draft&&(draft.text||draft.files.length||draft.tool||draft.plan||draft.replies||draft.outgoing))return {target,name,draft}
   }

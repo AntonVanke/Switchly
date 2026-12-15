@@ -6,20 +6,21 @@ import type {AnswerDraft} from './questions'
 
 export type Phase = 'idle'|'running'|'thinking'|'waiting'|'reconnecting'|'failed'|'paused'
 export type TaskTime = {startedAt?:number,durationMs?:number,cachedAt?:number}
-export type Thread = TaskTime & {id:string, title:string, project:string, cwd?:string, state:Phase, modelBusy?:boolean, snippet?:string, updatedAt:number}
+export type Project = {id?:string,name:string,cwd?:string,issue?:string}
+export type Thread = TaskTime & {id:string, title:string, project:string, projectId?:string, cwd?:string, state:Phase, modelBusy?:boolean, snippet?:string, updatedAt:number}
 export type Question = {id:string, question:string, header?:string, multi?:boolean, options?:{label:string, description?:string}[]}
 export type Attachment = {name:string,resource?:string}
 export type Item = {
-  id:string, kind:'user'|'assistant'|'activity'|'question'|'approval'|'error'|'image', text:string,clientMessageId?:string,
+  id:string, kind:'user'|'assistant'|'activity'|'question'|'approval'|'error'|'image', text:string,turnId?:string,clientMessageId?:string,
   streaming?:boolean, category?:'read'|'command'|'change'|'image', files?:string[],
   attachments?:Attachment[],resource?:string,detailKey?:string,blocks?:Record<string,{language:string,lines:number}>,
   title?:string, detail?:string, src?:string, requestId?:string, answered?:string, answers?:Record<string,string>, replyTo?:string, questions?:Question[], decisions?:string[]
 }
 export type History = TaskTime & {
   answerReceipts?:boolean
-  items:Item[], partial?:boolean, gaps?:{before:string,cursor:string}[], state:Phase, modelBusy?:boolean, turnId?:string, cursor?:string, project?:string, revision?:string,
+  items:Item[], partial?:boolean, gaps?:{before:string,cursor:string}[], state:Phase, modelBusy?:boolean, turnId?:string, cursor?:string, project?:string, projectId?:string, cwd?:string, revision?:string,
   model?:string, fast?:boolean, depth?:string, canQueue?:boolean, canSteer?:boolean, steerTurnId?:string, resumeTurnId?:string, queued?:string[]
-  lastTurnId?:string,accountBlocked?:boolean,blockedReason?:string,canStop?:boolean,sendReceipts?:boolean,queueItems?:{token:string,text:string,canSteer:boolean,canEdit:boolean,canReorder?:boolean,canCancel?:boolean,canStart?:boolean}[]
+  lastTurnId?:string,followQueue?:boolean,queueBlocksSend?:boolean,accountBlocked?:boolean,blockedReason?:string,canStop?:boolean,sendReceipts?:boolean,queueItems?:{token:string,text:string,clientMessageId?:string,local?:boolean,attachments?:string[],issue?:string,uncertain?:boolean,canSteer:boolean,canEdit:boolean,canReorder?:boolean,canCancel?:boolean,canStart?:boolean}[]
 }
 export type Tool = {id:string,name:string,description?:string,category?:'app'|'skill'|'plugin'|'mcp',server?:string,action?:string}
 export type DesktopSelection = {model:string,depth?:string,fast?:boolean,source:'composer'|'desktop'|'recent'}
@@ -43,7 +44,7 @@ export type Draft = {text:string, outgoing?:import('./sendMode').Outgoing, repli
 
 export const running = (s:Phase) => ['running','thinking','reconnecting'].includes(s)
 
-export function useQuery<T>(method:string, enabled:boolean, period = 0, cacheMs = 0, threadId?:string, cwd?:string) {
+export function useQuery<T>(method:string, enabled:boolean, period = 0, cacheMs = 0, threadId?:string, cwd?:string, projectId?:string) {
   const [value, setValue] = useState<T>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -53,15 +54,15 @@ export function useQuery<T>(method:string, enabled:boolean, period = 0, cacheMs 
     const seq = ++serial.current
     setBusy(true)
     try {
-      const args=threadId?{...params,threadId}:cwd?{...params,cwd}:params
+      const args=threadId?{...params,threadId}:cwd||projectId?{...params,cwd,projectId}:params
       const data:T = await (name==='models'?client.request('options',{...args,modelsOnly:true},8000):client.request(name,args))
       if(seq === serial.current){ setValue(data); fetched.current=Date.now(); setError('') }
       return data
     } catch(e) {
       if(seq === serial.current) setError(errorText(e))
     } finally { if(seq === serial.current) setBusy(false) }
-  }, [method,threadId,cwd])
-  useEffect(()=>{fetched.current=0;setValue(undefined);setError('')},[method,threadId,cwd])
+  }, [method,threadId,cwd,projectId])
+  useEffect(()=>{fetched.current=0;setValue(undefined);setError('')},[method,threadId,cwd,projectId])
   useEffect(() => {
     if(!enabled){setBusy(false);return}
     const listener=()=>{if (!document.hidden && Date.now()-fetched.current>=cacheMs) void run()}
@@ -86,7 +87,7 @@ function merge<T extends {id:string}>(prior:T[], next:T[]) {
   return Array.from(new Map([...prior, ...next].map(x=>[x.id,x])).values())
 }
 
-type ThreadEvent = TaskTime & {threadId:string, queued?:string[], state?:Phase, modelBusy?:boolean, turnId?:string, item?:Item, resolved?:string, refresh?:boolean}
+type ThreadEvent = TaskTime & {threadId:string, queued?:string[], state?:Phase, modelBusy?:boolean, turnId?:string, lastTurnId?:string, item?:Item, resolved?:string, refresh?:boolean}
 type Page<T> = (T & {unchanged?:false,revision?:string}) | {unchanged:true,revision:string,state?:Phase,turnId?:string}
 
 function clock(prev:TaskTime,e:ThreadEvent):TaskTime{
@@ -178,6 +179,7 @@ function useWarmHistory(rows:Thread[],online:boolean) {
 
 export function useThreads(online:boolean,selected?:string) {
   const [rows,setRows]=useState<Thread[]>(()=>joinIndex([],client.recent?.threads||[]))
+  const [projects,setProjects]=useState<Project[]>([])
   const [warm,setWarm]=useState(false)
   useWarmHistory(rows,online&&warm&&!selected)
   useLocalHistory('@threads',rows.some(t=>!t.cachedAt)?rows:undefined)
@@ -199,11 +201,11 @@ export function useThreads(online:boolean,selected?:string) {
     loading.current=updates
     setBusy(true)
     try{
-      const page:Page<{threads:Thread[],cursor?:string,canPrefetch?:boolean}>=await client.request('threads',more?{cursor:more}:check?{revision:revision.current}:{})
+      const page:Page<{threads:Thread[],projects?:Project[],cursor?:string,canPrefetch?:boolean}>=await client.request('threads',more?{cursor:more}:check?{revision:revision.current}:{})
       if(loading.current!==updates)return
       revision.current=!more&&!updates.size?page.revision:undefined
       if(!page.unchanged){
-        if(!more)setWarm(!!page.canPrefetch)
+        if(!more){setWarm(!!page.canPrefetch);setProjects(page.projects??[])}
         if(more)paged.current=true
         if(more||!paged.current)setCursor(page.cursor)
         if(!paged.current)known.current.clear()
@@ -247,7 +249,7 @@ export function useThreads(online:boolean,selected?:string) {
       loading.current=undefined;setBusy(false);setError('')
     }
   },[online,refresh])
-  return {rows,cursor,error,busy,refresh}
+  return {rows,projects,cursor,error,busy,refresh}
 }
 
 function updateHistory(prev:History,e:ThreadEvent):History {
@@ -255,6 +257,7 @@ function updateHistory(prev:History,e:ThreadEvent):History {
   const changed=e.startedAt!=null&&prev.startedAt!=null&&e.startedAt!==prev.startedAt
   return {...prev,...clock(prev,e),queued:e.queued??prev.queued,revision:e.refresh&&!e.item&&!e.resolved?prev.revision:undefined,items:e.item?merge(items,[e.item]):items,
     state:e.state??prev.state,modelBusy:e.state?e.modelBusy:prev.modelBusy,
+    lastTurnId:e.lastTurnId??e.turnId??prev.lastTurnId,
     turnId:e.turnId??(changed?undefined:prev.turnId),steerTurnId:changed?undefined:prev.steerTurnId}
 }
 

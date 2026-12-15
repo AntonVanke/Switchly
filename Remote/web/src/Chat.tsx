@@ -69,11 +69,12 @@ function repeatsPrompt(text:string, prompt:Item){
   return lines.every(line=>labels.includes(line.replace(/^([-*•]|\d+[.)、])\s*/,'').trim()))
 }
 
-function displayItems(items:Item[]){
+function displayItems(items:Item[],gaps?:{before:string}[]){
   const groups:Item[][]=[]
   const pending=new Map<string,Item>()
   for(const item of items){
-    const last=groups.at(-1)
+    const prior=groups.at(-1)
+    const last=prior?.[0].turnId===item.turnId&&!gaps?.some(g=>g.before===item.id)?prior:undefined
     if(item.kind==='question'){
       if(last?.[0].kind==='assistant'&&repeatsPrompt(last[0].text,item))groups.pop()
       if(item.requestId&&last?.[0].kind==='question'&&!last[0].answered&&last[0].questions?.[0]?.question===item.questions?.[0]?.question)groups.pop()
@@ -87,21 +88,21 @@ function displayItems(items:Item[]){
   return groups
 }
 
-type Props={mode:SendMode,online:boolean,offline:boolean, target:Selection, back:()=>void, draft:Draft, draftError?:string, change:ChangeDraft, open:(s:Selection)=>void, refresh:()=>void,
+type Props={chooseProject?:()=>void,mode:SendMode,online:boolean,offline:boolean, target:Selection, back:()=>void, draft:Draft, draftError?:string, change:ChangeDraft, open:(s:Selection)=>void, refresh:()=>void,
   usage:()=>void,sessionUsage?:boolean,sidebar?:boolean,toggleSidebar:()=>void,host:string, connection:string, device:()=>void, cache:HistoryCache, accounts:()=>void}
-export function Chat({mode,online,offline,target,back,draft,draftError,change,open,refresh,cache,accounts,usage,sessionUsage,sidebar,toggleSidebar,host,connection,device}:Props){
-  const {id:threadId,cwd}=target
+export function Chat({chooseProject,mode,online,offline,target,back,draft,draftError,change,open,refresh,cache,accounts,usage,sessionUsage,sidebar,toggleSidebar,host,connection,device}:Props){
+  const {id:threadId,cwd,projectId}=target
   const history=useHistory(threadId,online,cache)
   const project=history.data?.project??target.project
   const [sheet,setSheet]=useState<'more'|'session'|'activity'|'model'|'add'|'commands'|'goal'|'queue'|'photos'|''>('')
   const {id:shotId,shot,setShot}=useScreenshot()
   const [editor,setEditor]=useState<{file:File,replace?:number}>()
-  const [activityId,setActivityId]=useState<string>()
+  const [activity,setActivity]=useState<{turn?:string,ids?:Set<string>}>({})
   const [acting,setWorking]=useState(false)
   const [switching,setSwitching]=useState(false)
   const [switchError,setSwitchError]=useState('')
   const working=acting||switching
-  const options=useQuery<Options>('models',online&&!switching,5000,0,threadId,cwd)
+  const options=useQuery<Options>('models',online&&!switching,5000,0,threadId,cwd,projectId)
   useEffect(()=>{
     if(sheet==='model'&&online&&!options.busy)void options.run()
   },[sheet,online,options.run])
@@ -147,9 +148,8 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     return ()=>{live=false;clearInterval(timer);window.removeEventListener('focus',recheck);document.removeEventListener('visibilitychange',recheck)}
   },[online,error,inactiveSession,options.run])
   const close=()=>setSheet('')
-  const showActivity=(id?:string)=>{setActivityId(id);setSheet('activity')}
   const items=resolveQuestions(history.data?.items||[])
-  const allGroups=displayItems(items)
+  const allGroups=displayItems(items,history.data?.gaps)
   const groups=allGroups.slice(-shown)
   const hasLocal=groups.length<allGroups.length
   const older=history.data?.gaps?.at(-1)?.cursor??history.data?.cursor
@@ -162,6 +162,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const expectedTurnId=actions?.turnId??actions?.steerTurnId
   const canStop=active&&!!expectedTurnId&&(actions?.canStop??!!actions?.turnId)
   const queued=online&&history.synced?history.data?.queued??[]:[]
+  const queueHead=history.data?.queueItems?.find(item=>item.token===queued[0])
   const route=actionRoute(sendMode,active,actions)
   const enqueue=route==='enqueue'||active&&sendMode==='follow'
   const accountBlocked=threadId?actions?.accountBlocked:options.value?.accountBlocked
@@ -184,7 +185,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const reference=inTurn?task:desktop??task
   const referenceLabel=reference?.model&&modelLabel(models.find(m=>m.id===reference.model)?.name||reference.model)
   const canApply=(!threadId||!!actions)&&canApplyModel(options.value,desktop,inTurn,draft)
-  const catalog=useQuery<Options>('options',online&&(sheet==='add'||sheet==='commands'||!!draft.tool),0,45000,threadId,cwd)
+  const catalog=useQuery<Options>('options',online&&(sheet==='add'||sheet==='commands'||!!draft.tool),0,45000,threadId,cwd,projectId)
   const tool=catalog.value?.tools?.find(t=>t.id===draft.tool)?.name||draft.toolName||draft.tool?.replace(/^\w+:\/\//,'')
   const quick=()=>setSheet('commands')
   const patch=(d:Partial<Draft>)=>change(prev=>({...prev,...d}))
@@ -205,7 +206,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     setSwitching(true)
     try{
       const result=await client.request('setModel',{
-        ...(threadId?{threadId,lastTurnId:actions?.lastTurnId}:{cwd}),...pending
+        ...(threadId?{threadId,lastTurnId:actions?.lastTurnId}:{cwd,projectId}),...pending
       },15000)
       if(!mounted.current)return
       const selection=confirmedSelection(pending,result)
@@ -379,25 +380,29 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   },[])
 
   const run=async(method:string,params:Record<string,unknown>)=>{
-    if(working)return
+    if(working)return false
     setWorking(true)
     setError('')
     try {
       await client.request(method,{threadId:threadId||undefined,...params})
-      if(method==='queued')close()
-      follow.current=true
+      const arranging=method==='queued'&&(params.action==='edit'||params.action==='reorder'||params.action==='cancel'&&queued.length>1)
+      if(method==='queued'&&!arranging)setSheet(s=>s==='queue'?'':s)
+      if(!arranging)follow.current=true
       refresh()
-      void history.refresh()
+      if(arranging)await history.refresh()
+      else void history.refresh()
+      return true
     }catch(e){
       setError(errorText(e))
       void history.refresh()
+      return false
     }
     finally {setWorking(false)}
   }
   const photoDevice=client.local
   const delivery=useDelivery({draft,change,online,threadId,history:actions?{...actions,items}:history.data,
     received:(message,id,inQueue)=>{
-      if(!inQueue&&photoDevice===client.local)keepPhotos(photoDevice,id,message.id,message.files)
+      if(photoDevice===client.local)keepPhotos(photoDevice,id,message.id,message.files)
       if(!mounted.current)return
       if(inQueue)pending.current=undefined
       if(!threadId&&window.history.state?.chat){
@@ -440,7 +445,8 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     const next=actionRoute(sendMode,active,live)
     if(next==='unavailable'){
       void history.refresh()
-      setError(sendMode==='steer'?'当前任务暂时无法引导，可切换到跟随':'当前任务暂时无法排队')
+      setError(sendMode==='steer'?'当前任务暂时无法引导，可切换到跟随':
+        active&&!live?.followQueue?'请先更新 Mac 上的 Switchly 再使用跟随':'当前任务暂时无法排队')
       return
     }
     const selected=composerModel(draft,live,models,active)
@@ -448,7 +454,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     follow.current=true
     animate(footer.current!.querySelector('.send'),[{scale:1},{scale:.954,offset:.34},{scale:1}],220)
     void delivery.submit(next,{
-      mode:next==='steer'?'steer':'follow',cwd:threadId?undefined:cwd,
+      mode:next==='steer'?'steer':'follow',cwd:threadId?undefined:cwd,projectId:threadId?undefined:projectId,
       expectedTurnId:active?live?.turnId??live?.steerTurnId:undefined,lastTurnId:live?.lastTurnId,
       ...(next==='send'&&draft.model&&{model:selected.model,depth:draft.depth==='disabled'?undefined:draft.depth,fast:draft.fast}),
       plan:draft.plan
@@ -466,8 +472,18 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     setError('');patch({files:next})
     return true
   }
-  const logs=items.filter(i=>i.kind==='activity'||i.kind==='error')
-  const last=logs.at(-1)
+  const currentTurn=task?.turnId??task?.lastTurnId??history.data?.lastTurnId??items.at(-1)?.turnId
+  const legacyStart=items.findLastIndex(item=>item.kind==='user')
+  // Older Macs omitted turn IDs. Never expand a missing selection to the full transcript.
+  const belongsToTurn=(item:Item,index:number,turn?:string)=>item.turnId?item.turnId===turn:
+    !items.at(-1)?.turnId&&legacyStart>=0&&index>=legacyStart
+  const isLog=(item:Item)=>item.kind==='activity'||item.kind==='error'
+  const last=phase==='running'?items.findLast((item,index)=>isLog(item)&&belongsToTurn(item,index,currentTurn)):undefined
+  const showActivity=(group?:Item[])=>{
+    setActivity({turn:group?group[0].turnId:currentTurn,ids:group&&new Set(group.map(item=>item.id))})
+    setSheet('activity')
+  }
+  const currentActivity=!activity.ids&&activity.turn===currentTurn
   const stop=()=>void run('stop',{turnId:expectedTurnId})
   const moveTo=(top:number)=>{
     feed.current?.scrollTo({top,behavior:reducedMotion.matches?'instant':'smooth'})
@@ -482,7 +498,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     <div className="spread chatHead">
       {sidebar===undefined?<IconButton icon={ChevronLeft} label="返回对话" onClick={back} kind=""/>:
         <IconButton icon={sidebar?PanelLeftClose:PanelLeftOpen} label={sidebar?'收起侧边栏':'展开侧边栏'} onClick={toggleSidebar} kind=""/>}
-      <button className="grow" onClick={()=>offline?device():showActivity()}>
+      <button className="grow" disabled={!threadId&&working} onClick={()=>offline?device():threadId?showActivity():chooseProject?.()}>
         <span className="grow"><span className="chatTitle txt">{target.title}</span>
           <span className="crumb" aria-live="polite"><span className="txt">{project||'未归入项目'}</span>
             {(task||target.state)&&<><span>·</span><Status state={status} modelBusy={modelBusy}/>
@@ -513,7 +529,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
           if(i.kind==='image'&&group.length>1)return <Gallery generated key={i.id} files={group.map(row=>({
             name:row.title||row.text,resource:row.resource,src:row.src,picture:'image/'+row.id}))}/>
           if(i.kind==='activity')return <div key={i.id} className="activityGroup">
-            <button className="activity" onClick={()=>showActivity(i.id)}>
+            <button className="activity" onClick={()=>showActivity(group)}>
               <ListChecks/><span className="txt">{activityTitle(group)}</span><ChevronRight/>
             </button>
             <Gallery files={group.filter(row=>row.category==='image'&&row.resource)
@@ -552,7 +568,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
           <button className="link" disabled={working} onClick={()=>finishRecovery(true)}>放入草稿</button>
           <IconButton icon={X} label="丢弃未提交的回答" disabled={working} onClick={()=>finishRecovery(false)}/>
         </div>}
-        {reason&&!draft.outgoing&&<Problem message={reason} action={accountBlocked?'查看账号':'重试'} retry={accountBlocked?accounts:threadId?sync:()=>void options.run()}/>}
+        {reason&&!draft.outgoing&&!actions?.queueBlocksSend&&<Problem message={reason} action={accountBlocked?'查看账号':'重试'} retry={accountBlocked?accounts:threadId?sync:()=>void options.run()}/>}
         {switchError&&sheet!=='model'&&<Problem message={switchError} action="查看" retry={()=>setSheet('model')}/>}
         {online&&threadId&&!actions&&!reason&&!error&&!draft.outgoing&&(!answering||history.error)&&(history.data||history.error||ready)&&
           (history.error?<Problem message={history.error} retry={sync}/>:<div role="status" className="notice live">正在同步任务…</div>)}
@@ -565,7 +581,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
         <div className="composer">
           <input type="file" ref={fileInput} hidden multiple onChange={e=>addFiles(e.target.files)}/>
           {!!queued.length&&<button className="queueCount" aria-label={'发送队列 '+queued.length+' 条'} onClick={()=>{setError('');setSheet('queue')}}>
-            <Clock3/>{queued.length} 条待发送<span className="txt grow">{history.data?.queueItems?.find(item=>item.token===queued[0])?.text}</span>
+            <Clock3/>{queued.length} 条待发送<span className="txt grow">{queueHead?.issue||queueHead?.text||queueHead?.attachments?.join('、')}</span>
             <ChevronRight/></button>}
           {(draft.files.length>0||tool||draft.plan)&&<div className="picks">
             {draft.files.map((f,k)=><Attachment file={f} key={k} edit={()=>{if(!working)setEditor({file:f,replace:k})}} remove={()=>patch({files:draft.files.filter((_,i)=>i!==k)})}/>)}
@@ -577,7 +593,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
               const images=Array.from(e.clipboardData.files).filter(f=>f.type.startsWith('image/'))
               if(images.length){e.preventDefault();addFiles(images)}
             }}
-            placeholder={!online?'写下草稿…':draft.outgoing?'写下一条消息…':enqueue?'跟随当前任务…':route==='unavailable'?'写下草稿…':phase==='waiting'?'补充消息…':active?'引导当前任务…':'和 ChatGPT 对话…'}
+            placeholder={!online?'写下草稿…':draft.outgoing?'写下一条消息…':enqueue?'本轮结束后发送…':route==='unavailable'?'写下草稿…':phase==='waiting'?'补充消息…':active?'引导当前任务…':'和 ChatGPT 对话…'}
             onKeyDown={e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.nativeEvent.isComposing){e.preventDefault();void send()}}}/>
           <div className="tools">
             <IconButton icon={Plus} label="附件与快捷指令" disabled={working} onClick={()=>setSheet('add')}/>
@@ -601,8 +617,8 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       </div>
     </div>
     {sheet==='queue'&&<MessageQueue close={close} queued={queued} items={history.data?.queueItems}
-      synced={online&&history.synced} active={active} expectedTurnId={expectedTurnId} working={working} blocked={blocked}
-      error={error} run={params=>void run('queued',params)}/>}
+      synced={online&&history.synced} active={active} expectedTurnId={expectedTurnId??actions?.lastTurnId} working={working} blocked={blocked&&!actions?.queueBlocksSend}
+      error={error} run={params=>run('queued',params)}/>}
     {sheet==='photos'&&<PhotoPicker close={close} add={addFiles} shot={shot}/>}
     {editor&&<PhotoEditor file={editor.file} label={editor.replace==null?'加入草稿':'完成'} close={()=>setEditor(undefined)}
       save={file=>{
@@ -648,15 +664,21 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       <Row icon={ListChecks} title="活动详情" onClick={()=>showActivity()}/>
       <Row icon={Layers} title="模型与思考" desc={modelName} onClick={()=>setSheet('model')}/>
       {canStop&&<Row icon={Square} title="停止执行" disabled={!online||working} onClick={()=>{close();stop()}}/>}
-      <Row icon={SquarePen} title="新建对话" desc={project||'未归入项目'} onClick={()=>{close();open(newSelection(project,cwd))}}/>
+      <Row icon={SquarePen} title={threadId?"新建对话":"选择项目"} desc={project||'未归入项目'} onClick={()=>{
+        close()
+        const latest=history.data?.project!==undefined?history.data:target
+        if(!threadId||project&&!latest.projectId&&!latest.cwd)chooseProject?.()
+        else open(newSelection(project,latest.cwd,latest.projectId))
+      }}/>
       {threadId&&<Row icon={RefreshCw} title="同步最新消息" onClick={()=>{close();sync()}}/>}
     </Sheet>}
     {sheet==='session'&&threadId&&<Sheet title="会话用量" close={close}>
       <SessionUsage online={online} thread={threadId} supported={sessionUsage}/>
     </Sheet>}
-    {sheet==='activity'&&<Activity state={status} target={target} history={task} models={models}
-      logs={activityId?groups.find(group=>group.some(item=>item.id===activityId))??logs:logs}
+    {sheet==='activity'&&<Activity state={status} history={currentActivity?task:undefined} models={models}
+      prompt={activity.ids&&!activity.turn?undefined:items.find((item,index)=>item.kind==='user'&&belongsToTurn(item,index,activity.turn))?.text}
+      logs={items.filter((item,index)=>isLog(item)&&(activity.ids?activity.ids.has(item.id):belongsToTurn(item,index,activity.turn)))}
       host={host} connection={connection} device={device} close={close}
-      stop={canStop&&!working&&online&&!blocked?stop:undefined} reply={phase==='waiting'&&!answered?reply:undefined}/>}
+      stop={currentActivity&&canStop&&!working&&online&&!blocked?stop:undefined} reply={currentActivity&&phase==='waiting'&&!answered?reply:undefined}/>}
   </ThreadMedia>
 }

@@ -2,23 +2,60 @@ import AppKit
 import ApplicationServices
 
 enum DesktopResumeControl {
-    static func press(in process: DesktopProcess, threadID: String, stillSelected: () -> Bool) -> Bool {
-        guard AXIsProcessTrusted(), isDesktop(process) else { return false }
-        let app = AXUIElementCreateApplication(process.pid)
+    @MainActor
+    static func press(in process: DesktopProcess, threadID: String, stillSelected: () async -> Bool) async -> Bool {
+        guard isDesktop(process), let app = NSRunningApplication(processIdentifier:process.pid) else { return false }
+        return await activate(in:app, threadID:threadID) {
+            guard await stillSelected() else { return false }
+            return isDesktop(process)
+        }
+    }
+
+    @MainActor
+    static func activate(in application: NSRunningApplication, threadID: String, verify: () async -> Bool) async -> Bool {
+        guard AXIsProcessTrusted(), !application.isTerminated, await verify() else { return false }
+        do {
+            try await DesktopQuestionControl.restoreWindow(application, thread:threadID) {
+                guard await verify() else { throw CancellationError() }
+            }
+        } catch { return false }
+        let pid = application.processIdentifier
+        let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.4)
-        guard let window = focusedWindow(app), let frame = bounds(of: window),
-              let web = webArea(in: window), matchesRoute(web, threadID),
-              let buttons = visibleButtons(in: web) else { return false }
+        guard let window = focusedWindow(app), let web = webArea(in:window),
+              matchesRoute(web,threadID), let button = target(in:web,window:window), await verify() else { return false }
+
+        // A just-opened renderer can advertise ▶︎ before it has finished restoring the thread.
+        // Focus only that button, then verify it survived hydration before a single activation.
+        if !application.isActive {
+            _ = application.activate(options:[])
+            _ = AXUIElementPerformAction(window,kAXRaiseAction as CFString)
+        }
+        func unchanged() -> Bool {
+            !Task.isCancelled && !application.isTerminated && application.isActive &&
+                focusedWindow(app) == window && webArea(in:window) == web && matchesRoute(web,threadID) &&
+                target(in:web,window:window) == button && isExposed(button,in:app,window:window)
+        }
+        guard (try? await Task.sleep(for:.milliseconds(220))) != nil, await verify(), unchanged(),
+              AXUIElementSetAttributeValue(button,kAXFocusedAttribute as CFString,kCFBooleanTrue) == .success,
+              (try? await Task.sleep(for:.milliseconds(75))) != nil, await verify(), unchanged(),
+              attribute(button,kAXFocusedAttribute) == true, attribute(app,kAXFocusedUIElementAttribute) == button,
+              let down = CGEvent(keyboardEventSource:nil,virtualKey:49,keyDown:true),
+              let up = CGEvent(keyboardEventSource:nil,virtualKey:49,keyDown:false) else { return false }
+        down.flags = []
+        up.flags = []
+        down.postToPid(pid)
+        up.postToPid(pid)
+        return true
+    }
+
+    private static func target(in web: AXUIElement, window: AXUIElement) -> AXUIElement? {
+        guard let frame = bounds(of:window), let buttons = visibleButtons(in:web) else { return nil }
         let matches = buttons.filter { (attribute($0, "AXDOMClassList") as [String]?)?.contains("size-token-button-composer") == true }
         guard matches.count == 1, let button = matches.first,
-              isResumeButton(button, in: frame), inMainConversation(button, web: web),
-              attribute(button, kAXWindowAttribute) == window,
-              (attribute(app, kAXFrontmostAttribute) != true || isExposed(button, in: app, window: window)), stillSelected(),
-              isDesktop(process), focusedWindow(app) == window,
-              matchesRoute(web, threadID), isResumeButton(button, in: frame) else { return false }
-        // A timeout may follow a delivered press. Never dispatch twice.
-        _ = AXUIElementPerformAction(button, kAXPressAction as CFString)
-        return true
+              isResumeButton(button,in:frame), inMainConversation(button,web:web),
+              attribute(button,kAXWindowAttribute) == window else { return nil }
+        return button
     }
 
     private static func isDesktop(_ process: DesktopProcess) -> Bool {

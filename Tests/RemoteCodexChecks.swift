@@ -392,7 +392,7 @@ struct RemoteCodexChecks {
         try handle.write(contentsOf: Data(#"{"type":"turn_context","payload":{"model":"gpt-6.3-astra","effort":"persistent"}}"#.utf8) + [10])
         try handle.write(contentsOf: line("item_completed", item: ["type":"Reasoning","id":"secret","raw_content":"hidden"]))
         var events: [Object] = []
-        let bridge = RemoteCodex(home: folder) { events.append($0) }
+        let bridge = RemoteCodex(home:folder,followUps:RemoteFollowQueue(root:folder.appendingPathComponent("pending"))) { events.append($0) }
         defer { bridge.stop() }
         func call(_ method: String, _ fields: Object = [:]) async throws -> Object {
             var params = fields
@@ -401,13 +401,48 @@ struct RemoteCodexChecks {
         }
         let actions = try await call("threadActions")
         precondition(actions["answerReceipts"] as? Bool == true)
+        precondition(actions["followQueue"] as? Bool == true, "A persistent follow must have a separate queue")
         precondition(actions["depth"] as? String == "persistent" && actions["model"] as? String == "gpt-6.3-astra")
         precondition(actions["state"] as? String == "thinking" && actions["steerTurnId"] as? String == turn)
         precondition(actions["canQueue"] as? Bool == false && actions["canSteer"] as? Bool == false && actions["blockedReason"] != nil)
         precondition(actions["items"] == nil && actions["turnId"] as? String == turn && !bridge.hasStandaloneWork)
         let threads = try await call("threads")
         precondition((threads["threads"] as? [Object])?.first?["project"] as? String == "项目 A")
+        precondition((threads["projects"] as? [Object])?.compactMap { $0["name"] as? String } == ["项目 A","项目 B"],
+                     "Project with no loaded conversation was omitted")
+        let catalog = try await bridge.handle(["method":"projects"])
+        precondition((catalog["projects"] as? [Object])?.last?["id"] as? String == "b")
+        precondition(catalog["blockedReason"] != nil)
+        let local = UUID().uuidString
+        let client = UUID().uuidString
+        let owner = DesktopOwner(desktop:1,server:1,started:1)
+        bridge.followUps.connect(local,key:Data(repeating:1,count:32))
+        let body:Object = ["clientMessageId":client,"threadId":thread,"text":"1","mode":"follow","expectedTurnId":turn]
+        let result = try await bridge.enqueue(body,device:local,owner:owner) {}
+        let queued = try await bridge.handle(["method":"threadActions","params":["threadId":thread]],device:local)
+        let held = (queued["queueItems"] as! [Object])[0]
+        precondition(held["token"] as? String == result["queued"] as? String && held["text"] as? String == "1")
+        precondition(held["clientMessageId"] as? String == client && held["canEdit"] as? Bool == true)
+        let other = try await call("threadActions")
+        precondition((other["queueItems"] as? [Object])?.first?["canCancel"] as? Bool == false)
+        for invalid in [["expectedTurnId":"stale"],["lastTurnId":"stale"],["mode":"steer"]] {
+            do {
+                _ = try await bridge.enqueue(body.merging(invalid) { _,new in new },device:local,owner:owner) {}
+                preconditionFailure("Unexpected follow-up")
+            } catch RemoteCodexError.detail {}
+        }
+        let cancel:Object = ["threadId":thread,"token":held["token"]!,"action":"cancel"]
+        _ = try await bridge.handle(["method":"queued","params":cancel],device:local)
+        precondition(bridge.followUps.items(thread).isEmpty)
+        events.removeAll()
+        database(DesktopIndex.history, """
+            CREATE TABLE thread_items(thread_id,turn_id,rollout_ordinal,item_type,item_id,item_json);
+            INSERT INTO thread_items VALUES ('\(thread)','prior-turn',1,'commandExecution','old-command',
+                '{"type":"commandExecution","id":"old-command","command":"ls","status":"completed"}');
+            """)
         let initial = try await call("thread")
+        let firstItems = initial["items"] as! [Object]
+        precondition(firstItems.first?["turnId"] as? String == "prior-turn", "Historical activities lost their turn")
         let revision = initial["revision"] as! String
         let unchanged = try await call("thread", ["revision":revision])
         precondition(unchanged["unchanged"] as? Bool == true)
@@ -432,6 +467,7 @@ struct RemoteCodexChecks {
         let items = page["items"] as! [Object]
         let cards = items.filter { $0["kind"] as? String == "question" }
         precondition(cards.count == 1 && page["state"] as? String == (active ? "waiting" : "idle"))
+        precondition(cards[0]["turnId"] as? String == turn, "Live rows lost their turn")
         precondition((cards[0]["requestId"] != nil) == active)
         let q = (cards.first?["questions"] as! [Object])[0]
         precondition((q["options"] as? [Object])?.compactMap { $0["label"] as? String } == ["手机","Mac","平板电脑"])

@@ -11,6 +11,8 @@ export function routeSend(mode:SendMode, active:boolean, canQueue:boolean, canSt
 export function actionRoute(mode:SendMode,active:boolean,live?:History){
   if(live?.blockedReason||active&&live?.modelBusy)return 'unavailable'
   const turn=live?.turnId??live?.steerTurnId
+  if(active&&mode==='follow'&&(!turn||!live?.followQueue))return 'unavailable'
+  if(!active&&live?.queued?.length)return 'unavailable'
   return routeSend(mode,active,!!live?.canQueue,!!turn&&!!(live?.canSteer??live?.turnId),!!live?.queued?.length)
 }
 

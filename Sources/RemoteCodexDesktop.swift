@@ -123,6 +123,7 @@ struct DesktopProjects: Sendable {
         let name: String
         let paths: [String]
     }
+    private(set) var ordered = [Project]()
     var assignments = [String: String]()
     var byID = [String: Project]()
     private var roots = [String: Set<String>]()
@@ -138,7 +139,9 @@ struct DesktopProjects: Sendable {
             byID[id] = match
             return
         }
-        byID[id] = Project(id: id, name: name, paths: paths)
+        let project = Project(id: id, name: name, paths: paths)
+        byID[id] = project
+        ordered.append(project)
         for path in paths {
             roots[path, default: []].insert(id)
         }
@@ -186,6 +189,41 @@ struct DesktopProjects: Sendable {
     private func uniqueRoot(_ path: String) -> Project? {
         guard let ids = roots[path], ids.count == 1, let id = ids.first else { return nil }
         return byID[id]
+    }
+
+    var catalog: [[String:Any]] {
+        let counts = Dictionary(grouping:ordered,by:\.name)
+        return ordered.map { project in
+            var row: [String:Any] = ["id":project.id, "name":project.name]
+            row["cwd"] = project.paths.first
+            if project.name.isEmpty || counts[project.name]?.count != 1 {
+                row["issue"] = "请先在 Mac 上为项目设置唯一名称"
+            }
+            return row
+        }
+    }
+
+    func proposedName(_ value: String) throws -> String {
+        let name = value.trimmingCharacters(in:.whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        let visible = name.unicodeScalars.filter { $0 != "\u{200c}" && $0 != "\u{200d}" }
+        let invalid = CharacterSet.controlCharacters.union(.newlines).union(CharacterSet(charactersIn:"/\\:"))
+        guard !visible.isEmpty, name.unicodeScalars.count <= 80, name.utf8.count <= 255, name != ".", name != "..",
+              !visible.contains(where: invalid.contains)
+        else { throw RemoteCodexError.detail("请填写有效的项目名称，不要输入文件路径") }
+        guard !ordered.contains(where:{ $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+            throw RemoteCodexError.detail("已有同名项目，请直接选择或更换名称")
+        }
+        return name
+    }
+
+    func newChatProject(id:String?, directory:String?) -> Project? {
+        guard let id, !id.isEmpty else { return directory.flatMap(newChatProject(at:)) }
+        guard let project = byID[id], !project.name.isEmpty,
+              !ordered.contains(where:{ $0.name == project.name && $0.id != project.id }) else { return nil }
+        if let directory, !directory.isEmpty {
+            guard directory.hasPrefix("/"), project.paths.contains(Self.normalized(directory)) else { return nil }
+        }
+        return project
     }
 
     func newChatProject(at directory: String) -> Project? {
@@ -245,6 +283,7 @@ struct DesktopTimeline: Sendable {
     private(set) var fast: Bool?
     var startedAt: Double?
     var durationMs: Int?
+    private(set) var nativeResume = false
     var open = false
     private var retry: (issue: RemoteCodexContent.SubmissionIssue, expires: Date)?
     private(set) var failureMessage: String?
@@ -263,6 +302,7 @@ struct DesktopTimeline: Sendable {
 
     mutating func restoreActivity(turn: String, pending: Set<String>) {
         self.turn = turn
+        nativeResume = false
         open = true
         state = "running"
         questions = pending
@@ -318,6 +358,9 @@ struct DesktopTimeline: Sendable {
         let tid = event["turn_id"] as? String
         switch type {
         case "task_started":
+            let trigger = (event["turn_attribution"] as? Object)?["turn_trigger"] as? String
+            nativeResume = (trigger == "resume_interrupted_task" || trigger == "app_update_resume") &&
+                (event["root_turn_id"] as? String ?? tid) == tid
             retry = nil
             failureMessage = nil
             turn = tid
@@ -353,6 +396,7 @@ struct DesktopTimeline: Sendable {
             guard let item = event["item"] as? Object, let kind = item["type"] as? String,
                   let id = item["id"] as? String else { return }
             if let tid, turn != tid {
+                nativeResume = false
                 turn = tid
                 failureMessage = nil
                 startedAt = nil
@@ -366,11 +410,11 @@ struct DesktopTimeline: Sendable {
             }
             if statusOnly && kind != "UserMessage" && kind != "AgentMessage" { return }
             var row: Object = ["id": id]
+            row["desktopTurn"] = tid ?? turn
             switch kind {
             case "UserMessage":
                 let content = item["content"] as? [Object] ?? []
                 row["type"] = "userMessage"
-                row["desktopTurn"] = tid ?? turn
                 row["desktopTime"] = RemoteTaskClock.seconds(record["timestamp"])
                 row["clientId"] = item["client_id"] as? String ?? item["clientId"] as? String
                 row["content"] = content

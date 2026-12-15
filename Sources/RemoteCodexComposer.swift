@@ -90,6 +90,7 @@ extension DesktopQuestionControl {
         guard let web = windowArea(app) else { throw issue }
         // Navigation uses ChatGPT's own per-thread draft storage. Never edit the departing field.
         if let thread, DesktopProjects.selected(home: home) != thread.id {
+            try await openSidebarIfHidden(app,web:web,validate:validate)
             let title = thread.name
             let candidates = search(web, key: "AXButtonSearchKey", text: title, visibleOnly: false).filter {
                 label($0) == title && classes($0).contains("before:pointer-events-auto") && !inConversation($0, web: web)
@@ -111,6 +112,7 @@ extension DesktopQuestionControl {
         } else if thread == nil {
             // Opening another new chat can replace an existing project draft.
             if Composer(app:app,home:home,web:web,thread:nil,project:project)?.matches() == true { return }
+            try await openSidebarIfHidden(app,web:web,validate:validate)
             let names = project.map { ["在 \($0) 中开始新聊天","Start new chat in \($0)","New chat in \($0)"] }
                 ?? ["新聊天","新对话","New chat"]
             let candidates = search(web, key: "AXButtonSearchKey", visibleOnly: false).filter {
@@ -601,6 +603,7 @@ extension DesktopQuestionControl {
         func submit(_ action: Action, text: String, files: [URL], choice: RemoteModelOptions.Choice?,
                     recover: @MainActor (String) -> Void = DesktopDraftRecovery.show,
                     validate: () async throws -> Void) async throws {
+            guard action != .queue else { throw RemoteCodexError.detail("跟随消息应等待当前任务完成") }
             let primary = action == .send ? try DesktopShortcut.primary(home: home, text: text) : nil
             let original = try snapshot()
             if let choice {
@@ -690,7 +693,7 @@ extension DesktopQuestionControl {
 
         private func triggerFollowUp(_ action: Action, text: String, fileCount: Int, choice: RemoteModelOptions.Choice?,
                                      validate: () async throws -> Void) async throws {
-            guard action != .send else { throw changed }
+            guard action == .steer else { throw changed }
             for _ in 0..<16 {
                 try await Task.sleep(for: .milliseconds(90))
                 guard matches(), contains(text), attachments().count == fileCount else { throw changed }

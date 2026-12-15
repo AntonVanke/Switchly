@@ -66,6 +66,7 @@ extension RemoteCodexContent {
         var results: [Object] = []
         var positions = [String: Int]()
         for row in raw {
+            let start = results.count
             if let replies = questionReplies(row) {
                 var seen = Set<String>()
                 for reply in replies where seen.insert(reply.call).inserted {
@@ -92,6 +93,9 @@ extension RemoteCodexContent {
                     }
                     results.append(item)
                 }
+            }
+            if let turn = row["desktopTurn"] as? String, !turn.isEmpty {
+                for i in start..<results.count { results[i]["turnId"] = turn }
             }
         }
         return results

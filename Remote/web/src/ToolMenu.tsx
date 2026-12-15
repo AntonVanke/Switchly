@@ -39,11 +39,12 @@ export function ToolMenu({commands,draft,patch,close,action,catalog,active,threa
     checked:!!draft.plan,run:()=>{patch({plan:!draft.plan});close()}})
   if(!commands)add(Command,'快捷指令','commands','模型、思考和用量')
   const pick=(tool:Tool)=>{patch({tool:tool.id===draft.tool?undefined:tool.id,toolName:tool.id===draft.tool?undefined:tool.name});close()}
+  const visible=filter?[]:options.filter(o=>[o.name,o.desc].join(' ').toLowerCase().includes(query))
   return <Sheet title={commands?'快捷指令':'附件与工具'} close={close}>
     <div className="toolMenu">
       <div className="search row"><Search/><input value={search} placeholder="搜索快捷指令" aria-label="搜索快捷指令"
         onChange={e=>setSearch(e.target.value)}/>{search&&<button aria-label="清空搜索" onClick={()=>setSearch('')}><X/></button>}</div>
-      {!filter&&<div className="actions">{options.filter(o=>[o.name,o.desc].join(' ').toLowerCase().includes(query)).map(({name,icon:Icon,desc,checked,run})=>
+      {!filter&&<div className="actions">{visible.map(({name,icon:Icon,desc,checked,run})=>
         <button key={name} className="toolRow" onClick={run} aria-pressed={checked}><Icon/><b>{name}</b><span className="txt grow">{desc}</span>
           {checked===undefined?<ChevronRight/>:checked?<Check className="plus"/>:null}</button>)}</div>}
       {!!all.length&&<div role="group" aria-label="工具类型" className="kinds">
@@ -51,7 +52,7 @@ export function ToolMenu({commands,draft,patch,close,action,catalog,active,threa
           onClick={()=>{setFilter(n);setDetail('')}}>{c}</button>)}
       </div>}
       {catalog.error?<Problem message={catalog.error} retry={()=>void catalog.run()}/>:catalog.busy&&!all.length?
-        <div className="details">正在读取工具…</div>:!tools.length&&!options.length&&<div className="details">{query?'未找到工具':'暂无可用工具'}</div>}
+        <div className="details">正在读取工具…</div>:!tools.length&&!visible.length&&<div className="details">{query?'未找到工具':'暂无可用工具'}</div>}
       {tools.map(t=>{
         const Icon=icons[group(t)]
         const open=detail===t.id

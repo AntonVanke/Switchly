@@ -1,12 +1,14 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {androidApp,installed,checkForUpdates,UpdateSheet,useAndroidUpdate,useTaskAlerts} from "./Android"
-import {ArrowLeftRight,Bell,Camera,Download,ChartNoAxesColumn,ChevronDown,CloudOff,Folder,ImageMinus,MessagesSquare,Monitor,Moon,SquarePen,RefreshCw,ScanLine,Settings2,Sun,Unlink,Wifi} from 'lucide-react'
+import {ArrowLeftRight,Bell,Camera,Download,ChartNoAxesColumn,ChevronDown,CloudOff,ImageMinus,MessagesSquare,Monitor,Moon,SquarePen,RefreshCw,ScanLine,Settings2,Sun,Unlink,Wifi} from 'lucide-react'
 import {client} from './transport'
 import {type Accounts, type Draft, HistoryCache,useQuery,useThreads} from './data'
 import type {SendMode} from './sendMode'
 import {Problem,Row,Sheet,Segments,errorText} from './ui'
-import {Conversations,newSelection,type Selection} from './Conversations'
+import {NewChat} from './NewChat'
+import {editorKey} from './storage'
+import {Conversations,type Selection} from './Conversations'
 import {Chat} from './Chat'
 import {Avatar,AccountPage} from './Accounts'
 import {Dashboard} from './Dashboard'
@@ -152,7 +154,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
   useEffect(()=>client.subscribe(e=>{if(e.event==='recent')setCachedAt(client.recent?.savedAt)}),[])
   const [issue,setIssue]=useState('')
   const [unlinking,setUnlinking]=useState(false)
-  const draftsKey=target?.id||'new:'+(target?.cwd||'')
+  const draftsKey=editorKey(target)
   const editing=!!target
   const navigated=useRef(false)
   useEffect(()=>{
@@ -170,7 +172,18 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
     let current=true
     async function load(){
       let value:Draft|undefined
-      try{value=await local?.draft(draftsKey)}
+      try{
+        value=await local?.draft(draftsKey)
+        if(!value&&local&&target?.projectId&&!target.id&&target.cwd){
+          const previous=editorKey({id:'',cwd:target.cwd})
+          const legacy=await local.draft(previous)
+          if(legacy&&current&&!drafts.has(draftsKey)){
+            await local.save(draftsKey,legacy)
+            await local.save(previous,{text:'',files:[]})
+            value=legacy
+          }
+        }
+      }
       catch{if(current)draftIssues.set(draftsKey,'未能读取本机草稿')}
       if(current&&!drafts.has(draftsKey)){
         drafts.set(draftsKey,value??{text:'',files:[]})
@@ -265,7 +278,6 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
     try{await client.unpair()}
     catch(e){setIssue(errorText(e));setUnlinking(false)}
   }
-  const projects=Array.from(new Map(threads.rows.filter(t=>t.project&&t.cwd).map(t=>[t.cwd!,t.project])).entries())
   return <main className="base">
     <div className={'deck'+(wide&&(tab===1||tab===3)?' expanded':'')+(target?leaving?' leaving':' inChat':'')+(split?' split'+(sidebar||!target?'':' collapsed'):'')}>
       <div className="base homeScreen" inert={!!target&&!leaving&&(!split||!sidebar)}>
@@ -320,7 +332,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
         <button className="foldNew" disabled={!online} onClick={()=>setShow('new')}><SquarePen/>新建对话</button>
       </div>}
       {target&&drafts.has(draftsKey)&&<div className="base chatScreen" inert={leaving}>
-        <Chat key={draftsKey} mode={mode} target={selected?{...selected,sentFrom:target.sentFrom}:target} cache={cache} accounts={()=>go(1)} online={online} back={back} open={open} refresh={()=>void threads.refresh()}
+        <Chat key={draftsKey} mode={mode} chooseProject={()=>setShow('new')} target={selected?{...selected,sentFrom:target.sentFrom}:target} cache={cache} accounts={()=>go(1)} online={online} back={back} open={open} refresh={()=>void threads.refresh()}
           usage={()=>go(2)} sessionUsage={users.value&&!!users.value.sessionUsage} sidebar={split?sidebar:undefined} toggleSidebar={toggleSidebar}
           host={host} connection={connection[status]} offline={disconnected&&!online} device={device}
           draft={drafts.get(draftsKey)!} change={changeDraft} draftError={draftIssues.get(draftsKey)}/>
@@ -340,10 +352,8 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
       <div className="cta"><button className="secondary" onClick={close}>取消</button>
         <button className="danger" disabled={unlinking} onClick={unlink}>解除配对</button></div>
     </Sheet>}
-    {show==='new'&&<Sheet title="新建对话" close={close}>
-      <Row icon={MessagesSquare} title="未归入项目" onClick={()=>open(newSelection())}/>
-      {projects.map(([cwd,name])=><Row key={cwd} icon={Folder} title={name} onClick={()=>open(newSelection(name,cwd))}/>)}
-    </Sheet>}
+    {show==='new'&&<NewChat open={open} close={close} projects={threads.projects} rows={threads.rows}
+      online={online} refresh={()=>void threads.refresh()}/>}
   </main>
 }
 

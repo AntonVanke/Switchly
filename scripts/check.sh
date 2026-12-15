@@ -14,6 +14,8 @@ compiler=(/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library -target "$(un
 "$scratch/remote-wire-check"
 "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteCodexChecks.swift -o "$scratch/remote-codex-check"
 "$scratch/remote-codex-check"
+"${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteFollowChecks.swift -o "$scratch/remote-follow-check"
+"$scratch/remote-follow-check"
 "${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteModelChecks.swift -o "$scratch/remote-model-check"
 "$scratch/remote-model-check"
 "${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteProjectChecks.swift -o "$scratch/remote-project-check"
@@ -28,6 +30,9 @@ if command -v node >/dev/null && node -e 'process.exit(process.features.typescri
     if [[ -n "${SWITCHLY_TEST_ELECTRON:-}" && -d Remote/web/node_modules/vite ]]; then
         node Tests/RemoteAnswerChecks.mjs "$SWITCHLY_TEST_ELECTRON"
         node Tests/RemoteMediaChecks.mjs "$SWITCHLY_TEST_ELECTRON"
+        node Tests/RemoteNewChatChecks.mjs "$SWITCHLY_TEST_ELECTRON"
+        node Tests/RemoteActivityChecks.mjs "$SWITCHLY_TEST_ELECTRON"
+        node Tests/RemoteFollowWebChecks.mjs "$SWITCHLY_TEST_ELECTRON"
     fi
 fi
 "${compiler[@]}" Shared/LoginItemState.swift Sources/LoginItemController.swift Tests/LoginItemChecks.swift -o "$scratch/login-item-check"
@@ -39,6 +44,10 @@ if [[ -n "${SWITCHLY_TEST_ELECTRON:-}" ]]; then
     "$scratch/remote-question-window-check" "$SWITCHLY_TEST_ELECTRON"
     "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteComposerWindowChecks.swift -o "$scratch/remote-composer-window-check"
     "$scratch/remote-composer-window-check" "$SWITCHLY_TEST_ELECTRON"
+    "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteProjectWindowChecks.swift -o "$scratch/remote-project-window-check"
+    "$scratch/remote-project-window-check" "$SWITCHLY_TEST_ELECTRON"
+    "${compiler[@]}" Sources/{GenerationSpeedStream,DesktopAccountSwitch,DesktopTaskContinuation,DesktopResumeControl,CodexAccounts}.swift Sources/RemoteCodex*.swift Tests/DesktopResumeWindowChecks.swift -o "$scratch/resume-window-check"
+    "$scratch/resume-window-check" "$SWITCHLY_TEST_ELECTRON"
 else
     "$scratch/remote-steer-check"
 fi

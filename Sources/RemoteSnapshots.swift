@@ -16,7 +16,7 @@ struct RemoteRecent {
                 guard let questions = item["questions"] as? [Object], !questions.isEmpty,
                       questions.allSatisfy({ $0["isSecret"] as? Bool != true && $0["question"] is String }) else { return nil }
             }
-            var row = item.filter { ["id","kind","title","category","files","answers","answered","replyTo","questions","blocks"].contains($0.key) }
+            var row = item.filter { ["id","kind","turnId","title","category","files","answers","answered","replyTo","questions","blocks"].contains($0.key) }
             let text = item["text"] as? String ?? ""
             row["text"] = text.contains("data:image/") ? "" : clip(text, 256_000)
             if let detail = item["detail"] as? String { row["detail"] = clip(detail, 8_192) }
@@ -103,7 +103,7 @@ struct RemoteRecent {
                 items = Array(old[..<start]) + items
             }
         }
-        var meta = result.filter { ["state","model","fast","depth","startedAt","durationMs"].contains($0.key) }
+        var meta = result.filter { ["state","model","fast","depth","startedAt","durationMs","lastTurnId"].contains($0.key) }
         meta["state"] = (warm ? summary?["state"] as? String : nil) ?? result["state"] as? String ?? "idle"
         meta["project"] = Self.clip(result["project"] as? String ?? summary?["project"] as? String ?? "",128)
         pages[id] = Page(meta:meta,items:Array(items.suffix(600)))
@@ -139,6 +139,7 @@ struct RemoteRecent {
                 if page.items.count > 600 { page.items.removeFirst() }
             }
             page.meta["state"] = status
+            if let turn = value["lastTurnId"] as? String { page.meta["lastTurnId"] = turn }
             page.meta["durationMs"] = duration
             page.meta["startedAt"] = start
             pages[id] = page

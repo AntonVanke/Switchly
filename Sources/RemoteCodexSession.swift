@@ -48,7 +48,7 @@ extension DesktopIndex {
         let active = Self.historyID(thread, rollout: file(thread))
         return rows(Self.history, """
             SELECT rollout_ordinal,CASE WHEN length(item_json)<12000000 THEN item_json ELSE
-            json_object('id',item_id,'type',item_type,'archived',json('true')) END
+            json_object('id',item_id,'type',item_type,'archived',json('true')) END,turn_id
             FROM thread_items WHERE thread_id IN (?1,?2) AND rollout_ordinal<\(before)
             AND item_type IN ('userMessage','agentMessage','commandExecution','contextCompaction',
               'fileChange','imageGeneration','imageView','mcpToolCall','subAgentActivity','plan',

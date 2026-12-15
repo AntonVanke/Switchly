@@ -18,7 +18,7 @@ export async function runWebFixture(electron,name,source){
       define:{'process.env.NODE_ENV':'"production"'},
       plugins:[{name:'test-entry',resolveId(id){if(id===entry)return entry},load(id){if(id===entry)return source}}],
       build:{outDir:temp,emptyOutDir:false,lib:{entry,name:'Checks',formats:['iife'],fileName:()=>'test.js'}}})
-    await writeFile(join(temp,'index.html'),'<body><script src="test.js"></script>')
+    await writeFile(join(temp,'index.html'),'<meta charset="utf-8"><body><script src="test.js"></script>')
     const main=join(temp,'test.cjs')
     await writeFile(main,[
       "const {app,BrowserWindow}=require('electron')",

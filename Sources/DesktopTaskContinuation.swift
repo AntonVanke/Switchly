@@ -38,7 +38,7 @@ struct DesktopTaskContinuation: Sendable {
     enum Activity { case working, finished, changed }
 
     enum Outcome {
-        case noAction, opened, interrupted, running, unavailable, permission, unconfirmed, changed
+        case noAction, opened, interrupted, running, completed, unavailable, permission, unconfirmed, changed
 
         var message: String {
             switch self {
@@ -46,9 +46,10 @@ struct DesktopTaskContinuation: Sendable {
             case .opened: "已切换账号，已返回原会话。"
             case .interrupted: "已返回原会话，点输入框旁的 ▶︎ 继续。"
             case .running: "已返回原会话，原任务正在执行。"
+            case .completed: "已继续原任务，任务已完成。"
             case .unavailable: "已切换账号，原会话未能打开。"
             case .permission: "已返回原会话。请在辅助功能中允许 Switchly，或点 ▶︎ 继续。"
-            case .unconfirmed: "已尝试继续，尚未确认任务启动。"
+            case .unconfirmed: "未收到原任务的启动记录，请查看原会话的 ▶︎。"
             case .changed: "当前会话已变更，已停止自动继续。"
             }
         }
@@ -57,10 +58,10 @@ struct DesktopTaskContinuation: Sendable {
     struct Controls: Sendable {
         let hasAccess: @Sendable () -> Bool
         let press: @Sendable (DesktopProcess, String, @Sendable () -> Bool) async -> Bool
-        var timeout: Duration = .seconds(5)
+        var timeout: Duration = .seconds(12)
 
         static let system = Controls(hasAccess: { AXIsProcessTrusted() }, press: { process, id, verify in
-            DesktopResumeControl.press(in: process, threadID: id, stillSelected: verify)
+            await DesktopResumeControl.press(in: process, threadID: id, stillSelected: verify)
         })
     }
 
@@ -217,13 +218,20 @@ struct DesktopTaskContinuation: Sendable {
 
     private func recoveryState(_ task: Pending, desktop: DesktopSwitchResult) -> Outcome? {
         guard let fresh = TurnEvent.latest(in: task.rollout, since: task.logEnd) else { return nil }
-        if fresh.foregroundStart, let start = fresh.started_at, start >= Int(desktop.process.launched.timeIntervalSince1970),
-           let id = fresh.turn_id, id == task.turnID || (fresh.nativeResume && UUID(uuidString: id) != nil) {
-            return .running
+        func isRestart(_ event: TurnEvent) -> Bool {
+            guard event.foregroundStart, let start = event.started_at, start >= Int(desktop.process.launched.timeIntervalSince1970),
+                  let id = event.turn_id else { return false }
+            return id == task.turnID || (event.nativeResume && UUID(uuidString: id) != nil)
+        }
+        if isRestart(fresh) { return .running }
+        if fresh.turn_id == task.turnID, fresh.type == "turn_aborted", fresh.reason == "shutdown" { return nil }
+        if fresh.ended, let start = TurnEvent.latest(in: task.rollout, since: task.logEnd, skippingLast:true),
+           start.turn_id == fresh.turn_id, isRestart(start) {
+            return fresh.type == "task_complete" && fresh.error == nil ? .completed : .interrupted
         }
         guard fresh.turn_id == task.turnID else { return .opened }
         if fresh.type == "task_complete" { return fresh.error == nil ? .opened : .interrupted }
-        if fresh.type == "turn_aborted" && fresh.reason != "shutdown" { return .interrupted }
+        if fresh.type == "turn_aborted" { return .interrupted }
         return nil
     }
 
@@ -241,12 +249,18 @@ struct DesktopTaskContinuation: Sendable {
     func resume(_ task: Pending, login: CodexAccountSnapshot, desktop: DesktopSwitchResult,
                 automatically: Bool = false) async -> Outcome {
         guard rollout(for: task.threadID) == task.rollout,
-              let event = TurnEvent.latest(in: task.rollout, maximumBytes: .max),
-              event.turn_id == task.turnID || recoveryState(task, desktop: desktop) == .running else { return .noAction }
+              let event = TurnEvent.latest(in: task.rollout, maximumBytes: .max) else { return .noAction }
+        if event.turn_id != task.turnID {
+            // Account verification can outlast an entire native recovery.
+            switch recoveryState(task, desktop: desktop) {
+            case .running, .completed, .interrupted: break
+            default: return .noAction
+            }
+        }
         guard await returnToLocalThread(task.threadID, login: login, desktop: desktop) else { return .unavailable }
         if event.type == "turn_aborted", event.reason == "interrupted", !task.quitInterrupted { return .interrupted }
         var deadline = ContinuousClock.now + (automatically ? controls.timeout : .seconds(2))
-        let earliestPress = ContinuousClock.now + .milliseconds(450)
+        let earliestPress = ContinuousClock.now + .milliseconds(650)
         var attempted = false
         repeat {
             guard !Task.isCancelled, selectedLocalThreadID(login: login) == task.threadID else { return .changed }
@@ -264,7 +278,8 @@ struct DesktopTaskContinuation: Sendable {
             }
             try? await Task.sleep(for: .milliseconds(180))
         } while ContinuousClock.now < deadline
-        return attempted ? .unconfirmed : .interrupted
+        guard !Task.isCancelled, selectedLocalThreadID(login: login) == task.threadID else { return .changed }
+        return recoveryState(task, desktop:desktop) ?? (attempted ? .unconfirmed : .interrupted)
     }
 
     func recover(selected: Pending?, others: [Pending], original: String?, login: CodexAccountSnapshot,
@@ -274,12 +289,12 @@ struct DesktopTaskContinuation: Sendable {
         for task in background {
             let result = await resume(task, login: login, desktop: desktop, automatically: true)
             if result == .changed || result == .unavailable { return result.message }
-            if result == .running { running += 1 }
+            if result == .running || result == .completed { running += 1 }
         }
         var outcome: Outcome = .noAction
         if let selected {
             outcome = await resume(selected, login: login, desktop: desktop, automatically: automatically && !waited)
-            if outcome == .running { running += 1 }
+            if outcome == .running || outcome == .completed { running += 1 }
         } else if !background.isEmpty, let original {
             outcome = await returnToLocalThread(original, login: login, desktop: desktop) ? .opened : .unavailable
         }
@@ -360,7 +375,8 @@ private struct TurnEvent: Decodable {
         turn_attribution?.turn_trigger == "resume_interrupted_task" || turn_attribution?.turn_trigger == "app_update_resume"
     }
     var foregroundStart: Bool {
-        type == "task_started" && (turn_attribution?.turn_trigger == nil || turn_attribution?.turn_trigger == "composer" || nativeResume)
+        type == "task_started" && (turn_attribution?.turn_trigger == nil || turn_attribution?.turn_trigger == "composer" || turn_attribution?.turn_trigger == "queue" ||
+            turn_attribution?.turn_trigger == "edit_user_message" || nativeResume)
             && (root_turn_id == nil || root_turn_id == turn_id)
     }
 

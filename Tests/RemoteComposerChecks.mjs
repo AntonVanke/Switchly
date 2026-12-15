@@ -30,16 +30,22 @@ assert.equal(routeSend('steer',false,true,false,false),'send')
 assert.equal(routeSend('follow',false,true,false,true),'enqueue')
 console.log('Composer numbering, selection, empty line, decimal, checklist and code fence checks passed')
 
-const desktop={state:'thinking',canSteer:true,canQueue:true,steerTurnId:'current',startedAt:420}
+const desktop={state:'thinking',followQueue:true,canSteer:true,canQueue:true,steerTurnId:'current',startedAt:420}
 const cached={state:'thinking',startedAt:420,cachedAt:450}
 assert.equal(actionRoute('steer',true,cached),'unavailable')
 assert.equal(actionRoute('follow',true,cached),'unavailable')
 assert.equal(actionRoute('steer',true,{...desktop,steerTurnId:undefined}),'unavailable')
 assert.equal(actionRoute('steer',true,desktop),'steer')
 assert.equal(actionRoute('follow',true,desktop),'enqueue')
+for(const depth of ['persistent','xhigh',undefined]){
+  const older={...desktop,depth,followQueue:undefined}
+  assert.equal(actionRoute('follow',true,older),'unavailable','older Mac could steer queued follow-ups')
+  assert.equal(actionRoute('steer',true,older),'steer')
+}
+assert.equal(actionRoute('follow',true,{...desktop,steerTurnId:undefined}),'unavailable')
 assert.equal(actionRoute('steer',true,{...desktop,state:'reconnecting',modelBusy:true}),'unavailable')
 assert.equal(actionRoute('steer',true,{turnId:'owned'}),'steer')
-assert.equal(actionRoute('steer',false,{state:'idle',canQueue:true,queued:['pending']}),'enqueue')
+assert.equal(actionRoute('steer',false,{state:'idle',canQueue:true,queued:['pending']}),'unavailable')
 assert.equal(taskChanged(cached,desktop),false)
 assert.equal(taskChanged(cached,{...desktop,startedAt:460}),true)
 assert.equal(taskChanged(desktop,{...desktop,steerTurnId:'different'}),true)
@@ -202,3 +208,9 @@ assert.equal(formatAnswerDraft([{id:'0'},{id:'1'},{id:'2'}],local),'1. 手机\n2
 assert.equal(formatAnswerDraft([{id:'2'}],local),'你好\n中文 123 🐳')
 assert.equal(formatAnswerDraft([{id:'0'},{id:'1'},{id:'2'}],{...local,choices:{}}),'2. 附注\n3. 你好\n中文 123 🐳')
 assert.equal(formatAnswerDraft([{id:'unanswered'}],local),'')
+
+const priorProject={id:'chat',title:'project change',updatedAt:1,state:'idle',project:'A',cwd:'/A',projectId:'first'}
+const [unassigned]=joinIndex([priorProject],[{id:'chat',title:'project change',updatedAt:2,state:'idle',project:''}])
+assert.equal(unassigned.cwd,undefined,'a chat removed from a project must not create its next chat there')
+const [moved]=joinIndex([priorProject],[{id:'chat',title:'project change',updatedAt:2,state:'idle',project:'B',projectId:'second'}])
+assert.equal(moved.cwd,undefined)

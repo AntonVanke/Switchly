@@ -55,6 +55,8 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
     if(changed)failed(restored?issue:'')
   }
   const delivered=!!(threadId&&sent?.id&&history?.items.some(i=>i.kind==='user'&&i.clientMessageId===sent.id))
+  const queued=threadId&&sent?.route==='enqueue'&&sent.id&&!history?.cachedAt
+    ?history?.queueItems?.find(item=>item.local&&item.clientMessageId===sent.id)?.token:undefined
   const confirming=!manual&&sent?.id!==review&&confirmationTime(sent)>0
     ?online?'正在确认':'等待重连':''
   useEffect(()=>{
@@ -75,7 +77,7 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
       if(!transfer.current)reject(sent,'上传已中断')
       return
     }
-    if(delivered){complete(sent,{threadId});return}
+    if(delivered||queued){complete(sent,{threadId,queued:queued||undefined});return}
     if(!online){
       if(manual)setCheck(undefined)
       if(sent.state==='sending')uncertain(sent,'重新连接后再核对发送状态')
@@ -116,7 +118,7 @@ export function useDelivery({threadId,history,online,draft,change,received,faile
     }
     let timer=window.setTimeout(lookup,sent.state==='uncertain'?0:1200)
     return ()=>{active=false;clearTimeout(timer)}
-  },[online,threadId,sent?.id,sent?.state,sent?.relinked,delivered,canCheck,check])
+  },[online,threadId,sent?.id,sent?.state,sent?.relinked,delivered,queued,canCheck,check])
 
   const submit=async(route:Outgoing['route'],params:Record<string,unknown>)=>{
     const staged=beginSend(draft,crypto.randomUUID(),route)

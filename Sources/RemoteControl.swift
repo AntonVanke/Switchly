@@ -72,10 +72,11 @@ final class RemoteControl {
         codex.desktopAnswersEnabled = state.desktopAnswersEnabled
         state.desktopTasksEnabled = defaults.bool(forKey: "remoteDesktopTasks")
         codex.desktopTasksEnabled = state.desktopTasksEnabled
+        codex.accountIdentity = { [weak model] in model?.currentSlot }
         codex.accountIssue = { [weak model] in model?.remoteAccountIssue }
         codex.pressResume = { application, thread, verify in
             guard let process = try? DesktopProcess.current(pid: application.processIdentifier) else { return false }
-            return DesktopResumeControl.press(in: process, threadID: thread, stillSelected: verify)
+            return await DesktopResumeControl.press(in: process, threadID: thread, stillSelected: verify)
         }
         model.$isSwitching.removeDuplicates().sink { [weak self] switching in
             guard let self, switching, self.state.paired else { return }
@@ -143,6 +144,7 @@ final class RemoteControl {
                 relayToken = paired.token
                 state.devices[index].needsPairing = nil
                 state.devices[index].status = "正在连接中继…"
+                codex.followUps.connect(id,key:paired.key)
                 try start(id, paired)
             } catch {
                 state.devices[index].needsPairing = true
@@ -277,8 +279,13 @@ final class RemoteControl {
         if state.pairingDevice == id { revoke(nil) }
         if pending?.id == id {
             let previous = state.pairingDevice
-            do { try store.save(id, device) }
-            catch {
+            do {
+                try store.save(id, device)
+                if let previous, index(previous) != nil {
+                    do { try codex.followUps.relink(previous,to:id,key:device.key) }
+                    catch { _ = store.erase(id); throw error }
+                }
+            } catch {
                 revoke(nil)
                 state.status = error.localizedDescription
                 throw error
@@ -304,6 +311,7 @@ final class RemoteControl {
         }
         guard let i = index(id) else { throw RemoteFailure.invalid }
         idleCodex?.cancel()
+        codex.followUps.connect(id,key:device.key)
         state.devices[i].online = true
         state.devices[i].lastSeen = Date()
         persist()
@@ -343,6 +351,7 @@ final class RemoteControl {
         guard let i = index(id) else { return }
         if state.pairingDevice == id { revoke(nil) }
         removals.cancel(id)
+        codex.followUps.remove(id)
         links.removeValue(forKey: id)?.revoke(replyTo: replyTo)
         Task { [uploads] in await uploads.release(id) }
         state.devices.remove(at: i)
@@ -361,6 +370,9 @@ final class RemoteControl {
         }
         idleCodex = Task { [weak self] in
             try? await Task.sleep(for: .seconds(45))
+            while !Task.isCancelled, let self, self.codex.hasPendingFollows {
+                try? await Task.sleep(for:.seconds(10))
+            }
             if !Task.isCancelled { self?.codex.stop() }
         }
     }
@@ -540,7 +552,7 @@ final class RemoteControl {
             var result = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             result["revision"] = dashboard.speedRevision
             return result
-        case "threads", "thread", "threadActions", "options", "setModel", "servers", "goal", "send", "enqueue", "queued", "stop", "answer", "resource", "continueTask":
+        case "projects", "createProject", "threads", "thread", "threadActions", "options", "setModel", "servers", "goal", "send", "enqueue", "queued", "stop", "answer", "resource", "continueTask":
             guard !model.isSwitching else {
                 throw RemoteFailure.message("正在切换账号")
             }
@@ -549,16 +561,16 @@ final class RemoteControl {
                 var prepared = args
                 prepared["preparedFiles"] = try await uploads.resolve(tokens, device: device)
                 guard index(device) != nil, !model.isSwitching else { throw RemoteFailure.invalid }
-                return try await codex.handle(["method":method, "params":prepared])
+                return try await codex.handle(["method":method, "params":prepared],device:device)
             }
             if method == "answer", let prompt = args["requestId"] as? String {
                 guard answering.insert(prompt).inserted else {
                     throw RemoteFailure.message("其他设备正在提交回答")
                 }
                 defer { answering.remove(prompt) }
-                return try await codex.handle(request)
+                return try await codex.handle(request,device:device)
             }
-            return try await codex.handle(request)
+            return try await codex.handle(request,device:device)
         default: throw RemoteFailure.message("不支持此操作")
         }
     }

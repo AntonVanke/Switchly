@@ -132,7 +132,7 @@ const snapshotLifetime=30*60*1000
 export function cachedHistory(page:History,cachedAt:number):History{
   const {state,project,model,depth,fast,startedAt,durationMs,cursor,gaps,modelBusy}=page
   const items=page.items.map(archivedItem)
-  return {items,state:settledState(state,durationMs),project,model,depth,fast,startedAt,durationMs,cachedAt,cursor,gaps,modelBusy}
+  return {items,state:settledState(state,durationMs),project,model,depth,fast,startedAt,durationMs,cachedAt,cursor,gaps,modelBusy,lastTurnId:page.lastTurnId??page.turnId}
 }
 
 export async function openRecent(secret:CryptoKey,channel:string,data:string):Promise<Recent|undefined>{
@@ -354,7 +354,7 @@ class RemoteClient {
     const id=crypto.randomUUID(), bytes=enc.encode(JSON.stringify({id,method,params}))
     if(bytes.length>16*1024*1024-16)return Promise.reject(new Error('附件过大，请分批发送'))
     return new Promise((resolve,reject)=>{
-      const read=method==='sessionUsage'||method==='thread'||method==='threads'||method==='threadActions'||method==='options'||method==='sendStatus'||method==='answerStatus'||method==='resource'
+      const read=method==='projects'||method==='sessionUsage'||method==='thread'||method==='threads'||method==='threadActions'||method==='options'||method==='sendStatus'||method==='answerStatus'||method==='resource'
       const start=Date.now()
       const timer=window.setTimeout(()=>{
         this.waiting.delete(id)

@@ -48,7 +48,7 @@ export function DeliveryStatus({draft,change,delivery,check}:StatusProps){
 
 type QueueProps={
   queued:string[],items:History['queueItems'],synced:boolean,active:boolean,expectedTurnId?:string,
-  working:boolean,blocked:boolean,close:()=>void,error:string,run:(params:Record<string,unknown>)=>void
+  working:boolean,blocked:boolean,close:()=>void,error:string,run:(params:Record<string,unknown>)=>Promise<boolean>
 }
 export function MessageQueue({queued,items,synced,active,expectedTurnId,working,blocked,close,error,run}:QueueProps){
   const [editing,setEditing]=useState<{token:string,text:string,original:string}>()
@@ -62,14 +62,18 @@ export function MessageQueue({queued,items,synced,active,expectedTurnId,working,
         const edit=editing?.token===token?editing:undefined
         return <section className="queuedMessage" key={token}>
           {edit?<><textarea className="field" rows={4} value={edit.text} aria-label="编辑待发消息"
-            onChange={e=>setEditing({...edit,text:e.target.value})}/>
+            readOnly={working} onChange={e=>setEditing({...edit,text:e.target.value})}/>
             <div className="row">
               <button className="link" disabled={working} onClick={()=>setEditing(undefined)}>取消编辑</button>
-              <button className="link" disabled={working||!edit.text.trim()||edit.text.trim()===edit.original}
-                onClick={()=>run({action:'edit',token,text:edit.text.trim(),expectedText:edit.original})}>保存</button>
+              <button className="link" disabled={working||(!edit.text.trim()&&!item?.attachments?.length)||edit.text.trim()===edit.original}
+                onClick={async()=>{
+                  if(await run({action:'edit',token,text:edit.text.trim(),expectedText:edit.original}))setEditing(undefined)
+                }}>保存</button>
             </div>
           </>:<>
             <div className="row"><Clock3/><span className="messagePreview">{item?.text||'待发消息 '+(index+1)}</span></div>
+            {!!item?.attachments?.length&&<div className="details messagePreview">{item.attachments.join('、')}</div>}
+            {item?.issue&&<div className="details" role="status">{item.issue}</div>}
             <div className="row">
               {(up||down)&&<div className="queueMove">
                 <IconButton label="上移" icon={ArrowUp} disabled={working||!up}
@@ -78,12 +82,12 @@ export function MessageQueue({queued,items,synced,active,expectedTurnId,working,
                   onClick={()=>run({action:'reorder',token,order:queued,direction:'down'})}/>
               </div>}
               {!active&&!index&&item?.canStart!==false&&<button className="link" disabled={working||blocked}
-                onClick={()=>run({action:'start',token})}><Play/>立即发送</button>}
+                onClick={()=>run({action:'start',token,expectedTurnId})}><Play/>立即发送</button>}
               {active&&expectedTurnId&&item?.canSteer&&<button className="link" disabled={working||blocked}
                 onClick={()=>run({action:'steer',token,expectedTurnId})}><CornerDownRight/>引导</button>}
               {item?.canEdit&&<button className="link" disabled={working}
                 onClick={()=>setEditing({token,text:item.text,original:item.text})}>编辑</button>}
-              {item?.canCancel!==false&&<button className="link" disabled={working} onClick={()=>run({action:'cancel',token})}>撤回</button>}
+              {item?.canCancel!==false&&<button className="link" disabled={working} onClick={()=>run({action:'cancel',token})}>{item?.uncertain?'移除记录':'撤回'}</button>}
             </div>
           </>}
         </section>

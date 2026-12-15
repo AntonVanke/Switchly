@@ -9,8 +9,8 @@ export const phases = {
   waiting:['等待回答',CircleHelp,'amber'], reconnecting:['任务重连',RefreshCw,'bad'], modelBusy:['模型繁忙',Hourglass,'amber'], failed:['执行异常',CircleAlert,'bad'],
   paused:['已暂停',Pause,'mid'], approval:['等待确认',ShieldCheck,'amber'], answered:['已回答',CheckCheck,'jade']
 } as const
-export type Selection = Pick<Thread,'id'|'title'|'project'|'cwd'> & Partial<Pick<Thread,'snippet'|'updatedAt'|'state'|'startedAt'|'modelBusy'>> & {sentFrom?:number}
-export const newSelection = (project = '', cwd?:string):Selection => ({id:'',title:'新对话',project,cwd})
+export type Selection = Pick<Thread,'id'|'title'|'project'|'cwd'|'projectId'> & Partial<Pick<Thread,'snippet'|'updatedAt'|'state'|'startedAt'|'modelBusy'>> & {sentFrom?:number}
+export const newSelection = (project = '', cwd?:string, projectId?:string):Selection => ({id:'',title:'新对话',project,cwd,projectId})
 export type DisplayPhase=Phase|'approval'|'answered'
 function phaseKey(state:DisplayPhase,modelBusy?:boolean){
   return state==='reconnecting'&&modelBusy?'modelBusy':state
@@ -31,9 +31,13 @@ export function Conversations({current,list, open, create, online}:Props) {
   for(const t of list.rows) {
     if(filter===1 && t.state!=='waiting' || filter===2&&!running(t.state))continue
     if(q && ![t.project,t.title,t.snippet].join(' ').toLowerCase().includes(q))continue
-    const group=t.project?t.cwd||t.project:''
+    const group=t.project?t.projectId||t.cwd||t.project:''
     if(!grouped.has(group))grouped.set(group,[])
     grouped.get(group)!.push(t)
+  }
+  const catalog=new Map((list.projects||[]).map(p=>[p.id||p.cwd||p.name,p]))
+  for(const [id,p] of catalog){
+    if(!filter&&!grouped.has(id)&&(!q||p.name.toLowerCase().includes(q)))grouped.set(id,[])
   }
   const projects=Array.from(grouped.entries()).sort(([a],[b])=>Number(!a)-Number(!b))
   return <>
@@ -51,14 +55,17 @@ export function Conversations({current,list, open, create, online}:Props) {
     <div className="scroll groups">
       {list.error && <Problem message={list.error} retry={()=>void list.refresh()} />}
       {projects.map(([id,threads],index)=>{
-        const project=threads[0].project
+        const meta=catalog.get(id)
+        const project=meta?.name??threads[0]?.project??''
+        const cwd=meta?meta.cwd:threads[0]?.cwd
+        const projectId=meta?.id??threads[0]?.projectId
         const folded=closed.includes(id)&&!q
         return <section key={id}>
           <div className="sect" style={{'--folder':'var(--'+(id?['blue','violet','jade'][index%3]:'mid')+')'} as CSSProperties}>
-            <button className="groupBtn" aria-expanded={!folded} onClick={()=>setClosed(folded?closed.filter(x=>x!==id):[...closed,id])}>
+            <button className="groupBtn" aria-expanded={threads.length?!folded:undefined} disabled={!threads.length&&(!online||!!meta?.issue)} onClick={()=>threads.length?setClosed(folded?closed.filter(x=>x!==id):[...closed,id]):open(newSelection(project,cwd,projectId))}>
               {id?<Folder />:<MessagesSquare />}<b className="txt">{project||'未归入项目'}</b>
-              <span className="tiny"><ChevronDown/></span></button>
-            {(!project||threads[0].cwd)&&<IconButton icon={Plus} kind="" label={'新建对话 '+project} disabled={!online} onClick={()=>open(newSelection(project,project?threads[0].cwd:undefined))} />}
+              {!!threads.length&&<span className="tiny"><ChevronDown/></span>}</button>
+            {(!project||projectId||cwd)&&<IconButton icon={Plus} kind="" label={'新建对话 '+project} disabled={!online||!!meta?.issue} onClick={()=>open(newSelection(project,cwd,projectId))} />}
           </div>
           <div className="foldRows" inert={folded}><div>{threads.map(t=>{
             const [label,Icon,tone]=phases[phaseKey(t.state,t.modelBusy)]||phases.idle

@@ -26,20 +26,27 @@ final class RemoteCodex {
     private var projects = DesktopProjects()
     private var epoch = UUID()
     private var operation: UUID?
+    private var queuedReceipts = [UUID:RemoteFollowQueue.Entry]()
     private var pendingReceipts = [UUID: ReceiptProof]()
     private var pendingAnswers = [UUID: PendingAnswer]()
     private var confirmed = [String: String]()
     private var latestReceipt = [String: String]()
     private(set) var cards = [String: Card]()
     var desktopAnswersEnabled = false
-    var desktopTasksEnabled = false
+    let followUps: RemoteFollowQueue
+    var accountIdentity: (() -> Int?)?
+    var desktopTasksEnabled = false {
+        didSet { if !desktopTasksEnabled { followUps.pauseAll() } }
+    }
     var accountIssue: (() -> String?)?
-    var pressResume: ((NSRunningApplication, String, () -> Bool) -> Bool)?
+    var pressResume: (@MainActor (NSRunningApplication, String, () async -> Bool) async -> Bool)?
     var hasStandaloneWork: Bool { false }
+    var hasPendingFollows: Bool { !followUps.armedThreads.isEmpty || !queuedReceipts.isEmpty }
 
-    init(home: URL? = nil, emit: @escaping @MainActor (Object) -> Void) {
+    init(home: URL? = nil, followUps: RemoteFollowQueue = RemoteFollowQueue(), emit: @escaping @MainActor (Object) -> Void) {
         let folder = home ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
         self.home = folder
+        self.followUps = followUps
         self.emit = emit
         index = DesktopIndex(home: folder)
         monitor = DesktopMonitor(home: folder)
@@ -47,6 +54,7 @@ final class RemoteCodex {
     }
 
     func stop() {
+        followUps.pauseAll()
         epoch = UUID()
         watching?.cancel()
         watching = nil
@@ -57,6 +65,7 @@ final class RemoteCodex {
         cards.removeAll()
         confirmed.removeAll()
         latestReceipt.removeAll()
+        queuedReceipts.removeAll()
         pendingReceipts.removeAll()
         pendingAnswers.removeAll()
         resources.clear()
@@ -70,13 +79,18 @@ final class RemoteCodex {
         return row
     }
 
-    func handle(_ request: Object) async throws -> Object {
+    func handle(_ request: Object, device: String = "") async throws -> Object {
         let params = request["params"] as? Object ?? [:]
         guard let method = request["method"] as? String else { throw RemoteCodexError.detail("操作无效") }
         switch method {
         case "resource": return try await resources.fetch(params)
         case "threads": return try await list(params)
-        case "thread", "threadActions": return try await history(try thread(params), params, actionsOnly: method == "threadActions")
+        case "projects":
+            projects = await monitor.projects()
+            var result: Object = ["projects":projects.catalog]
+            result["blockedReason"] = blocked(submitting:false)
+            return result
+        case "thread", "threadActions": return try await history(try thread(params), params, actionsOnly: method == "threadActions", device:device)
         case "options": return try await options(params)
         case "goal" where params["objective"] == nil:
             let id = try thread(params).id
@@ -84,25 +98,65 @@ final class RemoteCodex {
                 return [:]
             }
             return ["goal":["objective":row[0],"status":row[1]]]
-        case "setModel","send","enqueue","stop","continueTask","answer","queued":
+        case "createProject","setModel","send","enqueue","stop","continueTask","answer","queued":
             guard operation == nil else { throw RemoteCodexError.detail("Mac 正在处理另一项操作") }
             let ticket = epoch
             operation = ticket
             defer { operation = nil }
+            let localToken = (params["token"] as? String).flatMap { $0.hasPrefix("follow-") ? $0 : nil }
+            if method == "queued", let token = localToken,
+               let action = params["action"] as? String, ["cancel","edit","reorder"].contains(action) {
+                let id = try thread(params).id
+                try followUps.manage(id,device:device,token:token,params:params)
+                queueChanged(id)
+                return [:]
+            }
             let answer = method == "answer"
             let settings = method == "setModel"
             guard let owner = DesktopOwner.current() else { throw RemoteCodexError.detail("请先在 Mac 打开 ChatGPT 和 Codex") }
             func validate() async throws {
                 try Task.checkCancellation()
-                if let reason = blocked(answer: answer, submitting: method != "stop" && !settings) {
+                if let reason = blocked(answer: answer, submitting: method != "stop" && !settings && method != "createProject") {
                     throw RemoteCodexError.detail(reason)
                 }
                 guard epoch == ticket, owner == DesktopOwner.current() else { throw RemoteCodexError.disconnected }
             }
             try await validate()
+            if method == "createProject" {
+                let previous = await monitor.projects()
+                let name = try previous.proposedName(params["name"] as? String ?? "")
+                try await DesktopQuestionControl.createProject(try owner.application(),name:name,beforeCreate:{
+                    _ = try await self.monitor.projects().proposedName(name)
+                },validate:validate)
+                for _ in 0..<55 {
+                    try await Task.sleep(for:.milliseconds(150))
+                    try await validate()
+                    let catalog = await monitor.projects()
+                    let matches = catalog.ordered.filter { $0.name == name && previous.byID[$0.id] == nil }
+                    if matches.count == 1, let added = matches.first,
+                       let record = catalog.catalog.first(where:{ $0["id"] as? String == added.id && $0["issue"] == nil }) {
+                        projects = catalog
+                        return ["project":record]
+                    }
+                }
+                throw RemoteCodexError.detail("尚未在 Mac 找到新项目，请刷新项目列表核对")
+            }
             if settings { return try await setModel(params, owner: owner, validate: validate) }
-            if method == "send" || method == "enqueue" {
-                do { return try await compose(method, params, owner: owner, validate: validate) }
+            if method == "enqueue" {
+                return try await enqueue(params,device:device,owner:owner,validate:validate)
+            }
+            if method == "queued", let token = localToken {
+                let id = try thread(params).id
+                let action = params["action"] as? String
+                guard action == "steer" || action == "start" && followUps.items(id).first?.token == token,
+                      let turn = params["expectedTurnId"] as? String else {
+                    throw RemoteCodexError.detail("请重新查看队列")
+                }
+                return try await submitQueued(id,device:device,token:token,turn:turn,steering:action == "steer",
+                                              owner:owner,validate:validate)
+            }
+            if method == "send" {
+                do { return try await compose(params, owner: owner, validate: validate) }
                 catch RemoteCodexError.unconfirmed(let reason) { return ["unconfirmed":reason] }
             }
             let row = try thread(params)
@@ -141,7 +195,7 @@ final class RemoteCodex {
 
     private func tick() async {
         watchlist = watchlist.filter { $0.value.timeIntervalSinceNow > -60 }
-        let snapshots = await monitor.watch(Set(watchlist.keys))
+        let snapshots = await monitor.watch(Set(watchlist.keys).union(followUps.armedThreads))
         guard !Task.isCancelled else { return }
         let before = observed
         observed = snapshots
@@ -150,6 +204,7 @@ final class RemoteCodex {
             versions[id] = nil
             var change: Object = ["event":"thread","threadId":id,"state":state(fresh),"refresh":true]
             change["turnId"] = fresh.open ? fresh.turn : nil
+            change["lastTurnId"] = fresh.turn
             addClock(&change, fresh)
             emit(change)
         }
@@ -157,6 +212,20 @@ final class RemoteCodex {
             versions[id] = nil
             deltas[id] = nil
             cards = cards.filter { $0.value.thread != id }
+        }
+        for (token,entry) in queuedReceipts {
+            guard followUps.items(entry.thread).contains(where:{ $0.token == entry.token }) else {
+                queuedReceipts[token] = nil
+                continue
+            }
+            if let result = await recheckReceipt(token), let turn = result["turnId"] as? String {
+                followUps.finish(entry,nextTurn:turn)
+                queueChanged(entry.thread)
+            }
+            if pendingReceipts[token] == nil { queuedReceipts[token] = nil }
+        }
+        if operation == nil && !followUps.armedThreads.isEmpty {
+            await advanceQueue(snapshots)
         }
     }
 
@@ -177,13 +246,17 @@ final class RemoteCodex {
             let title = Content.clip(Content.messageText(row.name).body, 160)
             var result: Object = ["id":row.id, "title":title.isEmpty ? (preview.isEmpty ? "新对话" : preview) : title,
                 "project":project?.name ?? "", "state":state(observed[row.id]), "snippet":preview, "updatedAt":row.updated]
-            if let project { result["cwd"] = project.paths.first ?? row.directory }
+            if let project {
+                result["projectId"] = project.id
+                result["cwd"] = project.paths.first
+            }
             addClock(&result, observed[row.id])
             return result
         }
         var result: Object = ["threads":threads, "canPrefetch":true]
         if rows.count > 60 { result["cursor"] = String(offset + 60) }
         if offset == 0 {
+            result["projects"] = projects.catalog
             let stamp = String(try JSONSerialization.data(withJSONObject: result, options: .sortedKeys).hashValue)
             if params["revision"] as? String == stamp { return ["revision":stamp, "unchanged":true] }
             result["revision"] = stamp
@@ -191,7 +264,7 @@ final class RemoteCodex {
         return result
     }
 
-    private func history(_ row: DesktopIndex.Thread, _ params: Object, actionsOnly: Bool) async throws -> Object {
+    private func history(_ row: DesktopIndex.Thread, _ params: Object, actionsOnly: Bool, device:String) async throws -> Object {
         let id = row.id
         let first = params["cursor"] == nil
         let prefetch = params["prefetch"] as? Bool == true
@@ -200,7 +273,15 @@ final class RemoteCodex {
         if first && !prefetch { observed[id] = timeline }
         let current = state(timeline)
         var page: Object = ["threadId":id, "state":current]
-        if let project = projects.project(id, id:row.project, directory:row.directory) { page["project"] = project.name }
+        page["lastTurnId"] = timeline?.turn
+        if first && projects.ordered.isEmpty { projects = await monitor.projects() }
+        if let project = projects.project(id, id:row.project, directory:row.directory) {
+            page["project"] = project.name
+            page["projectId"] = project.id
+            page["cwd"] = project.paths.first
+        } else {
+            page["project"] = ""
+        }
         if first && !prefetch {
             addClock(&page, timeline)
             let active = timeline?.open == true ? timeline?.turn : nil
@@ -213,8 +294,8 @@ final class RemoteCodex {
             if timeline?.turn == nil && reason == nil { reason = "等待 Mac 同步当前轮次" }
             page["blockedReason"] = reason
             page["turnId"] = active
-            page["lastTurnId"] = timeline?.turn
             page["steerTurnId"] = active
+            page["followQueue"] = true
             page["canQueue"] = reason == nil && current != "waiting"
             page["canSteer"] = active != nil && reason == nil && current != "waiting"
             page["canStop"] = active != nil && desktopTasksEnabled && DesktopQuestionControl.sessionIssue == nil && AXIsProcessTrusted()
@@ -226,12 +307,17 @@ final class RemoteCodex {
             page["fast"] = timeline?.fast
             if current == "paused" || current == "failed" { page["resumeTurnId"] = timeline?.turn }
             let queue = index.queue(id)
-            if active == nil && !queue.isEmpty && reason == nil {
+            let held = followUps.items(id)
+            if active == nil && (!queue.isEmpty || !held.isEmpty) && reason == nil {
                 page["blockedReason"] = "Mac 队列中仍有待发消息，请先核对队列"
+                page["queueBlocksSend"] = true
                 page["canQueue"] = false
             }
-            page["queued"] = queue.map(\.token)
-            page["queueItems"] = queue.map { $0.desktopSummary(active: active != nil && reason == nil) }
+            page["queued"] = queue.map(\.token) + held.map(\.token)
+            let canSteer = active != nil && reason == nil && current != "waiting"
+            page["queueItems"] = queue.map { $0.desktopSummary(active:canSteer) } + held.enumerated().map { i, entry in
+                entry.summary(owned:device == entry.device,active:canSteer,first:i == 0 && queue.isEmpty && active == nil && reason == nil)
+            }
             if actionsOnly { return page }
         }
         let failure = (current == "failed" || current == "paused") ? timeline?.failureMessage : nil
@@ -244,7 +330,11 @@ final class RemoteCodex {
         let count = prefetch ? 20 : 100
         let recent = records.prefix(count)
         if records.count > count { page["cursor"] = recent.last?.first }
-        var raw = recent.reversed().compactMap { try? JSONSerialization.jsonObject(with: Data($0[1].utf8)) as? Object }
+        var raw = recent.reversed().compactMap { record -> Object? in
+            guard var entry = try? JSONSerialization.jsonObject(with: Data(record[1].utf8)) as? Object else { return nil }
+            entry["desktopTurn"] = record[2]
+            return entry
+        }
         if first, let timeline {
             raw = Content.mergingDesktop(timeline.items, into: raw)
         }
@@ -262,7 +352,7 @@ final class RemoteCodex {
                 items[index]["requestId"] = key
             }
             if let turn = timeline?.turn, let message = failure {
-                items.append(["id":"failure-" + turn, "kind":"error", "text":message])
+                items.append(["id":"failure-" + turn, "kind":"error", "turnId":turn, "text":message])
             }
             versions[id] = stamp
             page["revision"] = stamp
@@ -271,7 +361,9 @@ final class RemoteCodex {
         for index in items.indices.reversed() {
             let textSize = ["src","text","detail"].reduce(0) { $0 + ((items[index][$1] as? String)?.utf8.count ?? 0) }
             if textSize > remaining {
+                let turn = items[index]["turnId"]
                 items[index] = ["id":items[index]["id"] as? String ?? "\(index)", "kind":"activity","text":"此内容较大，请在 Mac 上查看"]
+                items[index]["turnId"] = turn
             } else { remaining -= textSize }
         }
         if first && !prefetch {
@@ -315,7 +407,7 @@ extension RemoteCodex {
             if await monitor.timeline(row.id)?.open == true || DesktopProjects.selected(home: home) != row.id { return result }
         }
         let project = try? await projectName(params, row: row)
-        let hasProject = row == nil && (params["cwd"] as? String)?.isEmpty == false
+        let hasProject = row == nil && (params["cwd"] != nil || params["projectId"] != nil)
         if access == nil, operation == nil, let app = try? DesktopOwner.current()?.application(),
            var selection = DesktopQuestionControl.currentModel(app, home: home, models: models, thread: row?.id, project: project) {
             if hasProject && project == nil { selection["source"] = "desktop" }
@@ -360,9 +452,9 @@ extension RemoteCodex {
     }
 
     private func projectName(_ params: Object, row: DesktopIndex.Thread?) async throws -> String? {
-        if row == nil, let cwd = params["cwd"] as? String, !cwd.isEmpty {
+        if row == nil, params["cwd"] != nil || params["projectId"] != nil {
             let available = await monitor.projects()
-            guard let value = available.newChatProject(at: cwd) else {
+            guard let value = available.newChatProject(id:params["projectId"] as? String, directory:params["cwd"] as? String) else {
                 throw RemoteCodexError.detail("请重新选择项目")
             }
             return value.name
@@ -370,10 +462,108 @@ extension RemoteCodex {
         return nil
     }
 
-    private func compose(_ method: String, _ params: Object, owner: DesktopOwner,
+    private func queueChanged(_ id:String) {
+        versions[id] = nil
+        emit(["event":"thread","threadId":id,"refresh":true])
+    }
+
+    func enqueue(_ params:Object, device:String, owner:DesktopOwner,
+                 validate:() async throws -> Void) async throws -> Object {
+        let id = try thread(params).id
+        guard let client = params["clientMessageId"] as? String, UUID(uuidString:client) != nil,
+              params["mode"] as? String == "follow", params["files"] == nil, params["tool"] == nil,
+              params["plan"] as? Bool != true else { throw RemoteCodexError.detail("请更新手机端并重新选择内容") }
+        let text = (params["text"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        let files = (params["preparedFiles"] as? [RemoteUpload] ?? []).map(\.file)
+        await follow([id])
+        guard let turn = params["expectedTurnId"] as? String, (params["lastTurnId"] as? String ?? turn) == turn,
+              let current = await monitor.timeline(id), current.open, current.turn == turn,
+              current.questions.isEmpty, current.pauseReason == nil else {
+            throw RemoteCodexError.detail("任务已变化，请核对后再跟随")
+        }
+        guard index.queue(id).isEmpty else { throw RemoteCodexError.detail("请先处理 Mac 队列中的消息") }
+        try await validate()
+        let token = try followUps.append(thread:id,turn:turn,owner:owner,account:accountIdentity?(),device:device,
+                                         client:client,text:text,files:files)
+        versions[id] = nil
+        emit(["event":"thread","threadId":id,"refresh":true,"confirmedClientMessageId":client,"confirmedQueueToken":token])
+        return ["threadId":id,"queued":token]
+    }
+
+    private func advanceQueue(_ snapshots:[String:DesktopTimeline]) async {
+        for id in followUps.armedThreads {
+            guard operation == nil else { return }
+            guard let snapshot = snapshots[id], let turn = snapshot.turn, let first = followUps.items(id).first else {
+                followUps.pause(id,"未找到原任务，请核对后手动发送")
+                queueChanged(id)
+                continue
+            }
+            if snapshot.open && snapshot.turn == followUps.waitingTurn(id) { continue }
+            let owner = DesktopOwner.current()
+            guard followUps.ready(id,timeline:snapshot,owner:owner,account:accountIdentity?(),
+                                  desktopQueued:!index.queue(id).isEmpty), let owner else {
+                if !followUps.armedThreads.contains(id) { queueChanged(id) }
+                continue
+            }
+            let ticket = epoch
+            operation = ticket
+            defer { operation = nil }
+            do {
+                _ = try await submitQueued(id,device:first.device,token:first.token,turn:turn,
+                                           steering:false,owner:owner,automatic:true) {
+                    try Task.checkCancellation()
+                    guard self.epoch == ticket, DesktopOwner.current() == owner,
+                          self.followUps.waitingTurn(id) == turn else { throw RemoteCodexError.disconnected }
+                    if let issue = self.blocked() { throw RemoteCodexError.detail(issue) }
+                }
+            } catch {
+                if followUps.armedThreads.contains(id) { followUps.pause(id,error.localizedDescription) }
+                queueChanged(id)
+            }
+            return
+        }
+    }
+
+    private func submitQueued(_ id:String, device:String, token:String, turn:String, steering:Bool,
+                              owner:DesktopOwner, automatic:Bool = false,
+                              validate:() async throws -> Void) async throws -> Object {
+        let identity = accountIdentity?()
+        func current() async throws {
+            try await validate()
+            guard identity == accountIdentity?(), followUps.items(id).contains(where: { $0.token == token && $0.device == device }),
+                  let snapshot = await monitor.timeline(id), snapshot.turn == turn, snapshot.open == steering,
+                  !automatic || snapshot.state == "idle", snapshot.questions.isEmpty,
+                  index.queue(id).isEmpty else { throw RemoteCodexError.detail("任务已变化，请核对发送队列") }
+        }
+        try await current()
+        let entry = try followUps.claim(id,device:device,token:token)
+        queueChanged(id)
+        defer { queueChanged(id) }
+        var params:Object = ["threadId":id,"clientMessageId":entry.client,"text":entry.text,"lastTurnId":turn,
+                             "preparedFiles":entry.files.map(RemoteUpload.init(file:)), "mode":steering ? "steer" : "follow"]
+        if steering { params["expectedTurnId"] = turn }
+        do {
+            let reply = try await compose(params,owner:owner,heldToken:token,validate:current)
+            if let next = reply["turnId"] as? String {
+                followUps.finish(entry,nextTurn:next)
+                return reply
+            }
+            if reply["occupied"] as? Bool == true { throw RemoteCodexError.detail("任务已更新，请核对待发消息") }
+            if let lookup = reply["lookup"] as? UUID { queuedReceipts[lookup] = entry }
+            throw RemoteCodexError.unconfirmed("未确认这条待发消息，请核对原对话")
+        } catch RemoteCodexError.unconfirmed(let reason) {
+            followUps.hold(entry,reason:reason,uncertain:true)
+            return ["unconfirmed":reason]
+        } catch {
+            followUps.hold(entry,reason:error.localizedDescription,uncertain:false)
+            throw error
+        }
+    }
+
+    private func compose(_ params: Object, owner: DesktopOwner, heldToken:String? = nil,
                          validate: () async throws -> Void) async throws -> Object {
         typealias Action = DesktopQuestionControl.Action
-        let action: Action = method == "enqueue" ? .queue : params["mode"] as? String == "steer" ? .steer : .send
+        let action: Action = params["mode"] as? String == "steer" ? .steer : .send
         let row = params["threadId"] == nil ? nil : try thread(params)
         let expected = params["expectedTurnId"] as? String
         let stale = RemoteCodexError.detail("桌面任务已变化，请核对最新进度")
@@ -391,9 +581,12 @@ extension RemoteCodex {
         let choice = action == .send ? try RemoteModelOptions.Choice(params, models: RemoteModelOptions.models(home: home)) : nil
         let prior: DesktopTimeline?
         if let row { prior = await monitor.timeline(row.id) } else { prior = nil }
+        if let row, action == .send && heldToken == nil && !followUps.items(row.id).isEmpty {
+            throw RemoteCodexError.detail("请先处理已有的待发消息")
+        }
         if action != .send {
             guard expected != nil, expected == prior?.turn, prior?.open == true else { throw stale }
-        } else if prior?.open == true { return ["occupied":true] }
+        } else if prior?.open == true || expected != nil { return ["occupied":true] }
         if let last = params["lastTurnId"] as? String, last != prior?.turn { throw stale }
         let queued = row.map { index.queue($0.id).map(\.token) } ?? []
         let existing = row == nil ? Set(index.rows("state_5.sqlite", "SELECT id FROM threads").compactMap(\.first)) : []
@@ -401,7 +594,10 @@ extension RemoteCodex {
         let previous = Set(prior?.items.compactMap { $0["type"] as? String == "userMessage" ? $0["id"] as? String : nil } ?? [])
         func current() async throws {
             try await validate()
-            guard let row else { return }
+            guard let row else {
+                if project != nil, try await projectName(params, row:nil) != project { throw stale }
+                return
+            }
             guard index.file(row.id) != nil, let fresh = await monitor.timeline(row.id),
                   fresh.turn != nil, fresh.turn == prior?.turn, fresh.open == (action != .send),
                   !fresh.open || fresh.questions.isEmpty, index.queue(row.id).map(\.token) == queued,
@@ -421,8 +617,8 @@ extension RemoteCodex {
         let uncertain = "尚未核实桌面回执，请核对原对话，勿重复发送"
         guard let submittedAt, originalEpoch == epoch else { throw RemoteCodexError.unconfirmed(uncertain) }
         let proof = ReceiptProof(owner:owner, epoch:originalEpoch, client:client, action:action, thread:row?.id,
-                                 directory:params["cwd"] as? String, priorTurn:prior?.turn, previous:previous,
-                                 existing:existing, queued:Set(queued), since:submittedAt,
+                                 directory:params["cwd"] as? String, projectID:params["projectId"] as? String, priorTurn:prior?.turn, previous:previous,
+                                 existing:existing, since:submittedAt,
                                  digest:RemoteQueueEntry.digest(text), files:files)
         // Leave the desktop controls available for the next question. A slower
         // history write is reconciled by sendStatus using this same proof.
@@ -457,10 +653,10 @@ extension RemoteCodex {
         let action: DesktopQuestionControl.Action
         let thread: String?
         let directory: String?
+        let projectID: String?
         let priorTurn: String?
         let previous: Set<String>
         let existing: Set<String>
-        let queued: Set<String>
         let since: Int64
         let digest: SHA256.Digest
         let files: [URL]
@@ -500,20 +696,11 @@ extension RemoteCodex {
     private func receipt(_ proof: ReceiptProof) async -> Object? {
         guard let id = proof.thread ?? DesktopProjects.selected(home:home), !proof.existing.contains(id),
               let file = index.file(id) else { return nil }
-        if proof.thread == nil, let cwd = proof.directory, !cwd.isEmpty {
+        if proof.thread == nil, proof.projectID != nil || proof.directory != nil {
+            let available = await monitor.projects()
             guard let row = index.threads(id:id).first,
-                  DesktopProjects.normalized(row.directory) == DesktopProjects.normalized(cwd) else { return nil }
-        }
-        if proof.action == .queue {
-            let entries = index.queue(id, since:proof.since, through:proof.through).filter {
-                !proof.queued.contains($0.token) && proof.matches($0.inputs)
-            }
-            if entries.count == 1, let entry = entries.first {
-                versions[id] = nil
-                emit(["event":"thread","threadId":id,"refresh":true,
-                      "confirmedClientMessageId":proof.client,"confirmedQueueToken":entry.token])
-                return ["threadId":id, "queued":entry.token]
-            }
+                  let intended = available.newChatProject(id:proof.projectID, directory:proof.directory),
+                  available.project(id,id:row.project,directory:row.directory)?.id == intended.id else { return nil }
         }
         let records = index.userItems(id, rollout:file, since:proof.since, through:proof.through)
         var candidates = records.compactMap { record -> (String,String)? in
@@ -663,12 +850,21 @@ extension RemoteCodex {
                 if let snapshot = await monitor.timeline(id), snapshot.turn == turn && !snapshot.open { return [:] }
             }
         case "continueTask":
-            guard pressResume?(app,id,{
-                self.desktopTasksEnabled && DesktopOwner.current() == owner && DesktopProjects.selected(home:self.home) == id
-            }) == true else { throw RemoteCodexError.detail("请在 Mac 展开已暂停的原对话") }
-            for _ in 0..<50 {
-                try await Task.sleep(for:.milliseconds(140))
-                if let snapshot = await monitor.timeline(id), let next = snapshot.turn, next != turn, snapshot.startedAt != nil {
+            let deadline = ContinuousClock.now + .seconds(6)
+            while true {
+                try await selected()
+                if await pressResume?(app,id,{ (try? await selected()) != nil }) == true { break }
+                guard ContinuousClock.now < deadline else { throw RemoteCodexError.detail("Mac 原对话没有可用的 ▶︎ 继续按钮") }
+                try await Task.sleep(for:.milliseconds(200))
+            }
+            for _ in 0..<80 {
+                try await Task.sleep(for:.milliseconds(150))
+                try await validate()
+                if let snapshot = await monitor.timeline(id), let next = snapshot.turn, next != turn {
+                    guard snapshot.nativeResume, snapshot.startedAt != nil else { throw issue }
+                    guard snapshot.open || snapshot.state == "idle" else {
+                        throw RemoteCodexError.detail(snapshot.failureMessage ?? "原任务已再次暂停，请查看原对话")
+                    }
                     return ["threadId":id,"turnId":next,"continued":true]
                 }
             }

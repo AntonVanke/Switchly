@@ -232,13 +232,18 @@ struct RemoteComposerWindowChecks {
             precondition(value() == draft && recovered.isEmpty, value().debugDescription)
             print("Persistent, multiline text, emoji, separate question field and draft restoration passed")
             try await mode("queue")
-            try await send(.queue,"排队")
-            precondition(title() == "2/跟随/排队" && value() == draft,title())
+            let beforeQueue = title()
+            do { try await send(.queue,"1");preconditionFailure("A follow-up touched the live editor") }
+            catch RemoteCodexError.detail {}
+            precondition(title() == beforeQueue && value() == draft)
+            try await send(.steer,"手动引导")
+            precondition(title() == "2/引导/手动引导" && value() == draft,title())
             try await mode("steer")
             try await send(.steer,"引导当前轮")
             precondition(title() == "3/引导/引导当前轮" && value() == draft,title())
-            try await send(.queue,"备用快捷键")
-            precondition(title() == "4/跟随/备用快捷键" && value() == draft,title())
+            do { try await send(.queue,"备用快捷键");preconditionFailure("Queue shortcut submitted") }
+            catch RemoteCodexError.detail {}
+            precondition(title() == "3/引导/引导当前轮" && value() == draft,title())
             let last = title()
             do {
                 try await send(.steer,"撤销") { if value() == "撤销" { throw RemoteCodexError.disconnected } }
@@ -257,7 +262,7 @@ struct RemoteComposerWindowChecks {
             for (position, message) in ["手机图片", ""].enumerated() {
                 try await editor.submit(.steer,text:message,files:[image],choice:nil,
                                         recover:{ recovered.append($0) }) {}
-                precondition(title() == "\(5+position)/引导/\(message)+图",title())
+                precondition(title() == "\(4+position)/引导/\(message)+图",title())
                 precondition(value() == draft && recovered.isEmpty)
             }
             try await send(.steer,"并发")
