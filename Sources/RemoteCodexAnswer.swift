@@ -312,6 +312,13 @@ enum DesktopQuestionControl {
         return Page(panel:panel, field:editor, action:action, editor:editor, immediate:false)
     }
 
+    // Chromium can flatten the question navigator and the answer footer into
+    // one AX group. Only the footer's Next commits the current answer.
+    private static func isFooterAction(_ button: AXUIElement, skips: [AXUIElement]) -> Bool {
+        classes(button).contains("h-token-button-composer") ||
+            !skips.contains { classes($0).contains("h-token-button-composer") }
+    }
+
     // The request card may not render its footer until the editor gets focus or input.
     // In that case require the card container, title, ordered options and a unique field.
     private static func requestPage(_ reply: Reply, actions: Set<String>, in web: AXUIElement) -> Page? {
@@ -336,7 +343,11 @@ enum DesktopQuestionControl {
                 seen.append(parent)
                 let lines = search(parent,key:"AXStaticTextSearchKey",visibleOnly:false).map(label)
                 guard hasQuestion(reply.question,lines:lines) else { break }
-                let buttons = search(parent,key:"AXButtonSearchKey").filter { actions.contains(label($0)) && !isComposer($0) }
+                let controls = search(parent,key:"AXButtonSearchKey")
+                let skips = controls.filter { skipLabels.contains(label($0)) }
+                let buttons = controls.filter {
+                    actions.contains(label($0)) && !isComposer($0) && isFooterAction($0, skips:skips)
+                }
                 guard buttons.count <= 1 else { return nil }
                 guard let candidate = page(reply,action:buttons.first,in:parent,modern:true) else { break }
                 if let result, result != candidate { return nil }
@@ -363,7 +374,8 @@ enum DesktopQuestionControl {
                   !isComposer(node), inConversation(node, web:web) else { return false }
             if last && submitLabels.contains(name) { return true }
             guard let row: AXUIElement = attribute(node,kAXParentAttribute) else { return false }
-            return skips.contains { attribute($0,kAXParentAttribute) == row }
+            let nearby = skips.filter { attribute($0,kAXParentAttribute) == row }
+            return !nearby.isEmpty && isFooterAction(node, skips:nearby)
         }
         if candidates.isEmpty { return requestPage(reply,actions:actions,in:web) }
         guard candidates.count == 1, let (action, name) = candidates.first else {

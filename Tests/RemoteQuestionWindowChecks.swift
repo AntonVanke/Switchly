@@ -126,6 +126,35 @@ struct RemoteQuestionWindowChecks {
             }
           }
         }
+        const initial=[...panel.childNodes]
+        const footerField=document.querySelector('footer textarea')
+        const header='<button disabled>上一题</button><span>第 1 题，共 2 题</span><button>下一题</button>'
+        const editor='<div class="ProseMirror" style="white-space:pre-wrap" role="textbox" contenteditable="true"><p><br></p></div>'
+        const skip='<button class="h-token-button-composer">跳过</button>'
+        panel.innerHTML=header+'<h2>提交结果如何？</h2><div role="radiogroup">'+
+          '<button role="radio" aria-checked="true">等待</button><button role="radio" aria-checked="false">完成</button></div>'+
+          editor+skip+'<button class="h-token-button-composer" disabled>下一步</button>'
+        const [prev,browse,pending,done,omit,next]=panel.querySelectorAll('button')
+        const wrong=()=>document.title='wrong'
+        browse.onclick=omit.onclick=pending.onclick=wrong
+        done.onclick=()=>{
+          pending.setAttribute('aria-checked','false')
+          done.setAttribute('aria-checked','true')
+          next.disabled=false
+        }
+        next.onclick=()=>{
+          if(document.title!=='ready'||done.getAttribute('aria-checked')!=='true')return wrong()
+          panel.innerHTML='<button>上一题</button><span>第 2 题，共 2 题</span><button disabled>下一题</button>'+
+            '<h2>输入两行文字</h2>'+editor+skip+'<button class="h-token-button-composer">发送</button>'
+          const [back,forward,skipText,send]=panel.querySelectorAll('button')
+          back.onclick=skipText.onclick=wrong
+          send.onclick=()=>{
+            const value=panel.querySelector('.ProseMirror').innerText.trimEnd()
+            if(document.title!=='ready'||value!=='折叠屏 123 🍵\\n第二行'||footerField.value!=='保留原草稿')return wrong()
+            panel.replaceChildren(...initial)
+            document.title='two answers'
+          }
+        }
         </script>
         """.write(to:directory.appendingPathComponent("card.html"), atomically:true, encoding:.utf8)
         let process = Process()
@@ -148,14 +177,19 @@ struct RemoteQuestionWindowChecks {
                 let actual: String = Control.attribute(window,kAXTitleAttribute) ?? "window gone"
                 throw RemoteCodexError.detail("Expected \(title), got \(actual)")
             }
+            let text = "折叠屏 123 🍵\n第二行"
+            let status = Reply(question:"提交结果如何？",text:"完成",isOption:true,options:["等待","完成"])
+            let note = Reply(question:"输入两行文字",text:text,isOption:false)
+            try await Control.fill([status,note],in:web,validate:{},selected:selected)
+            try await expect("two answers")
+            print("Question navigation ignored, footer advanced and multiline answer submitted once")
             for mismatch in [Reply(question:"错误题目", text:choices[3], isOption:true, options:choices),
                              Reply(question:first, text:choices[3], isOption:true, options:Array(choices.reversed()))] {
                 do {
                     try await Control.fill([mismatch], in:web, validate:{}, selected:selected)
                     preconditionFailure("A different card was accepted")
-                } catch { precondition(Control.attribute(window,kAXTitleAttribute) == "ready") }
+                } catch { precondition(Control.attribute(window,kAXTitleAttribute) == "two answers") }
             }
-            let text = "折叠屏 123 🍵\n第二行"
             let replies = [pick, Reply(question:"补充说明",text:text,isOption:false), Reply(question:"填写备注",text:text,isOption:false)]
             try await Control.fill(replies,in:web,validate:{},selected:selected)
             try await expect("received 3")
