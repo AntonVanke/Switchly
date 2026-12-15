@@ -63,13 +63,65 @@ struct RemoteFollowChecks {
         expectFailure { try edit(two,["action":"cancel"]) }
         queue.finish(first, nextTurn:"next")
         precondition(queue.items(thread).first?.text=="下一轮 🌊")
+        // The conversation index can contain the new receipt one poll before
+        // the event stream leaves the previous completed turn.
+        precondition(!ready(idle) && queue.waitingTurn(thread) == "next")
         precondition(!ready(snapshot("next","inProgress")))
         precondition(ready(snapshot("next","completed")))
         let current=try queue.claim(thread,device:device,token:one)
-        queue.hold(current,reason:"回执丢失",uncertain:true)
+        queue.hold(current,reason:"回执丢失",state:.awaitingReceipt)
         precondition(!ready(snapshot("next","completed")))
         expectFailure { _ = try queue.claim(thread,device:device,token:one) }
-        try edit(one,["action":"cancel"])
+        func followNext(_ text:String) throws -> String {
+            try queue.append(thread:thread,turn:"next",owner:owner,account:1,device:device,
+                             client:UUID().uuidString,text:text,files:[])
+        }
+        let b = try followNext("第二条"), c = try followNext("第三条")
+        precondition(queue.items(thread).map(\.token) == [one,b,c])
+        precondition(queue.items(thread)[0].state == .uncertain && queue.items(thread)[1].issue != nil)
+        precondition(!ready(snapshot("next","completed")))
+        expectFailure { _ = try add("另一轮") }
+        expectFailure { _ = try queue.append(thread:thread,turn:"next",owner:owner,account:2,device:device,
+                                             client:UUID().uuidString,text:"不同账号",files:[]) }
+        queue.finish(current,nextTurn:"next")
+        precondition(ready(snapshot("next","completed")))
+        precondition(queue.items(thread).map(\.token) == [b,c] && queue.items(thread).allSatisfy { $0.issue == nil })
+        let steer = try queue.claim(thread,device:device,token:c)
+        precondition(steer.text=="第三条")
+        let d = try followNext("第四条")
+        precondition(!ready(snapshot("next","completed")))
+        queue.hold(steer,reason:"等待核对",state:.awaitingReceipt)
+        precondition(!ready(snapshot("next","completed")))
+        queue.finish(steer,nextTurn:"next")
+        precondition(queue.items(thread).map(\.token)==[b,d] && ready(snapshot("next","completed")))
+        let secondSteer = try queue.claim(thread,device:device,token:b)
+        queue.hold(secondSteer,reason:"未知",state:.awaitingReceipt)
+        try edit(b,["action":"cancel"])
+        queue.finish(secondSteer,nextTurn:"next")
+        precondition(!ready(snapshot("next","completed")))
+        let e = try followNext("手动处理")
+        precondition(!ready(snapshot("next","completed")) && queue.items(thread).last?.issue != nil)
+        for token in [d,e] { try edit(token,["action":"cancel"]) }
+        let suspended = try add("已暂停")
+        let pending = try queue.claim(thread,device:device,token:suspended)
+        queue.hold(pending,reason:"等待核对",state:.awaitingReceipt)
+        let tail = try add("不能跨账号自动发送")
+        queue.pauseAll()
+        queue.finish(pending,nextTurn:"active")
+        precondition(!ready(idle) && queue.items(thread).map(\.token) == [tail])
+        try edit(tail,["action":"cancel"])
+        let overdue = try add("回执超时")
+        let timedOut = try queue.claim(thread,device:device,token:overdue)
+        queue.hold(timedOut,reason:"等待确认",state:.awaitingReceipt)
+        let afterExpiry = try add("下一条")
+        queue.hold(timedOut,reason:"回执超时",state:.unconfirmed)
+        precondition(queue.waitingTurn(thread) == nil && !ready(idle))
+        try edit(overdue,["action":"cancel"])
+        try edit(afterExpiry,["action":"cancel"])
+        let fresh = try add("新建队列")
+        queue.hold(timedOut,reason:"迟到的通知",state:.unconfirmed)
+        precondition(ready(idle) && queue.items(thread).first?.issue == nil)
+        try edit(fresh,["action":"cancel"])
         for (view,app,account,desktop) in [(snapshot("active","interrupted"),owner,1,false),
               (snapshot("active","failed"),owner,1,false),(snapshot("changed","completed"),owner,1,false),
               (idle,changed,1,false),(idle,owner,2,false),(idle,owner,1,true)] {

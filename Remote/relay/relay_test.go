@@ -112,6 +112,24 @@ func TestPairIsolationReconnectAndStreaming(t *testing.T) {
 	presence(t, p, false)
 }
 
+func TestPublicRelayKeepsNewAndExistingDevicesIsolated(t *testing.T) {
+	url := testURL(t, "")
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	fresh := connect(t, url, "mac", a, "")
+	previous := connect(t, url, "mac", b, "retired")
+	presence(t, fresh, false)
+	presence(t, previous, false)
+	first := connect(t, url, "phone", a, "")
+	second := connect(t, url, "phone", b, "")
+	for _, c := range []*websocket.Conn{fresh, previous, first, second} {
+		presence(t, c, true)
+	}
+	frame(t, fresh, first, []byte("first pair"))
+	frame(t, previous, second, []byte("second pair"))
+	frame(t, second, previous, []byte("second reply"))
+	frame(t, first, fresh, []byte("first reply"))
+}
+
 func TestRejectInvalidInput(t *testing.T) {
 	url := testURL(t, "test-access")
 	for _, o := range []string{"https://foreign.example.test", "http://relay.example.test", "null"} {
@@ -125,6 +143,7 @@ func TestRejectInvalidInput(t *testing.T) {
 	closed(t, connect(t, url, "phone", "short", ""), 1008)
 	closed(t, connect(t, url, "phone", strings.Repeat("z", 64), ""), 1008)
 	closed(t, connect(t, url, "unknown", ch, ""), 1008)
+	closed(t, connect(t, url, "mac", ch, ""), 1008)
 	closed(t, connect(t, url, "mac", ch, "wrong"), 1008)
 	p := connect(t, url, "phone", ch, "")
 	presence(t, p, false)

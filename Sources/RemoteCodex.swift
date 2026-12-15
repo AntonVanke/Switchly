@@ -99,10 +99,13 @@ final class RemoteCodex {
             }
             return ["goal":["objective":row[0],"status":row[1]]]
         case "createProject","setModel","send","enqueue","stop","continueTask","answer","queued":
-            guard operation == nil else { throw RemoteCodexError.detail("Mac 正在处理另一项操作") }
+            // An enqueue writes only the phone queue. It can run while a prior
+            // entry owns the composer, without releasing that operation's lock.
+            let exclusive = method != "enqueue"
+            guard !exclusive || operation == nil else { throw RemoteCodexError.detail("Mac 正在处理另一项操作") }
             let ticket = epoch
-            operation = ticket
-            defer { operation = nil }
+            if exclusive { operation = ticket }
+            defer { if exclusive { operation = nil } }
             let localToken = (params["token"] as? String).flatMap { $0.hasPrefix("follow-") ? $0 : nil }
             if method == "queued", let token = localToken,
                let action = params["action"] as? String, ["cancel","edit","reorder"].contains(action) {
@@ -195,7 +198,8 @@ final class RemoteCodex {
 
     private func tick() async {
         watchlist = watchlist.filter { $0.value.timeIntervalSinceNow > -60 }
-        let snapshots = await monitor.watch(Set(watchlist.keys).union(followUps.armedThreads))
+        let armed = followUps.armedThreads
+        let snapshots = await monitor.watch(Set(watchlist.keys).union(armed))
         guard !Task.isCancelled else { return }
         let before = observed
         observed = snapshots
@@ -218,14 +222,19 @@ final class RemoteCodex {
                 queuedReceipts[token] = nil
                 continue
             }
-            if let result = await recheckReceipt(token), let turn = result["turnId"] as? String {
+            let result = await recheckReceipt(token)
+            guard !Task.isCancelled, queuedReceipts[token] != nil else { continue }
+            if let turn = result?["turnId"] as? String {
                 followUps.finish(entry,nextTurn:turn)
+                queueChanged(entry.thread)
+            } else if pendingReceipts[token] == nil {
+                followUps.hold(entry,reason:"未收到回执，请核对原对话，勿重复发送",state:.unconfirmed)
                 queueChanged(entry.thread)
             }
             if pendingReceipts[token] == nil { queuedReceipts[token] = nil }
         }
-        if operation == nil && !followUps.armedThreads.isEmpty {
-            await advanceQueue(snapshots)
+        if operation == nil && !armed.isEmpty {
+            await advanceQueue(snapshots, watched:armed)
         }
     }
 
@@ -490,8 +499,8 @@ extension RemoteCodex {
         return ["threadId":id,"queued":token]
     }
 
-    private func advanceQueue(_ snapshots:[String:DesktopTimeline]) async {
-        for id in followUps.armedThreads {
+    private func advanceQueue(_ snapshots:[String:DesktopTimeline], watched:Set<String>) async {
+        for id in followUps.armedThreads.intersection(watched) {
             guard operation == nil else { return }
             guard let snapshot = snapshots[id], let turn = snapshot.turn, let first = followUps.items(id).first else {
                 followUps.pause(id,"未找到原任务，请核对后手动发送")
@@ -549,13 +558,19 @@ extension RemoteCodex {
                 return reply
             }
             if reply["occupied"] as? Bool == true { throw RemoteCodexError.detail("任务已更新，请核对待发消息") }
-            if let lookup = reply["lookup"] as? UUID { queuedReceipts[lookup] = entry }
-            throw RemoteCodexError.unconfirmed("未确认这条待发消息，请核对原对话")
+            if let lookup = reply["lookup"] as? UUID {
+                queuedReceipts[lookup] = entry
+                let pending = steering ? "正在确认引导，请勿重复提交" : "正在确认发送，请勿重复提交"
+                let message = reply["draftUnchanged"] as? Bool == true ? reply["unconfirmed"] as? String ?? pending : pending
+                followUps.hold(entry,reason:message,state:.awaitingReceipt)
+                return ["unconfirmed":message]
+            }
+            throw RemoteCodexError.unconfirmed(reply["unconfirmed"] as? String ?? "未收到回执，请核对原对话")
         } catch RemoteCodexError.unconfirmed(let reason) {
-            followUps.hold(entry,reason:reason,uncertain:true)
+            followUps.hold(entry,reason:reason,state:.unconfirmed)
             return ["unconfirmed":reason]
         } catch {
-            followUps.hold(entry,reason:error.localizedDescription,uncertain:false)
+            followUps.hold(entry,reason:error.localizedDescription,state:.notSubmitted)
             throw error
         }
     }
@@ -643,7 +658,7 @@ extension RemoteCodex {
             pendingReceipts[oldest.key] = nil
         }
         pendingReceipts[token] = proof
-        return ["unconfirmed":reason, "lookup":token]
+        return ["unconfirmed":reason, "lookup":token, "draftUnchanged":unchanged]
     }
 
     private struct ReceiptProof {

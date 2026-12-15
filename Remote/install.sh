@@ -2,6 +2,7 @@
 set +x
 set -euo pipefail
 umask 077
+token_set=${SWITCHLY_MAC_TOKEN+x}
 token=${SWITCHLY_MAC_TOKEN-}
 unset SWITCHLY_MAC_TOKEN
 base=/opt/switchly-remote
@@ -106,7 +107,7 @@ else
     fi
     if [[ -n $token ]]; then
         printf 'SWITCHLY_MAC_TOKEN=%s\n' "$token" >> "$target/relay.env"
-    elif [[ -n $old ]]; then
+    elif [[ -z $token_set && -n $old ]]; then
         awk '/^SWITCHLY_MAC_TOKEN=/' "$old/relay.env" >> "$target/relay.env"
     fi
     unset token

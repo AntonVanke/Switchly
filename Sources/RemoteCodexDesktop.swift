@@ -642,11 +642,15 @@ extension DesktopProjects {
         return "electron-owner-atoms:" + owner
     }
 
-    static func route(home: URL) -> String? {
+    static func route(home: URL, homeComposer: Bool = false) -> String? {
         guard let scope = ownerScope(home: home),
-              let route = DesktopIndex(home: home).rows(DesktopIndex.settings,
-                "SELECT value FROM settings WHERE scope=? AND key='desktop-last-route-v1'",
-                scope).first?.first,
+              let row = DesktopIndex(home: home).rows(DesktopIndex.settings,
+                "SELECT count(*),max(value) FROM settings WHERE scope=? AND key='desktop-last-route-v1'",
+                scope).first else { return nil }
+        // The desktop removes this setting on its home screen. Never treat an
+        // unreadable database, an unknown owner or a malformed route as home.
+        if row[0] == "0" && homeComposer { return "/" }
+        guard row[0] == "1", let route = row.last,
               let json = try? JSONSerialization.jsonObject(with: Data(route.utf8), options: .fragmentsAllowed),
               let path = (json as? String) ?? (json as? [String: Any])?["route"] as? String,
               let url = URLComponents(string: path), url.host == nil, url.scheme == nil, url.fragment == nil,

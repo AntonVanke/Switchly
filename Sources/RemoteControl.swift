@@ -12,10 +12,18 @@ struct RemotePairing: Codable {
         try RelayConfiguration(host: host, token: token).host
     }
 
-    init(host: String, token: String) throws {
-        self.host = try Self.address(host, token: token)
-        self.token = token
-        self.key = RemoteWire.generate()
+    init(host: String, token: String = "", key: Data = RemoteWire.generate()) throws {
+        let config = try RelayConfiguration(host:host,token:token)
+        self.host = config.host
+        self.token = config.token
+        self.key = key
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy:CodingKeys.self)
+        try self.init(host:values.decode(String.self,forKey:.host),
+                      token:values.decodeIfPresent(String.self,forKey:.token) ?? "",
+                      key:values.decode(Data.self,forKey:.key))
     }
 }
 
@@ -67,6 +75,9 @@ final class RemoteControl {
             } catch {
                 if state.host.isEmpty { state.status = error.localizedDescription }
             }
+        }
+        if state.host.isEmpty, defaults.data(forKey: devicesKey) == nil, !defaults.bool(forKey: "remoteDevicePaired") {
+            state.host = RelayConfiguration.defaultHost
         }
         state.desktopAnswersEnabled = defaults.bool(forKey: "remoteDesktopAnswers")
         codex.desktopAnswersEnabled = state.desktopAnswersEnabled
@@ -120,6 +131,7 @@ final class RemoteControl {
 
     func restore() {
         guard links.isEmpty else { return }
+        defer { if state.host.isEmpty { state.host = RelayConfiguration.defaultHost } }
         if let data = defaults.data(forKey: devicesKey) {
             guard let list = try? JSONDecoder().decode([RemoteDeviceState].self, from: data) else {
                 state.status = "配对记录无法读取"

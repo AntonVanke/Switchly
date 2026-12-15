@@ -109,9 +109,10 @@ struct RemoteComposerWindowChecks {
             enabled()
           },120)
         }
-        submit.onclick=()=>receive(submit.textContent)
+        // A successful accessibility press may leave the focused editor untouched.
+        submit.onclick=()=>{if(submit.textContent!=='引导')receive(submit.textContent)}
         input.onkeydown=e=>{
-          if(!e.metaKey && e.key==='Enter' && submit.textContent==='发送'){
+          if(!e.metaKey && e.key==='Enter'){
             e.preventDefault()
             receive(submit.textContent)
           }else if(e.metaKey && e.key==='Enter'){

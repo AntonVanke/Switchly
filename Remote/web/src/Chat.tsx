@@ -2,7 +2,7 @@ import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ChartNoAxesColumn,ArrowUp,Clock3,CloudOff,ClipboardList,PanelLeftClose,PanelLeftOpen,ChevronDown,ChevronLeft,ChevronRight,Command,CornerDownRight,Ellipsis,Folder,Layers,ListChecks,Paperclip,Plus,Play,RefreshCw,Square,SquarePen,X,Zap} from 'lucide-react'
 import {SessionUsage} from './SessionUsage'
 import {ToolMenu,GoalMenu,newSketch} from './ToolMenu'
-import {client} from './transport'
+import {client,DeliveryUncertain} from './transport'
 import {type Draft,type Options,type HistoryCache,type Item,running,useHistory,useQuery} from './data'
 import {Status,type Selection, newSelection} from './Conversations'
 import {Activity,activityTitle,normalizeDepth} from './Activity'
@@ -161,8 +161,9 @@ export function Chat({chooseProject,mode,online,offline,target,back,draft,draftE
   const active=running(phase)
   const expectedTurnId=actions?.turnId??actions?.steerTurnId
   const canStop=active&&!!expectedTurnId&&(actions?.canStop??!!actions?.turnId)
-  const queued=online&&history.synced?history.data?.queued??[]:[]
-  const queueHead=history.data?.queueItems?.find(item=>item.token===queued[0])
+  const queue=actions?.queueItems?actions:online&&history.synced?history.data:undefined
+  const queued=queue?.queued??[]
+  const queueHead=queue?.queueItems?.find(item=>item.token===queued[0])
   const route=actionRoute(sendMode,active,actions)
   const enqueue=route==='enqueue'||active&&sendMode==='follow'
   const accountBlocked=threadId?actions?.accountBlocked:options.value?.accountBlocked
@@ -393,8 +394,14 @@ export function Chat({chooseProject,mode,online,offline,target,back,draft,draftE
       else void history.refresh()
       return true
     }catch(e){
-      setError(errorText(e))
       void history.refresh()
+      // The Mac tracks delayed receipts per queue token. Keep the warning on
+      // that row, so it disappears with the receipt and never blocks a follow-up.
+      if(method==='queued'&&e instanceof DeliveryUncertain&&e.fromMac){
+        const live=await history.syncActions()
+        if(live?.queueItems&&!live.queueItems.some(i=>i.token===params.token&&!i.uncertain))return false
+      }
+      setError(errorText(e))
       return false
     }
     finally {setWorking(false)}
@@ -616,8 +623,8 @@ export function Chat({chooseProject,mode,online,offline,target,back,draft,draftE
         </div>
       </div>
     </div>
-    {sheet==='queue'&&<MessageQueue close={close} queued={queued} items={history.data?.queueItems}
-      synced={online&&history.synced} active={active} expectedTurnId={expectedTurnId??actions?.lastTurnId} working={working} blocked={blocked&&!actions?.queueBlocksSend}
+    {sheet==='queue'&&<MessageQueue close={close} queued={queued} items={queue?.queueItems}
+      synced={!!queue} active={active} expectedTurnId={expectedTurnId??actions?.lastTurnId} working={working} blocked={blocked&&!actions?.queueBlocksSend}
       error={error} run={params=>run('queued',params)}/>}
     {sheet==='photos'&&<PhotoPicker close={close} add={addFiles} shot={shot}/>}
     {editor&&<PhotoEditor file={editor.file} label={editor.replace==null?'加入草稿':'完成'} close={()=>setEditor(undefined)}
@@ -673,7 +680,7 @@ export function Chat({chooseProject,mode,online,offline,target,back,draft,draftE
       {threadId&&<Row icon={RefreshCw} title="同步最新消息" onClick={()=>{close();sync()}}/>}
     </Sheet>}
     {sheet==='session'&&threadId&&<Sheet title="会话用量" close={close}>
-      <SessionUsage online={online} thread={threadId} supported={sessionUsage}/>
+      <SessionUsage online={online} connection={connection} thread={threadId} supported={sessionUsage}/>
     </Sheet>}
     {sheet==='activity'&&<Activity state={status} history={currentActivity?task:undefined} models={models}
       prompt={activity.ids&&!activity.turn?undefined:items.find((item,index)=>item.kind==='user'&&belongsToTurn(item,index,activity.turn))?.text}

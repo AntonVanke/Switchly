@@ -221,6 +221,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible {outline:2px sol
 .crumb .row,.status .row {flex:none}
 .device {flex-shrink:1;min-width:0}
 .light.warn {background:var(--amber)}
+.light.pending{background:var(--dim)}
+.homeScreen>.tabs{margin-top:auto}
 .pair {width:min(100%, 420px);margin:auto;padding:24px 28px;overflow:auto;text-align:center}
 .pair img {display:block;margin:0 auto 12px}
 .pair .blurb {margin:14px auto 16px;max-width:310px;text-wrap:balance}

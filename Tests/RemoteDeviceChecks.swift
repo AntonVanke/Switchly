@@ -279,7 +279,8 @@ struct RemoteDeviceChecks {
             }
         }
         let clean = launch()
-        precondition(clean.state.host.isEmpty && !clean.state.hasRelayFile)
+        let publicHost = "switchly.antonvanke.com"
+        precondition(clean.state.host == publicHost && !clean.state.hasRelayFile)
         for bad in ["", "   ", "http://localhost", "https://", "host#pair=123",
                     "foo@relay.example","relay.example:0","relay.example:65536","relay.example:",
                     "a..b", "a-.test", "foo.bar.", "300.2.3.4", "example.com/q", "host?q"] {
@@ -293,7 +294,7 @@ struct RemoteDeviceChecks {
         clean.pair(host: "other.example", token: "")
         precondition(attempts.count == 1)
         attempts[0].0.onRelayRejected("中继访问令牌缺失或无效")
-        precondition(!clean.state.pairing && clean.state.host.isEmpty && clean.state.status.contains("令牌"))
+        precondition(!clean.state.pairing && clean.state.host == publicHost && clean.state.status.contains("令牌"))
         precondition(defaults.string(forKey: "remoteRelayHost") == nil)
         clean.pair(host: "https://Fixture.example:8443/", token: "correct")
         attempts[0].0.onRelayReady()
@@ -302,7 +303,25 @@ struct RemoteDeviceChecks {
         precondition(clean.state.pairingURL?.hasPrefix("https://fixture.example:8443/#pair=") == true)
         clean.revoke(nil)
         attempts[1].0.onRelayReady()
-        precondition(!clean.state.pairing && clean.state.host.isEmpty)
+        precondition(!clean.state.pairing && clean.state.host == publicHost)
+        clean.pair(host:clean.state.host,token:"")
+        precondition(attempts.last!.1.host == publicHost && attempts.last!.1.token.isEmpty)
+        attempts.last!.0.onRelayReady()
+        precondition(clean.state.pairingURL?.hasPrefix("https://\(publicHost)/#pair=") == true)
+        clean.revoke(nil)
+        let oldKey = RemoteWire.generate()
+        let previous = try JSONSerialization.data(withJSONObject:[
+            "host":publicHost,"token":"retired-private-key","key":oldKey.base64EncodedString()
+        ])
+        let restored = try JSONDecoder().decode(RemotePairing.self, from:previous)
+        precondition(restored.host == publicHost && restored.key == oldKey && restored.token.isEmpty)
+        let publicConfig = try RelayConfiguration(host:"https://SWITCHLY.AntonVanke.com:443/",token:"retired")
+        precondition(publicConfig.token.isEmpty)
+        let distinctPort = try RelayConfiguration(host:publicHost + ":9443",token:"private")
+        precondition(distinctPort.token == "private")
+        try Data(#"{"host":"relay.example"}"#.utf8).write(to:file)
+        let hostOnly = try RelayConfiguration.read(file)
+        precondition(hostOnly.host == "relay.example" && hostOnly.token.isEmpty)
 
         let credential = "fixture-private-access"
         defaults.set("", forKey: "remoteRelayHost")
@@ -310,7 +329,7 @@ struct RemoteDeviceChecks {
         defer { try? FileManager.default.removeItem(at: file) }
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath:file.path)
         let unsafe = launch()
-        precondition(!unsafe.state.hasRelayFile && unsafe.state.host.isEmpty && unsafe.state.status.contains("权限"))
+        precondition(!unsafe.state.hasRelayFile && unsafe.state.host == publicHost && unsafe.state.status.contains("权限"))
         let imported = try RelayConfiguration.read(file)
         precondition(imported.host == "fixture.example" && imported.token == credential)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath:file.path)

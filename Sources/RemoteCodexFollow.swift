@@ -37,9 +37,12 @@ final class RemoteFollowQueue {
         var turn: String
         let owner: DesktopOwner
         let account: Int?
+        var previous: (turn:String, until:ContinuousClock.Instant)?
     }
     private var batches = [String:[Entry]]()
     private var anchors = [String:Anchor]()
+    private let awaitingReceipt = "等待队列中的消息确认"
+    private let paused = "队列已暂停，请核对后手动发送"
     private let root: URL
     private var keys = [String:SymmetricKey]()
     private var stale: RemoteCodexError { .detail("待发消息已变化，请重新查看队列") }
@@ -126,7 +129,9 @@ final class RemoteFollowQueue {
 
     func items(_ id: String) -> [Entry] { batches[id] ?? [] }
     func waitingTurn(_ id:String) -> String? { anchors[id]?.turn }
-    var armedThreads: Set<String> { Set(anchors.keys) }
+    var armedThreads: Set<String> {
+        Set(anchors.keys.filter { id in items(id).allSatisfy { $0.state == .waiting } })
+    }
 
     func append(thread:String, turn:String, owner:DesktopOwner, account:Int?, device:String,
                 client:String, text:String, files:[URL]) throws -> String {
@@ -135,19 +140,24 @@ final class RemoteFollowQueue {
             guard existing.device == device, existing.text == text, existing.files == files else { throw stale }
             return existing.token
         }
-        if !rows.isEmpty {
-            guard let anchor = anchors[thread], anchor.turn == turn, anchor.owner == owner, anchor.account == account,
-                  rows.first?.device == device, rows.allSatisfy({ $0.state == .waiting }) else {
-                throw RemoteCodexError.detail("请先处理已有的待发消息")
-            }
+        if let first = rows.first, first.device != device {
+            throw RemoteCodexError.detail("另一台手机已在此对话排队")
+        }
+        if let anchor = anchors[thread],
+           anchor.turn != turn || anchor.owner != owner || anchor.account != account {
+            throw RemoteCodexError.detail("桌面任务或账号已变化，请核对待发消息")
         }
         guard !turn.isEmpty, !text.isEmpty || !files.isEmpty, rows.count < 64 else {
             throw RemoteCodexError.detail("请检查消息内容和待发队列")
         }
         let token = "follow-" + UUID().uuidString
-        rows.append(Entry(device:device,thread:thread,client:client,token:token,text:text,files:files))
+        let first = rows.isEmpty
+        let issue = !first && anchors[thread] == nil ? paused :
+            rows.contains(where: { $0.state == .uncertain }) ? awaitingReceipt : nil
+        rows.append(Entry(device:device,thread:thread,client:client,token:token,text:text,files:files,issue:issue))
         try save(thread,rows,device:device)
-        anchors[thread] = Anchor(turn:turn,owner:owner,account:account)
+        // Appending is safe during reconciliation. It must never rearm a stopped or restored queue.
+        if first { anchors[thread] = Anchor(turn:turn,owner:owner,account:account) }
         return token
     }
 
@@ -155,8 +165,9 @@ final class RemoteFollowQueue {
         var rows = items(thread)
         guard let i = rows.firstIndex(where: { $0.token == token && $0.device == device }),
               rows.allSatisfy({ $0.state != .submitting }) else { throw stale }
+        var discardedUnconfirmed = false
         switch params["action"] as? String {
-        case "cancel": rows.remove(at:i)
+        case "cancel": discardedUnconfirmed = rows.remove(at:i).state == .uncertain
         case "edit":
             guard rows[i].state == .waiting, rows[i].text == params["expectedText"] as? String,
                   let text = (params["text"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines),
@@ -171,6 +182,7 @@ final class RemoteFollowQueue {
         default: throw stale
         }
         try save(thread,rows,device:device)
+        if discardedUnconfirmed { pause(thread,paused) }
     }
 
     func pause(_ thread:String, _ reason:String) {
@@ -181,15 +193,21 @@ final class RemoteFollowQueue {
     }
 
     func pauseAll() {
-        for thread in armedThreads { pause(thread,"桌面连接已变化，请核对后手动发送") }
+        for thread in Array(anchors.keys) { pause(thread,"桌面连接已变化，请核对后手动发送") }
     }
 
     func ready(_ id:String, timeline:DesktopTimeline, owner:DesktopOwner?, account:Int?, desktopQueued:Bool) -> Bool {
-        guard let anchor = anchors[id], batches[id]?.first?.state == .waiting else { return false }
-        guard timeline.turn == anchor.turn, owner == anchor.owner, account == anchor.account, !desktopQueued else {
+        guard let anchor = anchors[id], let rows = batches[id], rows.allSatisfy({ $0.state == .waiting }) else { return false }
+        guard owner == anchor.owner, account == anchor.account, !desktopQueued else {
             pause(id,"桌面任务或队列已变化，请核对后手动发送")
             return false
         }
+        if let previous = anchor.previous, timeline.turn == previous.turn, previous.until > .now { return false }
+        guard timeline.turn == anchor.turn else {
+            pause(id,"桌面任务已变化，请核对后手动发送")
+            return false
+        }
+        anchors[id]?.previous = nil
         guard !timeline.open else { return false }
         guard timeline.state == "idle" && timeline.questions.isEmpty else {
             pause(id,"上轮未正常完成，请核对后手动发送")
@@ -210,21 +228,37 @@ final class RemoteFollowQueue {
     func finish(_ entry:Entry, nextTurn:String) {
         let id = entry.thread
         guard batches[id]?.contains(where:{ $0.token == entry.token && $0.device == entry.device && $0.state != .waiting }) == true else { return }
-        let next = items(id).filter { $0.token != entry.token }
+        var next = items(id).filter { $0.token != entry.token }
+        if anchors[id] != nil && !next.contains(where: { $0.state == .uncertain }) {
+            for i in next.indices where next[i].state == .waiting { next[i].issue = nil }
+        }
         do {
             try save(id,next,device:entry.device)
-            anchors[id]?.turn = nextTurn
-        } catch { hold(entry,reason:"已提交，请核对后移除",uncertain:true) }
+            // The message index may lead the task event stream. Ignore only
+            // the immediately preceding turn for a bounded catch-up period.
+            if let turn = anchors[id]?.turn, turn != nextTurn {
+                anchors[id]?.previous = (turn,.now.advanced(by:.seconds(15)))
+                anchors[id]?.turn = nextTurn
+            }
+        } catch { hold(entry,reason:"已提交，请核对后移除",state:.unconfirmed) }
     }
 
-    func hold(_ entry:Entry,reason:String,uncertain:Bool) {
+    enum Hold { case awaitingReceipt, unconfirmed, notSubmitted }
+
+    func hold(_ entry:Entry,reason:String,state:Hold) {
         let id = entry.thread
-        guard var rows = batches[id], let i = rows.firstIndex(where:{ $0.token == entry.token }) else { return }
-        rows[i].state = uncertain ? .uncertain : .waiting
+        guard var rows = batches[id],
+              let i = rows.firstIndex(where:{ $0.token == entry.token && $0.device == entry.device }),
+              rows[i].state != .waiting else { return }
+        rows[i].state = state == .notSubmitted ? .waiting : .uncertain
         rows[i].issue = reason
+        if state == .awaitingReceipt && anchors[id] != nil {
+            for k in rows.indices where rows[k].state == .waiting { rows[k].issue = awaitingReceipt }
+        } else {
+            anchors[id] = nil
+            for k in rows.indices where k != i && rows[k].state == .waiting { rows[k].issue = paused }
+        }
         batches[id] = rows
-        pause(id,"队列已暂停，请核对后手动发送")
-        batches[id]?[i].issue = reason
-        try? save(id,items(id),device:entry.device)
+        try? save(id,rows,device:entry.device)
     }
 }

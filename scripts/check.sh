@@ -33,6 +33,7 @@ if command -v node >/dev/null && node -e 'process.exit(process.features.typescri
         node Tests/RemoteNewChatChecks.mjs "$SWITCHLY_TEST_ELECTRON"
         node Tests/RemoteActivityChecks.mjs "$SWITCHLY_TEST_ELECTRON"
         node Tests/RemoteFollowWebChecks.mjs "$SWITCHLY_TEST_ELECTRON"
+        node Tests/RemoteSessionUsageChecks.mjs "$SWITCHLY_TEST_ELECTRON"
     fi
 fi
 "${compiler[@]}" Shared/LoginItemState.swift Sources/LoginItemController.swift Tests/LoginItemChecks.swift -o "$scratch/login-item-check"
@@ -46,6 +47,12 @@ if [[ -n "${SWITCHLY_TEST_ELECTRON:-}" ]]; then
     "$scratch/remote-composer-window-check" "$SWITCHLY_TEST_ELECTRON"
     "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteProjectWindowChecks.swift -o "$scratch/remote-project-window-check"
     "$scratch/remote-project-window-check" "$SWITCHLY_TEST_ELECTRON"
+    fixture_sources=()
+    for file in Sources/RemoteCodex*.swift; do
+        if [[ "$file" != Sources/RemoteCodexProcess.swift ]]; then fixture_sources+=("$file"); fi
+    done
+    "${compiler[@]}" Sources/GenerationSpeedStream.swift "${fixture_sources[@]}" Tests/RemoteFollowWindowChecks.swift -o "$scratch/remote-follow-window-check"
+    "$scratch/remote-follow-window-check" "$SWITCHLY_TEST_ELECTRON"
     "${compiler[@]}" Sources/{GenerationSpeedStream,DesktopAccountSwitch,DesktopTaskContinuation,DesktopResumeControl,CodexAccounts}.swift Sources/RemoteCodex*.swift Tests/DesktopResumeWindowChecks.swift -o "$scratch/resume-window-check"
     "$scratch/resume-window-check" "$SWITCHLY_TEST_ELECTRON"
 else

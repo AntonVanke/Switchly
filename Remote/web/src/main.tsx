@@ -282,12 +282,12 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
     <div className={'deck'+(wide&&(tab===1||tab===3)?' expanded':'')+(target?leaving?' leaving':' inChat':'')+(split?' split'+(sidebar||!target?'':' collapsed'):'')}>
       <div className="base homeScreen" inert={!!target&&!leaving&&(!split||!sidebar)}>
         <div className="spread top">
-          <button className="device" onClick={device}><span className="machine"><Monitor/><span className={disconnected?'light warn':'light'}/></span><span className="txt">{host}</span><span className="down"><ChevronDown/></span></button>
+          <button className="device" onClick={device}><span className="machine"><Monitor/><span role="img" aria-label={connection[status]} className={online?'light':disconnected?'light warn':'light pending'}/></span><span className="txt">{host}</span><span className="down"><ChevronDown/></span></button>
           {account&&<button className="quick" aria-label={'切换账号 '+account.name} onClick={()=>go(1)}><Avatar a={account}/><Digits value={remaining===undefined?'-':remaining+'%'}/><ArrowLeftRight/></button>}
         </div>
         {tab===0&&<Conversations current={target?.id} list={threads} open={open} create={()=>setShow('new')} online={online}/>}
         {tab===1&&<AccountPage users={users} online={online} wide={wide} showStats={id=>{setScope(id);setTab(2)}}/>}
-        {tab===2&&<Dashboard users={users} online={online} initial={scope} threads={threads.rows}/>}
+        {tab===2&&<Dashboard users={users} online={online} connection={connection[status]} initial={scope} threads={threads.rows}/>}
         {tab===3&&<>
           <div className="heading"><h1 className="pageTitle">设置</h1></div>
           <div className="scroll pad settings">

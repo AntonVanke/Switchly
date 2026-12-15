@@ -6,8 +6,13 @@
 .showDetail .suDetailPane{display:block}
 :is(.suLayout,.suSheet) h2{font-size:17px;letter-spacing:-.25px}
 .suAccent{color:var(--jade);font-weight:570}
-.suEmpty,.suOffline{text-align:center;padding:30px 12px}
-.suOffline{padding-block:6px}
+.suPage{display:flex;flex-direction:column;flex:1;min-height:0}
+.suEmpty,.suStatus{text-align:center;padding:30px 12px}
+.suStatus{padding-block:6px}
+.suPending{overflow:auto}
+.suPending>*{margin-block:auto}
+.suPending .suStatus{display:flex;flex-direction:column;align-items:center;gap:12px;--is:30px}
+.suPending .suStatus svg{color:var(--dim);stroke-width:1.6}
 .suFilter .seg{flex:1;min-width:0;max-width:295px}
 .suProject{max-width:34%;min-height:40px;padding:8px 0 8px 4px;gap:2px;--is:14px;font-size:13px}
 .suProject:focus-within{outline:2px solid var(--jade);border-radius:8px}

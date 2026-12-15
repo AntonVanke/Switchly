@@ -240,7 +240,7 @@ function OverviewSpeed({online,show}:{online:boolean,show:()=>void}){
   </button>
 }
 
-export function Dashboard({users,online,initial,threads}:{users:ReturnType<typeof useQuery<Accounts>>,online:boolean,initial?:number,threads:Thread[]}){
+export function Dashboard({users,online,connection,initial,threads}:{users:ReturnType<typeof useQuery<Accounts>>,online:boolean,connection:string,initial?:number,threads:Thread[]}){
   const [view,setView]=useState(initial===undefined?0:2)
   const [scope,setScope]=useState(initial)
   return <>
@@ -251,6 +251,6 @@ export function Dashboard({users,online,initial,threads}:{users:ReturnType<typeo
     {view===0&&<AccountOverview users={users} online={online} threads={threads} speed={<OverviewSpeed online={online} show={()=>setView(1)}/>}/>}
     {view===1&&<Speed online={online}/>}
     {view===2&&<UsagePage users={users} online={online} scope={scope} setScope={setScope}/>}
-    {view===3&&<SessionUsage online={online} supported={users.value&&!!users.value.sessionUsage}/>}
+    {view===3&&<SessionUsage online={online} connection={connection} supported={users.value&&!!users.value.sessionUsage}/>}
   </>
 }

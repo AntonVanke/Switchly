@@ -81,6 +81,37 @@ extension DesktopQuestionControl {
         }
     }
 
+    private static func openNewChat(_ button: AXUIElement, in web: AXUIElement, app: NSRunningApplication,
+                                    validate: () async throws -> Void) async throws {
+        let name = label(button)
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        let issue = RemoteCodexError.detail("未能打开新对话，请核对 Mac 上的项目")
+        func live() -> Bool {
+            !app.isTerminated && windowArea(app) == web && label(button) == name &&
+                attribute(button,kAXRoleAttribute) == kAXButtonRole && attribute(button,kAXEnabledAttribute) == true &&
+                !inConversation(button,web:web)
+        }
+        // The nested '+' reports AXPress success even when only the parent
+        // project expands. Activate the exact focused button via its native key.
+        if !app.isActive {
+            _ = app.activate(options:[])
+            for _ in 0..<15 where !app.isActive { try await Task.sleep(for:.milliseconds(50)) }
+        }
+        try await validate()
+        guard app.isActive, live(),
+              AXUIElementSetAttributeValue(button,kAXFocusedAttribute as CFString,kCFBooleanTrue) == .success else {
+            throw issue
+        }
+        for _ in 0..<12 {
+            try await Task.sleep(for:.milliseconds(50))
+            if attribute(root,kAXFocusedUIElementAttribute) == button { break }
+        }
+        try await validate()
+        guard live(), app.isActive, attribute(button,kAXFocusedAttribute) == true,
+              attribute(root,kAXFocusedUIElementAttribute) == button else { throw issue }
+        try postKey(49,flags:[],to:app)
+    }
+
     // Sidebar navigation stays inside the running app. Do not use LaunchServices,
     // which can relaunch ChatGPT if the target process exits.
     static func navigate(_ app: NSRunningApplication, home: URL, thread: DesktopIndex.Thread?, project: String?,
@@ -124,8 +155,7 @@ extension DesktopQuestionControl {
             }
             try await validate()
             guard windowArea(app) == web, names.contains(label(button)) else { throw issue }
-            try press(button, issue: "Mac 未能新建对话")
-            try await Task.sleep(for: .milliseconds(350))
+            try await openNewChat(button,in:web,app:app,validate:validate)
         }
         // A question, a stop button or a queue row can be usable even when the
         // message field is not mounted. These controls need only the right thread.
@@ -213,19 +243,38 @@ extension DesktopQuestionControl {
         func matches() -> Bool {
             guard !app.isTerminated, inConversation(field, web: web),
                   classes(field).contains("ProseMirror"), attribute(field, kAXEnabledAttribute) == true else { return false }
+            let layout = homeLayout()
             if let thread {
-                return DesktopProjects.selected(home: home) == thread && desktopArea(app, thread: thread) == web
+                return layout == nil && DesktopProjects.selected(home: home) == thread && desktopArea(app, thread: thread) == web
             }
-            guard windowArea(app) == web, let path = DesktopProjects.route(home: home),
+            guard windowArea(app) == web, let path = DesktopProjects.route(home: home,homeComposer:layout != nil),
                   ["/", "/new", "/new-thread", "/home"].contains(path),
                   // The settings database can advance before the web view leaves the previous thread.
                   matchesThread(web, thread: "") else { return false }
-            let labels = search(web, key: "AXControlSearchKey").filter { inConversation($0, web: web) }.map(label)
+            let labels = search(layout ?? web, key: "AXControlSearchKey", visibleOnly:false)
+                .filter { inConversation($0, web: web) && $0 != field }.map(label)
+            let prefixes = ["切换项目：","切换项目:","切換專案：","切換專案:","Switch project:","Switch project："]
+            let selected = labels.compactMap { value -> String? in
+                guard let prefix = prefixes.first(where: { value.hasPrefix($0) }) else { return nil }
+                return value.dropFirst(prefix.count).trimmingCharacters(in:.whitespacesAndNewlines)
+            }
+            if !selected.isEmpty { return selected.count == 1 && selected.first == project }
             func showsProject(_ name: String) -> Bool {
                 ["","项目 ","專案 ","Project "].contains { labels.contains($0 + name) }
             }
             if let project { return showsProject(project) }
             return !DesktopProjects(home: home).byID.values.contains { showsProject($0.name) }
+        }
+
+        private func homeLayout() -> AXUIElement? {
+            var node = panel
+            for _ in 0..<16 {
+                if classes(node).contains("group/home-composer-layout") { return node }
+                guard let parent: AXUIElement = attribute(node,kAXParentAttribute), parent != web,
+                      attribute(parent,kAXSubroleAttribute) != "AXLandmarkMain" else { break }
+                node = parent
+            }
+            return nil
         }
 
         private func buttons() -> [AXUIElement] { search(panel, key: "AXButtonSearchKey", visibleOnly: false) }
@@ -491,13 +540,7 @@ extension DesktopQuestionControl {
         }
 
         private func post(_ code: CGKeyCode, flags: CGEventFlags) throws {
-            try Task.checkCancellation()
-            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { throw changed }
-            down.flags = flags
-            up.flags = flags
-            down.postToPid(app.processIdentifier)
-            up.postToPid(app.processIdentifier)
+            try postKey(code, flags:flags, to:app)
         }
 
         private func focus() async throws {
@@ -604,7 +647,7 @@ extension DesktopQuestionControl {
                     recover: @MainActor (String) -> Void = DesktopDraftRecovery.show,
                     validate: () async throws -> Void) async throws {
             guard action != .queue else { throw RemoteCodexError.detail("跟随消息应等待当前任务完成") }
-            let primary = action == .send ? try DesktopShortcut.primary(home: home, text: text) : nil
+            let primary = try DesktopShortcut.primary(home:home, text:text)
             let original = try snapshot()
             if let choice {
                 try await validate()
@@ -635,11 +678,7 @@ extension DesktopQuestionControl {
                     try await waitForText(text)
                 }
                 if !files.isEmpty { try await paste(files, alongside:text) }
-                if let primary {
-                    try await triggerSend(primary, text:text, fileCount:files.count, choice:choice, validate:validate)
-                } else {
-                    try await triggerFollowUp(action, text:text, fileCount:files.count, choice:choice, validate:validate)
-                }
+                try await trigger(action, primary:primary, text:text, fileCount:files.count, choice:choice, validate:validate)
             } catch {
                 // Unpairing or cancellation must not cancel restoration halfway through.
                 if edited {
@@ -657,69 +696,57 @@ extension DesktopQuestionControl {
             }
         }
 
-        private func triggerSend(_ flags: CGEventFlags, text: String, fileCount: Int, choice: RemoteModelOptions.Choice?,
-                                 validate: () async throws -> Void) async throws {
-            // Wait for the same enabled action across two editor updates. A button
-            // left over from the previous draft is not proof the editor is ready.
+        private func trigger(_ action: Action, primary: CGEventFlags, text: String, fileCount: Int,
+                             choice: RemoteModelOptions.Choice?, validate: () async throws -> Void) async throws {
+            // The desktop may briefly show the action for the previous draft.
+            // Require a stable control, its meaning and the same attachments.
             var previous: AXUIElement?
+            var previousAction: Action?
             var files: [AXUIElement] = []
             for _ in 0..<16 {
-                try await Task.sleep(for: .milliseconds(90))
+                try await Task.sleep(for:.milliseconds(90))
                 guard matches(), app.isActive, attribute(field,kAXFocusedAttribute) == true,
                       contains(text) else { throw changed }
                 let attached = attachments()
                 guard attached.count == fileCount else { throw changed }
                 let targets = actions()
-                guard targets.count == 1, let target = targets.first, Action(label(target)) == .send else {
+                guard targets.count == 1, let target = targets.first, let current = Action(label(target)),
+                      current == action || (action == .steer && current == .queue) else {
                     previous = nil
                     continue
                 }
-                guard target == previous, files == attached else {
+                guard target == previous, previousAction == current, files == attached else {
                     previous = target
+                    previousAction = current
                     files = attached
                     continue
                 }
                 try await validate()
-                guard try DesktopShortcut.primary(home:home, text:text) == flags,
+                let flags = current == action ? primary : try DesktopShortcut.alternate(home:home)
+                guard try DesktopShortcut.primary(home:home,text:text) == primary,
                       stillContainsDraft(text,fileCount:fileCount), attachments() == files,
-                      choice.map({ check($0, depth:true) }) ?? true,
-                      actions() == [target], Action(label(target)) == .send else { throw changed }
-                // One native shortcut only. Receipt collection owns all subsequent checks.
+                      choice.map({ check($0,depth:true) }) ?? true,
+                      actions() == [target], Action(label(target)) == current else { throw changed }
+                // A button press may return success without submitting. Use one
+                // native shortcut only, then wait for this message's receipt.
                 try key(36, flags:flags)
                 return
             }
-            throw RemoteCodexError.detail("Mac 未显示可用的发送操作，请核对输入框")
+            throw RemoteCodexError.detail(action == .steer ? "Mac 未显示可用的引导操作，请核对当前任务" : "Mac 未显示可用的发送操作，请核对输入框")
         }
+    }
 
-        private func triggerFollowUp(_ action: Action, text: String, fileCount: Int, choice: RemoteModelOptions.Choice?,
-                                     validate: () async throws -> Void) async throws {
-            guard action == .steer else { throw changed }
-            for _ in 0..<16 {
-                try await Task.sleep(for: .milliseconds(90))
-                guard matches(), contains(text), attachments().count == fileCount else { throw changed }
-                if actions().count == 1 { break }
-            }
-            try await validate()
-            try Task.checkCancellation()
-            guard matches(), app.isActive, attribute(field,kAXFocusedAttribute) == true,
-                  contains(text), attachments().count == fileCount,
-                  choice.map({ check($0, depth: true) }) ?? true else { throw changed }
-            let targets = actions()
-            guard targets.count == 1, let target = targets.first, let current = Action(label(target)) else {
-                throw RemoteCodexError.detail("Mac 未显示可用的发送操作，请核对输入框")
-            }
-            guard matches(), contains(text), attachments().count == fileCount, attribute(target, kAXEnabledAttribute) == true,
-                  Action(label(target)) == current else { throw changed }
-            if current == action {
-                let result = AXUIElementPerformAction(target, kAXPressAction as CFString)
-                guard result == .success || result == .cannotComplete else { throw changed }
-            } else {
-                guard action != .send, current != .send, contains(text) else { throw changed }
-                let flags = try DesktopShortcut.alternate(home: home)
-                guard matches(), Action(label(target)) == current else { throw changed }
-                try key(36, flags: flags)
-            }
+    private static func postKey(_ code: CGKeyCode, flags: CGEventFlags, to app: NSRunningApplication) throws {
+        try Task.checkCancellation()
+        guard app.isActive, !app.isTerminated,
+              let down = CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:true),
+              let up = CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:false) else {
+            throw RemoteCodexError.detail("桌面焦点已变化，请核对 Mac")
         }
+        down.flags = flags
+        up.flags = flags
+        down.postToPid(app.processIdentifier)
+        up.postToPid(app.processIdentifier)
     }
 }
 

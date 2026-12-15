@@ -1,5 +1,5 @@
 import {useMemo,useState} from 'react'
-import {ArrowDownWideNarrow,ChevronDown,ChevronLeft,ChevronRight,Folder,Info,ChevronsLeftRight,ChevronsRightLeft} from 'lucide-react'
+import {ArrowDownWideNarrow,ChevronDown,ChevronLeft,ChevronRight,Folder,Info,ChevronsLeftRight,ChevronsRightLeft,Monitor,ChartNoAxesColumn} from 'lucide-react'
 import {useUsageReport} from './useUsageReport'
 import {IconButton,Problem,Segments,Row,Sheet} from './ui'
 import {Digits,Tokens} from './Numbers'
@@ -150,12 +150,16 @@ export function SessionUsageContent({report,thread}:{report:Report,thread?:strin
   </div>
 }
 
-export function SessionUsage({online,thread,supported}:{online:boolean,thread?:string,supported?:boolean}){
+export function SessionUsage({online,thread,supported,connection='正在连接'}:{
+  online:boolean,thread?:string,supported?:boolean,connection?:string
+}){
   const {value:report,error,run}=useUsageReport<Report>('sessionUsage',online&&supported!==false,mergeReport)
-  if(supported===false)return <p className="muted suEmpty">请将 Mac 上的 Switchly 更新到 0.32.0 或更高版本</p>
-  return <>
-    {!online?<p className="muted suOffline">等待 Mac 上线</p>:error?<Problem message={error} retry={run}/>:
-      !report&&<p className="muted suEmpty">正在统计会话用量…</p>}
-    {report&&<SessionUsageContent report={report} thread={thread}/>}
-  </>
+  const cached=supported!==false&&report
+  const status=!online?connection:supported===false?'请将 Mac 上的 Switchly 更新到 0.32.0 或更高版本':
+    error?'':!cached?'正在统计会话用量…':''
+  const hint=status?<p role="status" className="muted suStatus">
+    {!cached&&!thread&&(online&&supported!==false?<ChartNoAxesColumn/>:<Monitor/>)}{status}
+  </p>:error?<Problem message={error} retry={run}/>:null
+  const body=<>{hint}{cached&&<SessionUsageContent report={cached} thread={thread}/>}</>
+  return thread?body:<div className={cached?'suPage':'suPage suPending'}>{body}</div>
 }

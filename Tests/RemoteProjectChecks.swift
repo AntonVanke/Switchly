@@ -80,16 +80,19 @@ struct RemoteProjectChecks {
             INSERT INTO settings VALUES ('electron-owner-atoms:previous','desktop-last-route-v1','"/"');
             """)
         precondition(DesktopProjects.route(home: home) == nil)
+        precondition(DesktopProjects.route(home:home, homeComposer:true) == nil)
         execute(DesktopIndex.settings, """
             INSERT INTO settings VALUES ('global','electron-renderer-content-owner','"owner"');
             """)
         precondition(DesktopProjects.route(home: home) == nil)
+        precondition(DesktopProjects.route(home:home, homeComposer:true) == "/")
         for path in ["", "new", "/?hostId=remote", "/#/local/other", "https://example.org/new", "//remote/new", "/new?x=y"] {
             execute(DesktopIndex.settings, """
                 DELETE FROM settings WHERE scope='electron-owner-atoms:owner';
                 INSERT INTO settings VALUES ('electron-owner-atoms:owner','desktop-last-route-v1','"\(path)"');
                 """)
             precondition(DesktopProjects.route(home: home) == nil)
+            precondition(DesktopProjects.route(home:home, homeComposer:true) == nil)
         }
         execute(DesktopIndex.settings, """
             UPDATE settings SET value='{"route":"/new?hostId=local"}' WHERE scope='electron-owner-atoms:owner'

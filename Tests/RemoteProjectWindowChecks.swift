@@ -17,14 +17,17 @@ struct RemoteProjectWindowChecks {
         <button id="show" onclick="nav.hidden=false;this.hidden=true">展开边栏</button>
         <nav id="nav" hidden>
         <button id="add" onclick="start()">添加新项目</button>
-        <button aria-label="在 研究 🐳 中开始新聊天" onclick="badge.hidden=false;document.title='Project'">+</button>
+        <button aria-label="在 研究 🐳 中开始新聊天" onkeydown="if(event.key===' ')keyed=true" onclick="openProject()">+</button>
         <button class="focus-visible:outline-solid" onclick="badge.hidden=true;document.title='New'">新聊天</button>
         </nav>
         <main>
+          <div id="layout" role="group">
           <div class="ComposerLayoutBody-test" role="group">
             <button id="badge" class="h-token-button-composer" hidden>研究 🐳</button>
             <div id="draft" class="ProseMirror" role="textbox" contenteditable aria-multiline="true">原有草稿</div>
-            <button class="size-token-button-composer" onclick="document.title='wrong'">发送</button>
+            <button id="send" class="size-token-button-composer" onclick="document.title='wrong'">发送</button>
+          </div>
+          <button id="selector" class="h-token-button-composer" aria-haspopup="menu" hidden>切换项目：研究 🐳</button>
           </div>
         </main>
         <aside>
@@ -32,11 +35,28 @@ struct RemoteProjectWindowChecks {
           <button onclick="reset('cloud')">cloud</button>
           <button onclick="reset('draft')">draft</button>
           <button onclick="reset('menu')">menu</button>
+          <button onclick="reset('modern')">modern</button>
+          <button onclick="selector.textContent='切换项目：另一个项目'">other-project</button>
         </aside>
         <div id="popup"></div>
         <script>
-          let flow='menu',steps=0
+          let flow='menu',steps=0,keyed=false
+          let submissions=0
+          new MutationObserver(()=>{send.disabled=!draft.innerText.trim()})
+            .observe(draft,{subtree:true,childList:true,characterData:true})
+          draft.onkeydown=e=>{
+            if(e.key!=='Enter')return
+            e.preventDefault()
+            document.title=[++submissions,selector.innerText,draft.innerText.trim()].join('/')
+            draft.textContent=''
+          }
           function reset(value){popup.innerHTML='';flow=value;document.title=value}
+          function openProject(){
+            if(flow!=='modern'){badge.hidden=false;document.title='Project';keyed=false;return}
+            if(!keyed){document.title='ignored';return}
+            layout.className='group/home-composer-layout'
+            selector.hidden=false;document.title='Focused'
+          }
           function start(){
             if(flow!=='menu'){showForm();return}
             popup.innerHTML='<div role=menu><button role=menuitem onclick="picker()">从头开始</button><button role=menuitem onclick="wrong()">使用现有文件夹</button></div>'
@@ -121,7 +141,31 @@ struct RemoteProjectWindowChecks {
                 precondition(title() == (project == nil ? "New":"Project"))
                 precondition((C.attribute(editor.field,kAXValueAttribute) as String?)?.hasPrefix("原有草稿") == true)
             }
-            print("PASS desktop project creation, local radio, empty project, cancellation, cloud refusal, existing draft and unassigned chat")
+            try await choose("modern")
+            func settings(_ sql:String) {
+                precondition(sqlite3_exec(db,sql,nil,nil,nil)==SQLITE_OK)
+            }
+            let remove = "DELETE FROM settings WHERE key='desktop-last-route-v1';"
+            settings(remove)
+            func matches(_ name:String?) -> Bool { C.matchingComposer(app,home:local,thread:nil,project:name) != nil }
+            precondition(!matches(nil) && !matches("研究 🐳"))
+            let editor = try await C.select(app,home:local,thread:nil,project:"研究 🐳") {}
+            precondition(title()=="Focused" && editor.matches() && !matches(nil) && !matches("错误项目"))
+            precondition((C.attribute(editor.field,kAXValueAttribute) as String?)?.hasPrefix("原有草稿") == true)
+            try await editor.submit(.send,text:"你好",files:[],choice:nil,
+                                    recover:{ _ in preconditionFailure("Lost project draft") }) {}
+            precondition(title()=="1/切换项目：研究 🐳/你好")
+            precondition((C.attribute(editor.field,kAXValueAttribute) as String?)?.hasPrefix("原有草稿") == true)
+            settings("INSERT INTO settings VALUES('electron-owner-atoms:fixture','desktop-last-route-v1','broken');")
+            precondition(!editor.matches())
+            settings("UPDATE settings SET value='\"/local/123\"' WHERE key='desktop-last-route-v1';")
+            precondition(!editor.matches())
+            settings(remove)
+            try await choose("other-project")
+            precondition(!editor.matches() && !matches(nil))
+            settings("DELETE FROM settings WHERE key='electron-renderer-content-owner';")
+            precondition(!matches("另一个项目"))
+            print("PASS desktop project creation, focused navigation, route-less home, first submission, conflicting routes, project identity, cancellation, existing draft and unassigned chat")
             return
         }
         throw RemoteCodexError.detail("Project fixture unavailable")

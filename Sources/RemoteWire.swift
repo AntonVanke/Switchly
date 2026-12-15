@@ -210,7 +210,7 @@ final class RemoteConnection {
                     if task.closeCode == .policyViolation {
                         let auth = task.closeReason == Data("authorization required".utf8)
                         self.stop()
-                        self.onRelayRejected(auth ? "中继访问令牌缺失或无效" : "中继拒绝连接，请核对配置")
+                        self.onRelayRejected(auth ? "此中继限制接入，请导入管理员提供的配置" : "中继拒绝连接，请核对配置")
                         return
                     }
                     let duplicate = task.closeCode.rawValue == 4009
