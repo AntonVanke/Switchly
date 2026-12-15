@@ -86,8 +86,7 @@ struct RemoteWire {
     }
 }
 
-// A transport reconnect changes the session, but the same paired device can still
-// collect a send that the desktop has already accepted.
+// Accepted operations outlive individual sockets, never their pairing.
 @MainActor
 final class RemoteSendReceipts {
     typealias Object = [String: Any]
@@ -164,6 +163,7 @@ final class RemoteConnection {
     private var socket: URLSessionWebSocketTask?
     private var jobs = [String: Task<Void, Never>]()
     private let receipts = RemoteSendReceipts()
+    private let answers = RemoteSendReceipts()
     private var queue = [(message: URLSessionWebSocketTask.Message, cost: Int)]()
     private let resumeID = RemoteWire.generate().map { String(format: "%02x", $0) }.joined()
     private var canCache = false
@@ -277,6 +277,7 @@ final class RemoteConnection {
 
     func stop() {
         receipts.reset()
+        answers.reset()
         loop?.cancel()
         loop = nil
         heartbeat?.cancel()
@@ -297,6 +298,7 @@ final class RemoteConnection {
 
     func revoke(replyTo id: String? = nil) {
         receipts.reset()
+        answers.reset()
         flush?.cancel()
         flush = nil
         if canCache { enqueue(message: .string(#"{"type":"forget"}"#), cost: 17) }
@@ -353,7 +355,7 @@ final class RemoteConnection {
                   let method = request["method"] as? String, jobs[id] == nil else { throw RemoteFailure.invalid }
             if method == "ping" { send(["id": id, "result": [:] as [String: String]]); return }
             guard jobs.count < 16 else {
-                send(["id": id, "error": "请求过多，请稍后重试", "uncertain": method == "sendStatus"])
+                send(["id": id, "error": "请求过多，请稍后重试", "uncertain": method == "sendStatus" || method == "answerStatus"])
                 return
             }
             let session = sessionID
@@ -361,12 +363,19 @@ final class RemoteConnection {
                 guard let self, !Task.isCancelled else { return }
                 var result = ["id": id] as [String: Any]
                 do {
-                    let client = (request["params"] as? [String: Any])?["clientMessageId"] as? String
+                    let params = request["params"] as? [String: Any]
+                    let client = params?["clientMessageId"] as? String
+                    let answerID = params?["clientAnswerId"] as? String
                     let reply: [String: Any]
-                    if method == "sendStatus" {
-                        guard let client, let key = UUID(uuidString: client) else { throw RemoteFailure.invalid }
-                        do { reply = try await self.receipts.status(key, recheck: self.onRecheck) }
+                    if method == "sendStatus" || method == "answerStatus" {
+                        let cache = method == "answerStatus" ? self.answers : self.receipts
+                        guard let raw = method == "answerStatus" ? answerID : client,
+                              let key = UUID(uuidString: raw) else { throw RemoteFailure.invalid }
+                        do { reply = try await cache.status(key, recheck: self.onRecheck) }
                         catch { reply = ["failed":error.localizedDescription] }
+                    } else if method == "answer" {
+                        guard let key = UUID(uuidString: answerID ?? id) else { throw RemoteFailure.invalid }
+                        reply = try await self.answers.deliver(key) { try await self.onRequest(request) }
                     } else if let client, method == "send" || method == "enqueue" {
                         guard let key = UUID(uuidString: client) else { throw RemoteFailure.invalid }
                         reply = try await self.receipts.deliver(key) { try await self.onRequest(request) }

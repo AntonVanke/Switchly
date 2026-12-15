@@ -211,3 +211,5 @@
   .chatScreen:has(textarea:focus) .chatHead .crumb:not(:has(.offlineMark)){display:none}
   .photoEditor .editorTools:has(.insertText:focus-within)>.spread{display:none}
 }
+
+.split .groups,.split .feed{transform:translateZ(0)}

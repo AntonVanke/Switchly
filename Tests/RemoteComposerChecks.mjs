@@ -98,7 +98,7 @@ assert.equal(updateSend({...selected,depth:'low'},'pending').depth,'low')
 assert.equal(delivered.model,initialDraft.model)
 console.log('Pending sends, exact receipts, file separation, reconnect recovery and follow-up drafts passed')
 
-import {resolveQuestions,answerFor,acknowledgedAnswer} from '../Remote/web/src/questions.ts'
+import {resolveQuestions,answerFor,acknowledgedAnswer,sameAnswer,receivedQuestion} from '../Remote/web/src/questions.ts'
 const call='call_test'
 const qs=[{id:'0',question:'模型',options:[{label:'第 1 张'}]},{id:'1',question:'相册'}]
 const card={id:call,kind:'question',questions:qs,requestId:'t/'+call}
@@ -108,6 +108,18 @@ const reply={id:'u',kind:'user',text:'\n<send_user_message_question_reply>\n'+JS
 const separate=resolveQuestions([reply])
 assert.equal(separate[0].replyTo,call)
 const answerDraft={requestId:card.requestId,step:1,choices:{0:['第 1 张']},notes:{0:'说明',1:'第 2 张'}}
+const confirmedCard={threadId:'t',requestId:card.requestId}
+const savedAnswers={[call]:{...answerDraft,clientAnswerId:'ticket'}}
+assert.deepEqual(receivedQuestion([card],savedAnswers,card.requestId).answers,{0:values[0],1:values[1]})
+assert.equal(receivedQuestion([card],savedAnswers,'other'),undefined)
+assert.equal(receivedQuestion([card],{[call]:answerDraft},card.requestId),undefined)
+assert.equal(receivedQuestion([{...card,answered:'Mac'}],savedAnswers,card.requestId),undefined)
+assert.equal(sameAnswer(confirmedCard,'t',card.requestId),true)
+for(const changes of [{threadId:'other'},{requestId:'other'},{pending:true},{unknown:true},{failed:'过期'}]){
+  assert.equal(sameAnswer({...confirmedCard,...changes},'t',card.requestId),false)
+}
+assert.equal(acknowledgedAnswer([card],call,answerDraft,card.requestId),false)
+assert.equal(acknowledgedAnswer([{...separate[0],answers:{0:'第 1 张\r\n说明\n',1:'第 2 张'}}],call,answerDraft,''),true)
 assert.equal(acknowledgedAnswer(separate,call,answerDraft,''),true)
 assert.equal(acknowledgedAnswer(separate,'older',answerDraft,''),false)
 assert.equal(acknowledgedAnswer(separate,call,{...answerDraft,notes:{0:'另一条草稿'}},''),false)

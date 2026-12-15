@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 extension RemoteCodexContent {
     struct Answer {
@@ -114,16 +115,31 @@ extension RemoteCodexContent {
         }
     }
 
-    static func received(_ replies: [Reply], call: String, in items: [Object]) -> Bool {
-        var matched = Set<Int>()
-        for item in items {
-            guard let answers = questionReplies(item) else { continue }
-            for answer in answers where answer.call == call {
-                guard replies.indices.contains(answer.index), replies[answer.index].text == answer.text else { return false }
-                matched.insert(answer.index)
-            }
+    struct AnswerProof {
+        let call: String
+        private let expected: [SHA256.Digest]
+
+        init(_ replies: [Reply], call: String) {
+            self.call = call
+            expected = replies.map { RemoteQueueEntry.digest($0.text) }
         }
-        return !replies.isEmpty && matched.count == replies.count
+
+        func received(in items: [Object]) -> Bool {
+            var matched = Set<Int>()
+            for item in items {
+                guard let answers = questionReplies(item) else { continue }
+                for answer in answers where answer.call == call {
+                    guard expected.indices.contains(answer.index),
+                          expected[answer.index] == RemoteQueueEntry.digest(answer.text) else { return false }
+                    matched.insert(answer.index)
+                }
+            }
+            return !expected.isEmpty && matched.count == expected.count
+        }
+    }
+
+    static func received(_ replies: [Reply], call: String, in items: [Object]) -> Bool {
+        AnswerProof(replies, call:call).received(in:items)
     }
 
     static func replyText(call: String, replies: [Reply]) throws -> String {

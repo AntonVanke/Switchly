@@ -10,6 +10,7 @@ import {Code} from './Code'
 import {animate,reducedMotion} from './motion'
 import {Gallery, ThreadMedia} from './Media'
 import {resolveQuestions,formatAnswerDraft,acknowledgedAnswer,type AnswerDraft} from './questions'
+import {useAnswer} from './useAnswer'
 import {Message, Prompt} from './Items'
 import {Elapsed} from './Elapsed'
 import {actionRoute,taskChanged,type SendMode} from './sendMode'
@@ -105,10 +106,6 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     if(sheet==='model'&&online&&!options.busy)void options.run()
   },[sheet,online,options.run])
   const [sendMode,setSendMode]=useState<SendMode>(mode)
-  const [submitted,setSubmitted]=useState('')
-  const [answering,setAnswering]=useState('')
-  const activeAnswer=useRef('')
-  const [answerIssue,setAnswerIssue]=useState<{key:string,message:string}>()
   const [shown,setShown]=useState(140)
   const [error,setError]=useState('')
   const feed=useRef<HTMLDivElement>(null)
@@ -161,7 +158,6 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   const waiting=history.synced?items.find(i=>i.requestId&&i.answered===undefined):undefined
   const phase=waiting?'waiting':task?.state??target.state??'idle'
   const modelBusy=task?task.modelBusy:target.modelBusy
-  const status=waiting?.kind==='approval'?'approval':phase
   const active=running(phase)
   const expectedTurnId=actions?.turnId??actions?.steerTurnId
   const canStop=active&&!!expectedTurnId&&(actions?.canStop??!!actions?.turnId)
@@ -175,7 +171,6 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   useEffect(()=>{if(reason)setError('')},[reason])
   const blocked=phase==='waiting'||!!threadId&&!actions||!!reason
   const ready=!!(draft.text.trim()||draft.files.length)
-  const needsReply=ready&&phase==='waiting'&&!reason&&!error&&!draft.outgoing
   const models=options.value?.models||[]
   const inTurn=active||phase==='waiting'
   const desktop=online&&!options.error?options.value?.selection:undefined
@@ -224,6 +219,17 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
       if(mounted.current)setSwitching(false)
     }
   }
+  const answers=useAnswer({threadId,online,synced:history.synced,receipts:!!task?.answerReceipts,items,draft,change,
+    refresh:()=>{
+      if(!mounted.current)return
+      follow.current=true
+      refresh()
+      void history.refresh()
+    }})
+  const {submitted,answering,received}=answers
+  const answered=!!received&&waiting?.id===received.id
+  const status=answered?'answered':waiting?.kind==='approval'?'approval':phase
+  const needsReply=ready&&phase==='waiting'&&!answered&&!answering&&!reason&&!error&&!draft.outgoing
   const saved=Object.entries(draft.replies||{})
   const acknowledged=([id,entry]:typeof saved[number])=>acknowledgedAnswer(items,id,entry,submitted)
   useEffect(()=>{
@@ -237,14 +243,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
   }
   const ended=phase==='idle'||phase==='failed'||phase==='paused'
   const settled=history.synced&&!history.data?.cachedAt&&ended
-  const [unconfirmed,setUnconfirmed]=useState('')
-  useEffect(()=>{
-    if(!settled||!answering){setUnconfirmed('');return}
-    const timer=setTimeout(()=>setUnconfirmed(answering),1200)
-    return ()=>clearTimeout(timer)
-  },[settled,answering])
-  const recover=settled?saved.find(entry=>entry[1].text&&!acknowledged(entry)&&
-    (entry[1].requestId!==answering||unconfirmed===answering)):undefined
+  const recover=settled?saved.find(entry=>entry[1].text&&!acknowledged(entry)&&entry[1].requestId!==answering):undefined
   const finishRecovery=(keep:boolean)=>{
     if(!recover)return
     const rest=saved.filter(([id])=>id!==recover[0])
@@ -381,32 +380,19 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
 
   const run=async(method:string,params:Record<string,unknown>)=>{
     if(working)return
-    const answerKey=method==='answer'?String(params.requestId):''
-    if(answerKey){
-      if(activeAnswer.current||submitted===answerKey||!items.some(i=>i.requestId===answerKey&&i.answered===undefined))return
-      activeAnswer.current=answerKey
-      setAnswering(answerKey);setAnswerIssue(undefined)
-    }else setWorking(true)
+    setWorking(true)
     setError('')
     try {
       await client.request(method,{threadId:threadId||undefined,...params})
-      if(method==='answer')setSubmitted(String(params.requestId))
       if(method==='queued')close()
       follow.current=true
       refresh()
       void history.refresh()
     }catch(e){
-      if(answerKey)setAnswerIssue({key:answerKey,message:errorText(e)})
-      else setError(errorText(e))
+      setError(errorText(e))
       void history.refresh()
     }
-    finally {
-      if(answerKey){
-        activeAnswer.current=''
-        setAnswering('')
-      }
-      else setWorking(false)
-    }
+    finally {setWorking(false)}
   }
   const photoDevice=client.local
   const delivery=useDelivery({draft,change,online,threadId,history:actions?{...actions,items}:history.data,
@@ -533,9 +519,11 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
             <Gallery files={group.filter(row=>row.category==='image'&&row.resource)
               .map((row,n)=>({name:'图片 '+(n+1),resource:row.resource,picture:'view/'+row.id}))}/>
           </div>
-          if(i.kind==='question'||i.kind==='approval')return <Prompt item={i} key={i.id} saved={draft.replies?.[i.id]} edit={entry=>saveAnswer(i,entry)}
-            ended={ended} submitting={i.requestId===answering} disabled={!online||working||!history.synced||i.requestId===submitted}
-            answer={a=>void run('answer',{requestId:i.requestId,...a})}/>
+          if(i.kind==='question'||i.kind==='approval')return <Prompt item={received?.id===i.id?received:i} key={i.id} saved={draft.replies?.[i.id]} edit={entry=>saveAnswer(i,entry)}
+            ended={ended} submitting={i.requestId===answering||i.requestId===submitted}
+            disabled={!online||working||!!answering||!history.synced||i.requestId===submitted}
+            status={i.requestId===submitted?'已收到回答':i.requestId===answering?answers.status:!online?'等待重连':!history.synced?'正在同步提问…':''}
+            answer={a=>{setError('');void answers.submit(i,a)}}/>
           return <Message item={i} key={i.id} localPhotos={recentPhotos(photoDevice,threadId,i)}/>
         })}
         {active&&!history.data?.cachedAt&&<div className="block">
@@ -558,7 +546,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
           onClick={waiting?reply:()=>moveTo(feed.current!.scrollHeight)}/>}
         {draft.outgoing&&<DeliveryStatus key={draft.outgoing.id} draft={draft} delivery={delivery} change={change}
           check={online?()=>{delivery.check();void history.refresh();refresh()}:undefined}/>}
-        {answerIssue&&items.some(i=>i.requestId===answerIssue.key)&&<Problem message={answerIssue.message}/>}
+        {answers.error&&<Problem message={answers.error}/>}
         {recover&&<div role="status" className="notice">
           <span>{items.some(i=>i.kind==='question'&&i.id===recover[0]&&i.answered===undefined)?'这条回答未确认':'先前的回答草稿'}</span>
           <button className="link" disabled={working} onClick={()=>finishRecovery(true)}>放入草稿</button>
@@ -566,7 +554,7 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
         </div>}
         {reason&&!draft.outgoing&&<Problem message={reason} action={accountBlocked?'查看账号':'重试'} retry={accountBlocked?accounts:threadId?sync:()=>void options.run()}/>}
         {switchError&&sheet!=='model'&&<Problem message={switchError} action="查看" retry={()=>setSheet('model')}/>}
-        {online&&threadId&&!actions&&!reason&&!error&&!draft.outgoing&&(history.data||history.error||ready)&&
+        {online&&threadId&&!actions&&!reason&&!error&&!draft.outgoing&&(!answering||history.error)&&(history.data||history.error||ready)&&
           (history.error?<Problem message={history.error} retry={sync}/>:<div role="status" className="notice live">正在同步任务…</div>)}
         {error&&!reason&&<Problem message={error} retry={online&&!!threadId&&!actions?sync:undefined}/>}
         {needsReply&&<div role="status" className="notice replyNotice">
@@ -669,6 +657,6 @@ export function Chat({mode,online,offline,target,back,draft,draftError,change,op
     {sheet==='activity'&&<Activity state={status} target={target} history={task} models={models}
       logs={activityId?groups.find(group=>group.some(item=>item.id===activityId))??logs:logs}
       host={host} connection={connection} device={device} close={close}
-      stop={canStop&&!working&&online&&!blocked?stop:undefined} reply={phase==='waiting'?reply:undefined}/>}
+      stop={canStop&&!working&&online&&!blocked?stop:undefined} reply={phase==='waiting'&&!answered?reply:undefined}/>}
   </ThreadMedia>
 }

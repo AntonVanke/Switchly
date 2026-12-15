@@ -27,6 +27,7 @@ final class RemoteCodex {
     private var epoch = UUID()
     private var operation: UUID?
     private var pendingReceipts = [UUID: ReceiptProof]()
+    private var pendingAnswers = [UUID: PendingAnswer]()
     private var confirmed = [String: String]()
     private var latestReceipt = [String: String]()
     private(set) var cards = [String: Card]()
@@ -57,6 +58,7 @@ final class RemoteCodex {
         confirmed.removeAll()
         latestReceipt.removeAll()
         pendingReceipts.removeAll()
+        pendingAnswers.removeAll()
         resources.clear()
     }
 
@@ -217,6 +219,7 @@ final class RemoteCodex {
             page["canSteer"] = active != nil && reason == nil && current != "waiting"
             page["canStop"] = active != nil && desktopTasksEnabled && DesktopQuestionControl.sessionIssue == nil && AXIsProcessTrusted()
             page["sendReceipts"] = true
+            page["answerReceipts"] = true
             let model = timeline?.model ?? row.model
             page["model"] = model
             page["depth"] = timeline?.depth ?? (model == row.model ? row.depth : nil)
@@ -478,6 +481,12 @@ extension RemoteCodex {
     }
 
     func recheckReceipt(_ token: UUID) async -> Object? {
+        if let proof = pendingAnswers[token] {
+            guard proof.expires > .now else { pendingAnswers[token] = nil; return nil }
+            let result = await answerReceipt(proof, checkIndex: true)
+            if result != nil { pendingAnswers[token] = nil }
+            return result
+        }
         guard let proof = pendingReceipts[token] else { return nil }
         guard !proof.expired, epoch == proof.epoch, DesktopOwner.current() == proof.owner else {
             pendingReceipts[token] = nil
@@ -539,6 +548,34 @@ extension RemoteCodex {
         return ["threadId":id, "turnId":turn]
     }
 
+    private struct PendingAnswer {
+        let thread: String
+        let turn: String
+        let epoch: UUID
+        let expected: Content.AnswerProof
+        let expires = Date().addingTimeInterval(120)
+    }
+
+    // A button press is not an acknowledgement. Check only the original question
+    // and its answers, even if the active view has since changed.
+    private func answerReceipt(_ proof: PendingAnswer, checkIndex: Bool) async -> Object? {
+        let id = proof.thread
+        let snapshot = await monitor.timeline(id)
+        guard epoch == proof.epoch, !Task.isCancelled else { return nil }
+        var items = snapshot?.items ?? []
+        if !proof.expected.received(in:items) {
+            guard checkIndex, let file = index.file(id) else { return nil }
+            items += index.answerItems(id, rollout:file, turn:proof.turn)
+            guard proof.expected.received(in:items) else { return nil }
+        }
+        let request = id + "/" + proof.expected.call
+        cards[request] = nil
+        versions[id] = nil
+        let phase = state(snapshot)
+        emit(["event":"thread","threadId":id,"resolved":request,"state":phase,"refresh":true])
+        return ["threadId":id,"requestId":request,"state":phase]
+    }
+
     private func control(_ method: String, _ row: DesktopIndex.Thread, _ params: Object, owner: DesktopOwner,
                          validate: () async throws -> Void) async throws -> Object {
         let id = row.id
@@ -579,24 +616,29 @@ extension RemoteCodex {
         case "answer":
             guard let card, let answers = params["answers"] as? [String:[String]] else { throw issue }
             let replies = try Content.replies(questions:card.questions, answers:answers)
-            try await DesktopQuestionControl.submit(app, home:home, thread:id, replies:replies, validate:selected)
-            for attempt in 0..<36 {
-                try await Task.sleep(for:.milliseconds(attempt < 4 ? 80 : 170))
-                guard let snapshot = await monitor.timeline(id), let file = index.file(id),
-                      DesktopOwner.current() == owner else { break }
-                var received = Content.received(replies, call:card.call, in:snapshot.items)
-                if !received, attempt % 4 == 3 {
-                    // The active history can commit the reply before its rollout is visible.
-                    let items = index.answerItems(id, rollout:file, turn:turn)
-                    received = Content.received(replies, call:card.call, in:items)
-                }
-                if received {
-                    cards[request] = nil
-                    versions[id] = nil
-                    emit(["event":"thread","threadId":id,"resolved":request,"state":state(snapshot),"refresh":true])
-                    return ["state":state(snapshot)]
-                }
+            let proof = PendingAnswer(thread:id, turn:turn, epoch:epoch, expected:.init(replies, call:card.call))
+            if let result = await answerReceipt(proof, checkIndex:true) { return result }
+            var reason = "Mac 尚未确认回答，已保留你的选择和输入"
+            do {
+                try await DesktopQuestionControl.submit(app, home:home, thread:id, replies:replies, validate:selected)
+            } catch RemoteCodexError.unconfirmed(let message) {
+                reason = message
+            } catch {
+                if let result = await answerReceipt(proof, checkIndex:true) { return result }
+                throw error
             }
+            for attempt in 0..<16 {
+                if let result = await answerReceipt(proof, checkIndex:attempt % 3 == 0) { return result }
+                try await Task.sleep(for:.milliseconds(attempt < 5 ? 80 : 160))
+            }
+            guard epoch == proof.epoch else { throw RemoteCodexError.disconnected }
+            pendingAnswers = pendingAnswers.filter { $0.value.expires > .now }
+            if pendingAnswers.count >= 16, let first = pendingAnswers.min(by: { $0.value.expires < $1.value.expires }) {
+                pendingAnswers[first.key] = nil
+            }
+            let key = UUID()
+            pendingAnswers[key] = proof
+            return ["unconfirmed":reason, "lookup":key]
         case "queued":
             let queue = index.queue(id)
             guard let token = params["token"] as? String, let entry = queue.first(where: { $0.token == token }) else { throw issue }

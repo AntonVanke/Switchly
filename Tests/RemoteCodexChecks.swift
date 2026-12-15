@@ -55,6 +55,16 @@ struct RemoteCodexChecks {
         precondition(Content.received(replies, call: "call_cards", in: [other, valid]))
         precondition(!Content.received(replies, call: "call_cards", in: [partial, partial, other]))
         precondition(!Content.received(replies, call: "call_cards", in: [swapped]))
+        let text = "折叠屏 123 🍵\n第二行 é"
+        let note = Content.Reply(question:"补充说明",text:text,isOption:false)
+        let proof = Content.AnswerProof([note],call:"call_note")
+        let desktop = Content.Reply(question:note.question,text:"折叠屏 123 🍵\r\n第二行 e\u{301}\n",isOption:false)
+        let recorded = try message("call_note", [desktop])
+        let unrelated = try message("call_other", [note])
+        let different = try message("call_note", [replies[0]])
+        precondition(proof.received(in:[unrelated,recorded,recorded]))
+        precondition(!proof.received(in:[unrelated]))
+        precondition(!proof.received(in:[different,recorded]))
         for invalid in [["0": ["手机"]], ["0": [""], "1": ["发送"]], ["0": ["其他", "备注"], "1": ["发送"]]] {
             do { _ = try Content.replies(questions: questions, answers: invalid); preconditionFailure() }
             catch RemoteCodexError.detail {}
@@ -390,6 +400,7 @@ struct RemoteCodexChecks {
             return try await bridge.handle(["method":method, "params":params])
         }
         let actions = try await call("threadActions")
+        precondition(actions["answerReceipts"] as? Bool == true)
         precondition(actions["depth"] as? String == "persistent" && actions["model"] as? String == "gpt-6.3-astra")
         precondition(actions["state"] as? String == "thinking" && actions["steerTurnId"] as? String == turn)
         precondition(actions["canQueue"] as? Bool == false && actions["canSteer"] as? Bool == false && actions["blockedReason"] != nil)

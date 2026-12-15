@@ -7,14 +7,15 @@ import {Elapsed} from './Elapsed'
 export const phases = {
   idle: ['已完成',CheckCheck,'mid'], running:['正在执行',Terminal,'jade'], thinking:['正在思考',Brain,'violet'],
   waiting:['等待回答',CircleHelp,'amber'], reconnecting:['任务重连',RefreshCw,'bad'], modelBusy:['模型繁忙',Hourglass,'amber'], failed:['执行异常',CircleAlert,'bad'],
-  paused:['已暂停',Pause,'mid'], approval:['等待确认',ShieldCheck,'amber']
+  paused:['已暂停',Pause,'mid'], approval:['等待确认',ShieldCheck,'amber'], answered:['已回答',CheckCheck,'jade']
 } as const
 export type Selection = Pick<Thread,'id'|'title'|'project'|'cwd'> & Partial<Pick<Thread,'snippet'|'updatedAt'|'state'|'startedAt'|'modelBusy'>> & {sentFrom?:number}
 export const newSelection = (project = '', cwd?:string):Selection => ({id:'',title:'新对话',project,cwd})
-function phaseKey(state:Phase|'approval',modelBusy?:boolean){
+export type DisplayPhase=Phase|'approval'|'answered'
+function phaseKey(state:DisplayPhase,modelBusy?:boolean){
   return state==='reconnecting'&&modelBusy?'modelBusy':state
 }
-export function Status({state,modelBusy}: {state:Phase|'approval',modelBusy?:boolean}) {
+export function Status({state,modelBusy}: {state:DisplayPhase,modelBusy?:boolean}) {
   const key=phaseKey(state,modelBusy)
   const [text,Icon,tone]=phases[key] || phases.idle
   return <span className="row" data-phase={key} style={{color:'var(--'+tone+')',gap:4}}><Icon />{text}</span>

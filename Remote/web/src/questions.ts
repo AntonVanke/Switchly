@@ -2,11 +2,29 @@ import type {Item,Question} from './data'
 
 export type AnswerDraft={
   step:number,choices:Record<string,string[]>,notes:Record<string,string>,requestId:string
+  clientAnswerId?:string
+}
+
+export type AnswerReceipt={threadId?:string,requestId?:string,failed?:string,pending?:boolean,unknown?:boolean}
+
+export function sameAnswer(result:AnswerReceipt|undefined,threadId:string,requestId:string){
+  return !!threadId&&!!requestId&&result?.threadId===threadId&&result.requestId===requestId&&
+    !result.pending&&!result.unknown&&!result.failed
 }
 
 export function answerParts(id:string,draft:AnswerDraft){
   const note=draft.notes[id]?.trim()
   return [...(draft.choices[id]||[]),...(note?[note]:[])]
+}
+
+export function receivedQuestion(items:Item[],drafts:Record<string,AnswerDraft>|undefined,submitted:string){
+  if(!submitted)return
+  const item=items.find(i=>i.kind==='question'&&i.requestId===submitted&&i.answered===undefined)
+  const draft=item&&drafts?.[item.id]
+  if(!draft?.clientAnswerId||draft.requestId!==submitted||!item?.questions?.length)return
+  const answers=Object.fromEntries(item.questions.map(q=>[q.id,answerParts(q.id,draft).join('\n')]))
+  if(!Object.values(answers).every(Boolean))return
+  return {...item,requestId:undefined,answers,answered:Object.values(answers).join('\n')}
 }
 
 export function formatAnswerDraft(questions:Question[],draft:AnswerDraft){
@@ -17,15 +35,18 @@ export function formatAnswerDraft(questions:Question[],draft:AnswerDraft){
 }
 
 export function acknowledgedAnswer(items:Item[],id:string,draft:AnswerDraft,submitted:string){
-  if(submitted&&draft.requestId===submitted)return true
+  // A receipt can arrive before history changes. Keep the selection visible
+  // and the ticket recoverable until the live card is replaced.
+  if(submitted&&draft.requestId===submitted)return !items.some(i=>i.requestId===submitted&&i.answered===undefined)
+  const normalized=(s:string)=>s.trim().replace(/\r\n?/g,'\n').normalize()
   const keys=[...new Set([...Object.keys(draft.choices),...Object.keys(draft.notes)])]
   const answers=keys.map(key=>({key,text:answerParts(key,draft).join('\n')})).filter(answer=>answer.text)
   return items.some(item=>{
     if(item.kind!=='question'||item.answered===undefined||item.id!==id&&item.replyTo!==id)return false
     // A history page may contain just the reply. Never clear a different draft saved on the phone.
     if(!answers.length)return true
-    if(item.answers)return answers.every(({key,text})=>item.answers![key]===text)
-    return answers.length===1&&answers[0].text===item.answered
+    if(item.answers)return answers.every(({key,text})=>typeof item.answers![key]==='string'&&normalized(item.answers![key])===normalized(text))
+    return answers.length===1&&normalized(answers[0].text)===normalized(item.answered)
   })
 }
 

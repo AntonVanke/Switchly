@@ -17,7 +17,7 @@ const labels:Record<string,string>={
 }
 
 type Answer = {answers?:Record<string,string[]>, decision?:string}
-type Props = {item:Item, disabled:boolean, ended:boolean, submitting:boolean, answer:(a:Answer)=>void, saved?:AnswerDraft, edit:(draft:AnswerDraft)=>void}
+type Props = {item:Item, disabled:boolean, ended:boolean, submitting:boolean, status?:string, answer:(a:Answer)=>void, saved?:AnswerDraft, edit:(draft:AnswerDraft)=>void}
 
 function Choices({q,selected,select}:{q:Question,selected:string[],select?:(label:string)=>void}){
   const options=new Map(q.options?.map(o=>[o.label.trim(),o]))
@@ -35,7 +35,7 @@ function Choices({q,selected,select}:{q:Question,selected:string[],select?:(labe
   })}</>
 }
 
-export function Prompt({item,disabled,ended,submitting,answer,saved,edit}:Props) {
+export function Prompt({item,disabled,ended,submitting,status,answer,saved,edit}:Props) {
   const draft:AnswerDraft=saved?.requestId===item.requestId&&saved?saved:
     {step:0,choices:{},notes:{},requestId:item.requestId||''}
   const {choices,notes}=draft
@@ -87,7 +87,14 @@ export function Prompt({item,disabled,ended,submitting,answer,saved,edit}:Props)
     if(step<qs.length-1)edit({...draft,step:step+1})
     else answer({answers:Object.fromEntries(qs.map(q=>[q.id,answerParts(q.id,draft)]))})
   }
-  return <section className="question" ref={box} inert={submitting} aria-busy={submitting}>
+  return <section className="question" ref={box} inert={submitting} aria-busy={submitting}
+    onPointerDown={e=>{
+      // On a short screen, blurring the editor restores the composer and
+      // moves the button out from under the finger before click is delivered.
+      const field=document.activeElement
+      if(field instanceof HTMLTextAreaElement&&e.currentTarget.contains(field)&&
+         e.target instanceof Element&&e.target.closest('button'))e.preventDefault()
+    }}>
     <div className="spread"><div className="row eyebrow"><MessageCircleQuestion/>{q.header||'等你回答'}{q.multi?' · 多选':''}</div><span className="tiny faint">{step+1} / {qs.length}</span></div>
     <h3>{q.question}</h3>
     <Choices q={q} selected={selected} select={label=>{
@@ -95,9 +102,11 @@ export function Prompt({item,disabled,ended,submitting,answer,saved,edit}:Props)
       edit({...draft,choices:{...choices,[q.id]:updated}})
     }}/>
     <StructuredText rows={1} aria-label="输入回答" className="field" placeholder={placeholder} value={note} edit={v=>edit({...draft,notes:{...notes,[q.id]:v}})}/>
-    <div className="cta">{step>0&&<button className="secondary" onClick={()=>edit({...draft,step:step-1})}>上一步</button>}
+    <div className="cta" onClick={e=>{
+      if(e.target instanceof Element&&e.target.closest('button'))box.current?.querySelector('textarea')?.blur()
+    }}>{step>0&&<button className="secondary" onClick={()=>edit({...draft,step:step-1})}>上一步</button>}
       <button className="primary" disabled={disabled||submitting||(!selected.length&&!note.trim())} onClick={submit}>
-        {step<qs.length-1?<>下一步 <ArrowRight/></>:submitting?'提交中…':'提交回答'}
+        {status||(step<qs.length-1?<>下一步 <ArrowRight/></>:submitting?'提交中…':'提交回答')}
       </button>
     </div>
   </section>

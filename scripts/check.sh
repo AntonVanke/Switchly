@@ -24,7 +24,9 @@ compiler=(/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library -target "$(un
 "$scratch/remote-question-label-check"
 if command -v node >/dev/null && node -e 'process.exit(process.features.typescript ? 0 : 1)'; then
     node Tests/RemoteReceiptChecks.mjs
+    node Tests/RemoteComposerChecks.mjs
     if [[ -n "${SWITCHLY_TEST_ELECTRON:-}" && -d Remote/web/node_modules/vite ]]; then
+        node Tests/RemoteAnswerChecks.mjs "$SWITCHLY_TEST_ELECTRON"
         node Tests/RemoteMediaChecks.mjs "$SWITCHLY_TEST_ELECTRON"
     fi
 fi

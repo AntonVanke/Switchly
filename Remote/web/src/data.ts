@@ -16,6 +16,7 @@ export type Item = {
   title?:string, detail?:string, src?:string, requestId?:string, answered?:string, answers?:Record<string,string>, replyTo?:string, questions?:Question[], decisions?:string[]
 }
 export type History = TaskTime & {
+  answerReceipts?:boolean
   items:Item[], partial?:boolean, gaps?:{before:string,cursor:string}[], state:Phase, modelBusy?:boolean, turnId?:string, cursor?:string, project?:string, revision?:string,
   model?:string, fast?:boolean, depth?:string, canQueue?:boolean, canSteer?:boolean, steerTurnId?:string, resumeTurnId?:string, queued?:string[]
   lastTurnId?:string,accountBlocked?:boolean,blockedReason?:string,canStop?:boolean,sendReceipts?:boolean,queueItems?:{token:string,text:string,canSteer:boolean,canEdit:boolean,canReorder?:boolean,canCancel?:boolean,canStart?:boolean}[]

@@ -354,7 +354,7 @@ class RemoteClient {
     const id=crypto.randomUUID(), bytes=enc.encode(JSON.stringify({id,method,params}))
     if(bytes.length>16*1024*1024-16)return Promise.reject(new Error('附件过大，请分批发送'))
     return new Promise((resolve,reject)=>{
-      const read=method==='sessionUsage'||method==='thread'||method==='threads'||method==='threadActions'||method==='options'||method==='sendStatus'||method==='resource'
+      const read=method==='sessionUsage'||method==='thread'||method==='threads'||method==='threadActions'||method==='options'||method==='sendStatus'||method==='answerStatus'||method==='resource'
       const start=Date.now()
       const timer=window.setTimeout(()=>{
         this.waiting.delete(id)

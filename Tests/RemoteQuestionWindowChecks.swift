@@ -20,7 +20,7 @@ struct RemoteQuestionWindowChecks {
           app.setAccessibilitySupportEnabled(true)
           const window=new BrowserWindow({width:760,height:680})
           window.loadFile(__dirname+'/card.html')
-          setTimeout(()=>app.quit(),45000)
+          setTimeout(()=>app.quit(),60000)
         })
         """.write(to:entry, atomically:true, encoding:.utf8)
         let first = "如果明天放假，你最想做什么？可以点选一项，也可以自己输入答案。"
@@ -47,6 +47,9 @@ struct RemoteQuestionWindowChecks {
         </main>
         <script>
         const panel=document.querySelector('section')
+        const article=document.querySelector('article')
+        // Radio search on some Chromium builds returns 256 unrelated nodes.
+        for(let i=0;i<300;i++)article.appendChild(document.createElement('span')).textContent='·'
         let presses=0
         function input(title,when,action,after){
           document.title=title
@@ -66,7 +69,8 @@ struct RemoteQuestionWindowChecks {
         }
         for(const [i,b] of [...document.querySelectorAll('[role=radio]')].entries())b.onclick=()=>{
           if(i!==3||presses++){document.title='wrong';return}
-          input('补充说明','focus','下一题',()=>input('填写备注','input','发送',manualCard))
+          b.setAttribute('aria-checked','true')
+          setTimeout(()=>input('补充说明','focus','下一题',()=>input('填写备注','input','发送',manualCard)),180)
         }
         function manualCard(){
           document.title='received '+presses
@@ -81,7 +85,45 @@ struct RemoteQuestionWindowChecks {
           }
           submit.onclick=()=>{
             document.title=presses++===4&&pm.getAttribute('aria-checked')==='true'?'received 5':'wrong'
-            panel.remove()
+            if(document.title==='received 5')showModernCard()
+          }
+        }
+        function showModernCard(){
+          panel.innerHTML='<h2>如果明天放假，你最想做什么？</h2><div role="radiogroup"></div>'+
+            '<div class="ProseMirror" role="textbox" aria-label="或自行撰写回复" contenteditable="true"><p><br></p></div>'+
+            '<div><button>跳过</button><button class="h-token-button-composer">发送</button></div>'
+          const choices=['🌊 去海边散步','⛰️ 去爬山','🎬 在家看电影','😴 睡到自然醒']
+          const [skip,send]=panel.querySelectorAll('button')
+          skip.onclick=()=>document.title='wrong'
+          let selected=-1
+          choices.forEach((label,index)=>{
+            const b=document.createElement('button')
+            b.setAttribute('role','radio')
+            b.setAttribute('aria-label',label)
+            b.setAttribute('aria-checked','false')
+            b.innerHTML='<span aria-hidden="true">'+(index+1)+'</span><span>'+label+'</span>'
+            let key=false
+            b.onkeydown=e=>{key=e.code==='Space'}
+            b.onclick=()=>{
+              // Exercise a page where a synthetic press reports success but does nothing.
+              if(!key)return
+              if(index!==3||selected!==-1||presses++!==5){document.title='wrong';return}
+              selected=index
+              b.setAttribute('aria-checked','true')
+            }
+            panel.querySelector('[role=radiogroup]').appendChild(b)
+          })
+          send.onclick=()=>{
+            if(presses++!==6||selected!==3||document.querySelector('footer textarea').value!=='保留原草稿'){
+              document.title='wrong';return
+            }
+            document.title='received 7'
+            send.disabled=true
+            panel.querySelector('h2').innerText='未响应的提问'
+            for(const b of panel.querySelectorAll('[role=radio]')){
+              b.setAttribute('aria-checked','false')
+              b.onclick=()=>document.title='unchanged'
+            }
           }
         }
         </script>
@@ -120,7 +162,17 @@ struct RemoteQuestionWindowChecks {
             let confirm = Reply(question:"选择时间",text:"下午",isOption:true,options:["上午","下午"])
             try await Control.fill([confirm],in:web,validate:{},selected:selected)
             try await expect("received 5")
-            print("Card identity, automatic and manual radio advance, dynamic footer, multiline reply and untouched composer passed")
+            let modern = Reply(question:"如果明天放假，你最想做什么？",text:choices[3],isOption:true,options:choices)
+            try await Control.fill([modern],in:web,validate:{},selected:selected)
+            try await expect("received 7")
+            let ignored = Reply(question:"未响应的提问",text:choices[3],isOption:true,options:choices)
+            do {
+                try await Control.fill([ignored],in:web,validate:{},selected:selected)
+                preconditionFailure("Unchanged card was treated as confirmed")
+            } catch RemoteCodexError.unconfirmed {
+                try await expect("unchanged")
+            }
+            print("Card identity, automatic and manual advance, focused radio, ignored presses, multiline reply and untouched composer passed")
             return
         }
         throw RemoteCodexError.timeout

@@ -40,6 +40,28 @@ try{
   const tests=Array.from({length:8},(_,i)=>({index:i}))
   assert.deepEqual(await Promise.all(tests.map(x=>client.request('echo',x))),tests)
   assert.equal(notifications,9)
+  const answer={requestId:'test/options',clientAnswerId:crypto.randomUUID(),answers:{0:['😴 睡到自然醒']}}
+  const receipt=(ticket=answer.clientAnswerId)=>client.request('answerStatus',{clientAnswerId:ticket})
+  assert.deepEqual(await receipt(),{unknown:true})
+  const disconnected=assert.rejects(client.request('answer',answer),/连接已断开/)
+  await new Promise(resolve=>setTimeout(resolve,120))
+  assert.deepEqual(await receipt(),{pending:true})
+  client.disconnect()
+  await disconnected
+  await new Promise(resolve=>setTimeout(resolve,800))
+  await client.connect()
+  await wait()
+  const confirmed={threadId:'test',requestId:answer.requestId,answers:1}
+  assert.deepEqual(await receipt(),confirmed)
+  assert.deepEqual(await client.request('answer',answer),confirmed)
+  assert.deepEqual(await client.request('sendStatus',{clientMessageId:answer.clientAnswerId}),{unknown:true})
+  const delayed={...answer,requestId:'test/delayed',clientAnswerId:crypto.randomUUID()}
+  await assert.rejects(client.request('answer',delayed),/checking/)
+  assert.deepEqual(await receipt(delayed.clientAnswerId),{...confirmed,requestId:delayed.requestId,answers:2})
+  const expired={...answer,requestId:'test/expired',clientAnswerId:crypto.randomUUID()}
+  await assert.rejects(client.request('answer',expired),/expired/)
+  assert.deepEqual(await receipt(expired.clientAnswerId),{failed:'expired'})
+  console.log('Answer accepted once across disconnect, late proof, expired cards and separate receipt IDs passed')
   const message={clientMessageId:crypto.randomUUID(),text:'断线前只发送一次'}
   const status=()=>client.request('sendStatus',{clientMessageId:message.clientMessageId})
   assert.deepEqual(await status(),{unknown:true})

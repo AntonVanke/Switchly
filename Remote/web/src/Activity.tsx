@@ -3,8 +3,8 @@ import {toggleOperation} from './motion'
 import {Elapsed} from './Elapsed'
 import {Gallery} from './Media'
 import {Code} from './Code'
-import {Status,type Selection} from './Conversations'
-import type {History,Item,Options,Phase} from './data'
+import {Status,type Selection,type DisplayPhase} from './Conversations'
+import type {History,Item,Options} from './data'
 import {Row,Sheet,shortTime} from './ui'
 
 const levels:Record<string,string>={low:'低',medium:'中',high:'高',xhigh:'极高',ultra:'Ultra',minimal:'最低',none:'关闭',max:'最大',persistent:'持续',auto:'自动'}
@@ -63,7 +63,7 @@ function output(row:Item){
 }
 
 type Props={
-  state:Phase|'approval',host:string,connection:string,device:()=>void,close:()=>void,
+  state:DisplayPhase,host:string,connection:string,device:()=>void,close:()=>void,
   target:Selection,history?:History,models:Options['models'],logs:Item[],stop?:()=>void,reply?:()=>void
 }
 

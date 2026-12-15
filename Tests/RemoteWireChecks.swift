@@ -140,8 +140,22 @@ struct RemoteWireChecks {
             let port = Int(CommandLine.arguments[1])!
             let bridge = RemoteConnection()
             var submissions = 0
+            var answers = 0
+            let delayedAnswer = UUID()
+            bridge.onRecheck = { id in
+                guard id == delayedAnswer else { return nil }
+                return ["threadId":"test","requestId":"test/delayed","answers":answers]
+            }
             bridge.onRequest = { request in
                 guard let params = request["params"] as? [String: Any] else { throw RemoteFailure.invalid }
+                if request["method"] as? String == "answer" {
+                    guard let requestID = params["requestId"] as? String else { throw RemoteFailure.invalid }
+                    answers += 1
+                    if requestID == "test/expired" { throw RemoteFailure.message("expired") }
+                    if requestID == "test/delayed" { return ["unconfirmed":"checking", "lookup":delayedAnswer] }
+                    try await Task.sleep(for:.milliseconds(650))
+                    return ["threadId":"test","requestId":requestID,"answers":answers]
+                }
                 if request["method"] as? String == "send" {
                     submissions += 1
                     if params["reject"] != nil { throw RemoteFailure.message("rejected") }

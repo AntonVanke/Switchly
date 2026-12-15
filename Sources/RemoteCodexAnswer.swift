@@ -276,7 +276,7 @@ enum DesktopQuestionControl {
         // AXControlSearchKey alone can return the editor and omit the radio group.
         var nodes = search(panel, key:"AXAnyTypeSearchKey", visibleOnly:false)
         guard nodes.count < 256 else { return nil }
-        for key in ["AXControlSearchKey", "AXRadioButtonSearchKey", "AXTextFieldSearchKey"] {
+        for key in ["AXControlSearchKey", "AXTextFieldSearchKey"] {
             for node in search(panel,key:key,visibleOnly:false) where !nodes.contains(node) { nodes.append(node) }
         }
         if let action, !nodes.contains(action) { return nil }
@@ -315,31 +315,30 @@ enum DesktopQuestionControl {
     // The request card may not render its footer until the editor gets focus or input.
     // In that case require the card container, title, ordered options and a unique field.
     private static func requestPage(_ reply: Reply, actions: Set<String>, in web: AXUIElement) -> Page? {
-        let fields: [AXUIElement]
-        if reply.isOption {
-            fields = (search(web,key:"AXRadioButtonSearchKey") + search(web,key:"AXButtonSearchKey",text:reply.text))
-                .filter { matchOptions([label($0)],expected:[reply.text]) }
-        } else {
-            fields = (search(web,key:"AXTextFieldSearchKey") + search(web,key:"AXControlSearchKey")).filter {
-                let role: String? = attribute($0,kAXRoleAttribute)
-                return role == kAXTextFieldRole || role == kAXTextAreaRole
-            }
+        // Chromium can treat AXRadioButtonSearchKey as "all nodes" and truncate
+        // before reaching the card. Find its editor first, then inspect only that card.
+        var fields = search(web,key:"AXTextFieldSearchKey")
+        fields += search(web,key:"AXControlSearchKey").filter { node in
+            let role: String? = attribute(node,kAXRoleAttribute)
+            if role == kAXTextFieldRole || role == kAXTextAreaRole { return true }
+            return reply.isOption && (role == kAXRadioButtonRole || role == kAXButtonRole) &&
+                matchOptions([label(node)], expected:[reply.text])
         }
         var result: Page?
         var seen = [AXUIElement]()
-        for node in fields where !seen.contains(node) && inConversation(node,web:web) {
-            seen.append(node)
+        for node in fields where inConversation(node,web:web) {
             var child = node
             for _ in 0..<16 {
                 guard let parent: AXUIElement = attribute(child,kAXParentAttribute), parent != web, parent != child else { break }
                 child = parent
                 guard classes(parent).contains("@container/request-card") else { continue }
+                if seen.contains(parent) { break }
+                seen.append(parent)
                 let lines = search(parent,key:"AXStaticTextSearchKey",visibleOnly:false).map(label)
                 guard hasQuestion(reply.question,lines:lines) else { break }
                 let buttons = search(parent,key:"AXButtonSearchKey").filter { actions.contains(label($0)) && !isComposer($0) }
                 guard buttons.count <= 1 else { return nil }
-                guard let candidate = page(reply,action:buttons.first,in:parent,modern:true),
-                      candidate.field == node else { break }
+                guard let candidate = page(reply,action:buttons.first,in:parent,modern:true) else { break }
                 if let result, result != candidate { return nil }
                 result = candidate
                 break
@@ -367,7 +366,9 @@ enum DesktopQuestionControl {
             return skips.contains { attribute($0,kAXParentAttribute) == row }
         }
         if candidates.isEmpty { return requestPage(reply,actions:actions,in:web) }
-        guard candidates.count == 1, let (action, name) = candidates.first else { return nil }
+        guard candidates.count == 1, let (action, name) = candidates.first else {
+            return requestPage(reply,actions:actions,in:web)
+        }
         var node = action
         var panels = [AXUIElement]()
         var modern = classes(action).contains("h-token-button-composer")
@@ -400,9 +401,46 @@ enum DesktopQuestionControl {
     }
 
     private static func entered(_ reply: Reply, in field: AXUIElement) -> Bool {
-        if !reply.isOption { return attribute(field, kAXValueAttribute) == reply.text }
+        if !reply.isOption {
+            guard let text: String = attribute(field, kAXValueAttribute) else { return false }
+            return text == reply.text || (classes(field).contains("ProseMirror") && text == reply.text + "\n")
+        }
         let checked: NSNumber? = attribute(field, kAXValueAttribute)
         return checked?.intValue == 1 || attribute(field, kAXSelectedAttribute) == true
+    }
+
+    // Chromium's AXPress can return success without activating a radio. Use
+    // Space on the verified button only. Never send Return to the conversation.
+    private static func activate(_ target: AXUIElement, on page: Page,
+                                 confirm: () async throws -> Void) async throws -> AXError {
+        let role: String? = attribute(target,kAXRoleAttribute)
+        guard (role == kAXRadioButtonRole || role == kAXButtonRole), !isComposer(target),
+              target == page.field || target == page.action else { return .invalidUIElement }
+        var pid: pid_t = 0
+        if page.immediate, classes(page.panel).contains("@container/request-card"),
+           AXUIElementGetPid(target,&pid) == .success, pid > 0,
+           let app = NSRunningApplication(processIdentifier: pid), app.isActive,
+           AXUIElementSetAttributeValue(target,kAXFocusedAttribute as CFString,kCFBooleanTrue) == .success {
+            try await Task.sleep(for:.milliseconds(50))
+            try await confirm()
+            let root = AXUIElementCreateApplication(pid)
+            guard app.isActive, !app.isTerminated,
+                  attribute(target,kAXEnabledAttribute) == true,
+                  attribute(target,kAXFocusedAttribute) == true,
+                  attribute(root,kAXFocusedUIElementAttribute) == target,
+                  let down = CGEvent(keyboardEventSource:nil, virtualKey:49, keyDown:true),
+                  let up = CGEvent(keyboardEventSource:nil, virtualKey:49, keyDown:false) else {
+                throw RemoteCodexError.detail("Mac 提问卡焦点已变化，回答已保留")
+            }
+            down.flags = []
+            up.flags = []
+            try Task.checkCancellation()
+            down.postToPid(pid)
+            up.postToPid(pid)
+            return .success
+        }
+        try await confirm()
+        return AXUIElementPerformAction(target,kAXPressAction as CFString)
     }
 
     static func submit(_ application: NSRunningApplication, home: URL, thread: String,
@@ -441,7 +479,7 @@ enum DesktopQuestionControl {
             }
             guard let page else { throw mismatch }
             let existing = entered(reply, in:page.field)
-            if page.immediate && existing {
+            if reply.isOption && page.immediate && existing {
                 // An option picked on the Mac may already be advancing the card.
                 try await Task.sleep(for:.milliseconds(320))
                 if find(reply,last:last,in:web) != page { continue }
@@ -456,12 +494,15 @@ enum DesktopQuestionControl {
             let mayAdvance = page.immediate && !existing
             if !existing {
                 if reply.isOption {
-                    let result = AXUIElementPerformAction(page.field,kAXPressAction as CFString)
+                    let result = try await activate(page.field, on:page) {
+                        try await validate()
+                        guard selected(), let fresh = find(reply,last:last,in:web),
+                              fresh.panel == page.panel, fresh.field == page.field, fresh.editor == page.editor,
+                              fresh.editor.map(blank) != false, attribute(page.field,kAXEnabledAttribute) == true,
+                              !entered(reply,in:page.field), selected() else { throw changed }
+                    }
                     guard result == .success || result == .cannotComplete else { throw mismatch }
                     if result == .cannotComplete { continue }
-                    // A modern radio can advance automatically. Only follow it with a
-                    // footer press if this selection reveals or enables that action.
-                    if mayAdvance && page.action != nil && !wasDisabled { continue }
                 } else {
                     _ = AXUIElementSetAttributeValue(page.field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
                     try await Task.sleep(for: .milliseconds(80))
@@ -479,7 +520,7 @@ enum DesktopQuestionControl {
                 try await Task.sleep(for: .milliseconds(85))
                 guard selected() else { throw changed }
                 guard let fresh = find(reply, last: last, in: web) else {
-                    if mayAdvance { break }
+                    if mayAdvance { advanced = true; break }
                     if !last, find(replies[index + 1], last: index + 2 == replies.count, in: web) != nil {
                         advanced = true
                         break
@@ -488,23 +529,28 @@ enum DesktopQuestionControl {
                 }
                 if mayAdvance {
                     guard fresh.panel == page.panel, fresh.field == page.field else { throw changed }
-                    if attempt < 2 { continue }
+                    // Immediate cards animate the selection before advancing.
+                    if attempt < 3 { continue }
                 }
                 let legacyButton = reply.isOption && !page.immediate && wasDisabled && fresh.field == page.field &&
                     attribute(fresh.field, kAXRoleAttribute) == kAXButtonRole
                 guard let action = fresh.action, (entered(reply, in: fresh.field) || legacyButton),
                       attribute(action, kAXEnabledAttribute) == true else { continue }
-                try await validate()
-                guard selected(), let current = find(reply, last: last, in: web),
-                      current == fresh, (legacyButton || entered(reply, in: current.field)),
-                      !reply.isOption || current.editor.map({ blank($0) }) != false,
-                      attribute(action, kAXEnabledAttribute) == true, selected() else { throw changed }
-                let result = AXUIElementPerformAction(action, kAXPressAction as CFString)
+                let result = try await activate(action, on:fresh) {
+                    try await validate()
+                    guard selected(), let current = find(reply, last: last, in: web),
+                          current == fresh, (legacyButton || entered(reply, in: current.field)),
+                          !reply.isOption || current.editor.map(blank) != false,
+                          attribute(action, kAXEnabledAttribute) == true, selected() else { throw changed }
+                }
                 guard result == .success || result == .cannotComplete else { throw changed }
                 advanced = true
                 break
             }
-            if !advanced && !mayAdvance { throw mismatch }
+            if !advanced {
+                if mayAdvance { throw RemoteCodexError.unconfirmed("Mac 未确认第 \(index + 1) 题的选择，回答已保留") }
+                throw mismatch
+            }
         }
     }
 }

@@ -45,8 +45,10 @@ export class DeviceStorage{
   }
   private get key(){return this.vault.key}
   private get name(){return 'switchly-local-'+this.vault.id}
-  async finishWrites(){
-    await Promise.all(this.writers.values())
+  async finishWrites(name?:string){
+    if(name===undefined){await Promise.all(this.writers.values());return}
+    // A newer edit can replace a queued write before it starts.
+    while(this.writers.has(name))await this.writers.get(name)
   }
   private open(){
     if(this.removed)throw Error('已解除配对')
