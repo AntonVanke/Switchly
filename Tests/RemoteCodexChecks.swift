@@ -24,6 +24,7 @@ struct RemoteCodexChecks {
         precondition(bytes == Data("test".utf8))
         try activityMetadata()
         try await media(scratch)
+        try await replyImages(scratch)
         try await missingScreenshots(scratch)
         try await uploadFixture(scratch)
         try groupedReplies()
@@ -507,6 +508,78 @@ struct RemoteCodexChecks {
             "content":[["text":String(raw.prefix(40))],["text":String(raw.dropFirst(40))+"\r\n"]]]])
         precondition(separate.count == 1 && separate[0]["replyTo"] as? String == "call_multi")
         precondition(separate[0]["answers"] as? [String:String] == ["0":"手机\n备注","1":"Mac"])
+    }
+
+    @MainActor
+    static func replyImages(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("Documents/测试 项目")
+        let other = root.appendingPathComponent("Documents/测试 项目二")
+        let manager = FileManager.default
+        for url in [folder,other] { try manager.createDirectory(at:url,withIntermediateDirectories:true) }
+        let png = try Data(contentsOf:URL(fileURLWithPath:"Remote/web/public/icon-192.png"))
+        let svg = Data(#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0h10v10z"/></svg>"#.utf8)
+        let file = folder.appendingPathComponent("最终 (1).png")
+        try png.write(to:file)
+        try svg.write(to:folder.appendingPathComponent("画.svg"))
+        try png.write(to:other.appendingPathComponent("图.png"))
+        let store = RemoteCodexResources(home:root,userHome:root.path)
+        func render(_ text:String) -> String {
+            let rows = RemoteCodexContent.transcript([
+                ["type":"imageView","id":"tmp","path":"/tmp/different-check.png"],
+                ["type":"agentMessage","id":"answer","text":text]
+            ],thread:thread,resources:store,directory:folder.path)
+            return rows.last!["text"] as! String
+        }
+        let text = render("![预览](\(file.path))\n\n**[SVG](\(folder.path)/画.svg)** · [PNG](\(file.absoluteString))")
+        func key(_ prefix:String) -> String {
+            guard let start = text.range(of:prefix)?.upperBound else { preconditionFailure("missing " + prefix) }
+            return String(text[start...].prefix(36))
+        }
+        let preview = key("switchly-image:"), vector = key("switchly-file:")
+        precondition(!text.contains(root.path) && text.contains("switchly-file:" + preview))
+        precondition(render("![相对路径](最终%20%281%29.png)") == "![相对路径](switchly-image:" + preview + ")")
+        precondition(render("[矢量图](./画.svg)") == "[矢量图](switchly-file:" + vector + ")")
+        let external = "[外部](https://example.org/画.svg)"
+        precondition(render(external) == external)
+        let small = try await store.fetch(["threadId":thread,"key":preview,"automatic":true])
+        precondition((small["src"] as? String)?.hasPrefix("data:image/") == true)
+        for (token,bytes,type,name) in [(preview,png,"png",file.lastPathComponent),(vector,svg,"svg+xml","画.svg")] {
+            let image = try await store.fetch(["threadId":thread,"key":token,"full":true,"imageParts":true])
+            precondition(image["src"] as? String == "data:image/" + type + ";base64," + bytes.base64EncodedString())
+            precondition(image["filename"] as? String == name)
+        }
+        for path in [other.path + "/图.png",folder.path + "/../测试 项目二/图.png",folder.path + "/%2e%2e/图.png",
+                     folder.path + "/.private/图.png",folder.path + "/secret.txt","//host/share/图.png"] {
+            precondition(!render("![外部](\(path))").contains("switchly-"))
+        }
+        precondition(!render("~~~md\n![示例](\(file.path))\n~~~\n`[示例](\(file.path))`").contains("switchly-"))
+        func rejects(_ id:String,_ token:String) async throws {
+            do {
+                _ = try await store.fetch(["threadId":id,"key":token,"full":true])
+                preconditionFailure("unexpected image access")
+            } catch RemoteCodexError.detail {}
+        }
+        try await rejects(UUID().uuidString,preview)
+        try manager.removeItem(at:file)
+        try manager.createSymbolicLink(at:file,withDestinationURL:other.appendingPathComponent("图.png"))
+        try await rejects(thread,preview)
+        try manager.createSymbolicLink(at:folder.appendingPathComponent("sub"),withDestinationURL:other)
+        let nested = render("![图](\(folder.path)/sub/图.png)")
+        if let start = nested.range(of:"switchly-image:")?.upperBound {
+            try await rejects(thread,String(nested[start...].prefix(36)))
+        }
+        let svgURL = folder.appendingPathComponent("画.svg")
+        let seen = store.image(["type":"imageView","id":"v","path":svgURL.path], thread:thread)!
+        precondition(seen != vector && render("![已看过](\(svgURL.path))") == "![已看过](switchly-image:" + vector + ")")
+        for content in ["<g onload='alert(1)'/>", "<script/>", "<use href='file:///test'/>",
+                        "<path fill='url(https://example.org)'/>", "<g>", "<foreignObject/>"] {
+            try Data("<svg xmlns='http://www.w3.org/2000/svg'>\(content)</svg>".utf8).write(to:svgURL)
+            try await rejects(thread,vector)
+        }
+        for prefix in ["<!DOCTYPE svg>", "<?xml-stylesheet href='remote.css'?>"] {
+            precondition(!ReplyImage.staticSVG(Data(prefix.utf8) + svg))
+        }
+        print("Final reply images, original SVG/PNG links and thread isolation passed")
     }
 
     @MainActor

@@ -7,7 +7,7 @@ import type {Item,Question} from './data'
 import {Problem} from './ui'
 import {animate,reducedMotion,usePromptStep} from './motion'
 import {Code} from './Code'
-import {Gallery,ImageItem,Preview} from './Media'
+import {Gallery,ImageItem,ImageLink,Preview} from './Media'
 import {answerFor,answerParts,type AnswerDraft} from './questions'
 import {StructuredText} from './StructuredText'
 
@@ -132,16 +132,25 @@ function revealTail(offset:number){
   }
 }
 
-const MarkdownItem=createContext<Pick<Item,'id'|'blocks'>>({id:''})
+const MarkdownItem=createContext<Pick<Item,'id'|'blocks'|'imageNames'>>({id:''})
 
 // Stable renderers keep open previews, zoom and expanded code intact on history refresh.
 const markdownComponents:Components={
-  a:({href,children})=>href?.startsWith('switchly-preview:')?<Preview resource={href.slice(17)}/>:
-    href&&/^https?:\/\//i.test(href)?<a href={href} target="_blank" rel="noreferrer noopener">{children}</a>:<span>{children}</span>,
+  a:function Link({href,children,node}){
+    const {id,imageNames}=useContext(MarkdownItem)
+    if(href?.startsWith('switchly-preview:'))return <Preview resource={href.slice(17)}/>
+    if(href?.startsWith('switchly-file:')){
+      const key=href.slice(14)
+      return <ImageLink resource={key} picture={'link/'+id+'/'+(node?.position?.start.offset??key)}
+        name={imageNames?.[key]}>{children}</ImageLink>
+    }
+    return href&&/^https?:\/\//i.test(href)?<a href={href} target="_blank" rel="noreferrer noopener">{children}</a>:<span>{children}</span>
+  },
   img:function InlineImage({src,alt,node}){
-    const {id}=useContext(MarkdownItem)
+    const {id,imageNames}=useContext(MarkdownItem)
+    const key=src?.startsWith('switchly-image:')?src.slice(15):undefined
     return <ImageItem src={src} picture={'reply/'+id+'/'+(node?.position?.start.offset??src)}
-      resource={src?.startsWith('switchly-image:')?src.slice(15):undefined} alt={alt||''}/>
+      resource={key} filename={key&&imageNames?.[key]} alt={alt||''}/>
   },
   pre:function CodeBlock({node,children}){
     const {blocks}=useContext(MarkdownItem)
@@ -174,7 +183,7 @@ export const Message=memo(function Message({item,localPhotos}:{item:Item,localPh
   if(item.kind==='image')return <ImageItem resource={item.resource} picture={'image/'+item.id} src={item.src} alt={item.title||item.text} />
   return <div className={item.streaming?'response stream':'response'} ref={ref}>
     <MarkdownItem.Provider value={item}>
-      <Markdown rehypePlugins={start===undefined?[]:[revealTail(start)]} remarkPlugins={[remarkGfm]} skipHtml urlTransform={s=>/^switchly-(image|preview):[a-f0-9-]{36}$/i.test(s)||/^https?:\/\//i.test(s)||/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(s)?s:''} components={markdownComponents}>{item.text}</Markdown>
+      <Markdown rehypePlugins={start===undefined?[]:[revealTail(start)]} remarkPlugins={[remarkGfm]} skipHtml urlTransform={s=>/^switchly-(image|preview|file):[a-f0-9-]{36}$/i.test(s)||/^https?:\/\//i.test(s)||/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(s)?s:''} components={markdownComponents}>{item.text}</Markdown>
     </MarkdownItem.Provider>
   </div>
 })

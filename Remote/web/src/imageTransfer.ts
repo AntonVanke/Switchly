@@ -3,7 +3,7 @@ export type ImagePart={transfer:string,offset:number,part:string,total:number,mi
 export async function joinImage(first:ImagePart,read:(transfer:string,offset:number)=>Promise<ImagePart>){
   const {mime,total,transfer}=first
   const failed=()=>Error('图片传输中断，重新加载')
-  if(!/^image\/(?:jpeg|png|webp|gif)$/.test(mime)||!transfer||!Number.isSafeInteger(total)||total<=0||total>64*1024*1024)throw failed()
+  if(!/^image\/(?:jpeg|png|webp|gif|svg\+xml)$/.test(mime)||!transfer||!Number.isSafeInteger(total)||total<=0||total>64*1024*1024)throw failed()
   const chunks:string[]=[]
   let offset=0,frame=first
   for(;;){

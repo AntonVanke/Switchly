@@ -77,10 +77,12 @@ extension RemoteCodexContent {
     }
 
     private static let visualization = try! NSRegularExpression(pattern: "\u{e200}visualize\u{e202}([^\u{e201}]*)\u{e201}")
-    private static let markdownImage = try! NSRegularExpression(pattern: #"!\[([^\]\n]*)\]\((/[^)\n]+)\)"#)
+    private static let markdownFile = try! NSRegularExpression(
+        pattern: #"\x60+[^\x60\n]*\x60+|(!?)\[[^\[\]\n]*\]\(((?:[^()\n]|\([^()\n]*\))+)\)"#)
     private static let fence = try! NSRegularExpression(pattern: #"(?m)^ {0,3}(\x60{3,}|~{3,})([^\n]*)\n([\s\S]*?)(?:^ {0,3}\1[ \t]*$|\z)"#)
 
-    static func assistant(_ row: Object, thread: String, resources: RemoteCodexResources, streaming: Bool = false) -> Object {
+    static func assistant(_ row: Object, thread: String, resources: RemoteCodexResources, directory: String = "",
+                          streaming: Bool = false) -> Object {
         var result = row
         if streaming { result["streaming"] = true }
         guard var text = row["text"] as? String else { return row }
@@ -99,12 +101,21 @@ extension RemoteCodexContent {
                 text.replaceSubrange(range, with: label)
             }
         }
-        if text.contains("![") {
-            for match in markdownImage.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
-                guard let path = Range(match.range(at: 2), in: text),
-                      let key = resources.viewedImage(String(text[path]), thread: thread) else { continue }
-                text.replaceSubrange(path, with: "switchly-image:" + key)
+        if text.contains("](") {
+            var names = [String:String]()
+            let range = NSRange(text.startIndex...,in:text)
+            let examples = fence.matches(in:text,range:range).map(\.range)
+            for match in markdownFile.matches(in:text,range:range).reversed() {
+                guard let path = Range(match.range(at:2),in:text),
+                      !examples.contains(where:{ NSLocationInRange(match.range.location,$0) }) else { continue }
+                let inline = match.range(at:1).length == 1
+                let raw = String(text[path])
+                if let key = resources.replyImage(raw, thread:thread, directory:directory, inline:inline) {
+                    names[key] = resources.filename(key)
+                    text.replaceSubrange(path,with:(inline ? "switchly-image:" : "switchly-file:") + key)
+                }
             }
+            if !names.isEmpty { result["imageNames"] = names }
         }
         if text.contains("```") || text.contains("~~~") {
             var blocks = [String: Object]()

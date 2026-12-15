@@ -17,6 +17,10 @@ struct RemoteRecent {
                       questions.allSatisfy({ $0["isSecret"] as? Bool != true && $0["question"] is String }) else { return nil }
             }
             var row = item.filter { ["id","kind","turnId","title","category","files","answers","answered","replyTo","questions","blocks"].contains($0.key) }
+            if kind == "assistant", let names = item["imageNames"] as? [String:String] {
+                row["imageNames"] = names.filter { UUID(uuidString:$0.key) != nil && $0.value.utf8.count <= 255 &&
+                    ($0.value as NSString).lastPathComponent == $0.value }
+            }
             let text = item["text"] as? String ?? ""
             row["text"] = text.contains("data:image/") ? "" : clip(text, 256_000)
             if let detail = item["detail"] as? String { row["detail"] = clip(detail, 8_192) }

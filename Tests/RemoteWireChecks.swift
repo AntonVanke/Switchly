@@ -84,11 +84,13 @@ struct RemoteWireChecks {
         ]
         precondition(recent.record(method:"thread",params:["threadId":id],result:["items":records]))
         precondition(recent.record(method:"thread",params:["threadId":id],result:[
-            "order":["m1","m2","m3"],"items":[["id":"m3","kind":"assistant","text":"changed"]]
+            "order":["m1","m2","m3"],"items":[["id":"m3","kind":"assistant","text":"changed",
+                "imageNames":[id:"图.svg",UUID().uuidString:"/private/test.png","bad":"private"]]]
         ]))
         let data = try recent.encode()!
         let readable = String(decoding:data,as:UTF8.self)
         precondition(readable.contains("draft accepted") && readable.contains("changed") && !readable.contains("private"))
+        precondition(readable.contains("图.svg"))
         let envelope = try mac.snapshot(data)
         let other = try mac.snapshot(data)
         precondition(envelope != other && !envelope.contains("draft accepted"))

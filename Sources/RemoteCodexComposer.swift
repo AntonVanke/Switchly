@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 
 extension DesktopQuestionControl {
     enum Action {
@@ -112,6 +113,84 @@ extension DesktopQuestionControl {
         try postKey(49,flags:[],to:app)
     }
 
+    static func sidebarProject(_ row: AXUIElement, web: AXUIElement) -> String? {
+        var node = row
+        for _ in 0..<16 {
+            guard let parent: AXUIElement = attribute(node,kAXParentAttribute), parent != web else { break }
+            if classes(parent).contains("group/cwd") { return label(parent) }
+            node = parent
+        }
+        return nil
+    }
+
+    enum SidebarDestination {
+        case row(AXUIElement), collapsed(AXUIElement), missing, ambiguous
+    }
+
+    // ChatGPT mirrors the same row under its project and in Recents. Neither the
+    // number nor the order of title matches identifies the destination.
+    static func sidebarDestination(_ web: AXUIElement, home: URL, thread: DesktopIndex.Thread)
+        -> SidebarDestination {
+        let title = thread.name
+        guard !title.isEmpty else { return .missing }
+        let candidates = search(web,key:"AXButtonSearchKey",text:title,visibleOnly:false).filter {
+            label($0) == title && classes($0).contains("before:pointer-events-auto") && !inConversation($0,web:web)
+        }
+        if let exact = candidates.first(where: {
+            matchesThread($0,thread:thread.id,requireExplicit:true) || attribute($0,"AXDOMIdentifier") == thread.id
+        }) { return .row(exact) }
+        let rows = candidates.filter {
+            let identifier: String = attribute($0,"AXDOMIdentifier") ?? ""
+            return UUID(uuidString:identifier) == nil && matchesThread($0,thread:thread.id)
+        }
+        let matches = DesktopIndex(home:home).rows("state_5.sqlite", """
+            SELECT id,cwd,project_id FROM threads WHERE \(DesktopIndex.visible) AND coalesce(nullif(name,''),title)=? LIMIT 65
+            """,title)
+        if matches.count == 1, matches.first?.first == thread.id, let row = rows.first { return .row(row) }
+        let projects = DesktopProjects(home:home)
+        if let project = projects.project(thread.id,id:thread.project,directory:thread.directory),
+           !project.name.isEmpty, projects.ordered.filter({ $0.name == project.name }).count == 1 {
+            // A collapsed or truncated list may expose only the *other* chat
+            // with this title in the same project. Check hidden matches as well.
+            guard matches.count <= 64, matches.filter({
+                projects.project($0[0],id:$0[2],directory:$0[1])?.id == project.id
+            }).map({ $0[0] }) == [thread.id] else { return .ambiguous }
+            let scoped = rows.filter { sidebarProject($0,web:web) == project.name }
+            if scoped.count == 1, let row = scoped.first { return .row(row) }
+            if scoped.isEmpty {
+                let headers = search(web,key:"AXButtonSearchKey",text:project.name,visibleOnly:false).filter {
+                    label($0) == project.name && classes($0).contains("cursor-interaction") &&
+                    !classes($0).contains("before:pointer-events-auto") && !inConversation($0,web:web) &&
+                    sidebarProject($0,web:web) == project.name && attribute($0,kAXExpandedAttribute) == false
+                }
+                if headers.count == 1, let header = headers.first { return .collapsed(header) }
+            }
+        }
+        return rows.isEmpty ? .missing : .ambiguous
+    }
+
+    // Address the already running process only. A successful GURL event is
+    // just a navigation request; the route still has to be confirmed below.
+    static func requestThreadURL(_ app: NSRunningApplication, thread: String,
+                                 validate: () async throws -> Void) async throws -> Bool {
+        guard UUID(uuidString:thread)?.uuidString.lowercased() == thread, !app.isTerminated else { return false }
+        let pid = app.processIdentifier
+        let allowed = await Task.detached {
+            let target = NSAppleEventDescriptor(processIdentifier:pid)
+            return AEDeterminePermissionToAutomateTarget(target.aeDesc,AEEventClass(kInternetEventClass),
+                                                         AEEventID(kAEGetURL),false) == noErr
+        }.value
+        guard allowed else { return false }
+        try await validate()
+        try Task.checkCancellation()
+        guard !app.isTerminated, NSRunningApplication(processIdentifier:pid) == app else { return false }
+        let event = NSAppleEventDescriptor(eventClass:AEEventClass(kInternetEventClass),eventID:AEEventID(kAEGetURL),
+            targetDescriptor:NSAppleEventDescriptor(processIdentifier:pid),returnID:AEReturnID(kAutoGenerateReturnID),
+            transactionID:AETransactionID(kAnyTransactionID))
+        event.setParam(NSAppleEventDescriptor(string:"codex://threads/" + thread),forKeyword:AEKeyword(keyDirectObject))
+        return AESendMessage(event.aeDesc,nil,AESendMode(kAENoReply | kAENeverInteract),60) == noErr
+    }
+
     // Sidebar navigation stays inside the running app. Do not use LaunchServices,
     // which can relaunch ChatGPT if the target process exits.
     static func navigate(_ app: NSRunningApplication, home: URL, thread: DesktopIndex.Thread?, project: String?,
@@ -120,26 +199,33 @@ extension DesktopQuestionControl {
         let issue = RemoteCodexError.detail("请在 Mac 展开目标对话并保持输入框可见")
         guard let web = windowArea(app) else { throw issue }
         // Navigation uses ChatGPT's own per-thread draft storage. Never edit the departing field.
-        if let thread, DesktopProjects.selected(home: home) != thread.id {
+        if let thread, DesktopProjects.selected(home:home) != thread.id || !matchesThread(web,thread:thread.id) {
             try await openSidebarIfHidden(app,web:web,validate:validate)
-            let title = thread.name
-            let candidates = search(web, key: "AXButtonSearchKey", text: title, visibleOnly: false).filter {
-                label($0) == title && classes($0).contains("before:pointer-events-auto") && !inConversation($0, web: web)
-            }
-            // The project and recent lists can contain the very same thread.
-            // A title is only a navigation hint. Check the actual route below before writing.
-            guard !title.isEmpty, let button = candidates.first else { throw issue }
-            if candidates.count > 1 {
-                let ids = DesktopIndex(home:home).rows("state_5.sqlite", """
-                    SELECT id FROM threads WHERE \(DesktopIndex.visible) AND coalesce(nullif(name,''),title)=? LIMIT 2
-                    """, title)
-                guard ids == [[thread.id]] else {
-                    throw RemoteCodexError.detail("Mac 上有同名对话，请先打开目标对话")
+            try await validate()
+            guard windowArea(app) == web else { throw issue }
+            var destination = sidebarDestination(web,home:home,thread:thread)
+            if case .collapsed(let header) = destination {
+                try press(header,issue:"请在 Mac 展开目标项目")
+                for _ in 0..<12 {
+                    try await Task.sleep(for:.milliseconds(100))
+                    try await validate()
+                    guard windowArea(app) == web else { throw issue }
+                    destination = sidebarDestination(web,home:home,thread:thread)
+                    if case .row = destination { break }
                 }
             }
-            try await validate()
-            guard windowArea(app) == web, label(button) == title else { throw issue }
-            try press(button, issue: "请在 Mac 打开目标对话")
+            if case .row(let button) = destination {
+                guard label(button) == thread.name else { throw issue }
+                try press(button,issue:"请在 Mac 打开目标对话")
+            } else {
+                guard app.bundleIdentifier == "com.openai.codex",
+                      try await requestThreadURL(app,thread:thread.id,validate:validate) else {
+                    if case .ambiguous = destination {
+                        throw RemoteCodexError.detail("无法区分同名对话，请在 Mac 打开目标对话")
+                    }
+                    throw issue
+                }
+            }
         } else if thread == nil {
             // Opening another new chat can replace an existing project draft.
             if Composer(app:app,home:home,web:web,thread:nil,project:project)?.matches() == true { return }

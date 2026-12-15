@@ -6,12 +6,13 @@ import UniformTypeIdentifiers
 final class RemoteCodexResources {
     typealias Object = [String: Any]
     private enum Source: Hashable, Sendable {
-        case file(String), encoded(String), text(String), preview(URL)
+        case file(String), reply(ReplyImage), encoded(String), text(String), preview(URL)
         case attachment(String, Int, String?), displayed(String, String?), recovered(Data)
         var cost: Int {
             switch self {
             case .encoded(let value), .text(let value): value.utf8.count
             case .file, .preview, .attachment, .displayed: 128
+            case .reply(let image): image.path.utf8.count
             case .recovered(let data): data.count
             }
         }
@@ -38,10 +39,12 @@ final class RemoteCodexResources {
     private var order = [String]()
     private var bytes = 0
     private let root: URL
+    private let home: URL
     private let archive: DesktopImageArchive
     private let documents: [String]
 
     init(home: URL, userHome: String = NSHomeDirectory()) {
+        self.home = home
         archive = DesktopImageArchive(home: home)
         root = home.appendingPathComponent("visualizations").standardizedFileURL.resolvingSymlinksInPath()
         let protected = ["/Documents/", "/Desktop/", "/Downloads/", "/Library/Mobile Documents/com~apple~CloudDocs/"]
@@ -111,15 +114,24 @@ final class RemoteCodexResources {
         return nil
     }
 
-    func viewedImage(_ path: String, thread: String) -> String? {
-        order.last { token in
+    func replyImage(_ raw: String, thread: String, directory: String, inline: Bool) -> String? {
+        guard let path = ReplyImage.path(raw, directory:directory) else { return nil }
+        // Viewed images are stored as rasters. Never substitute one for an SVG.
+        if inline, !path.lowercased().hasSuffix(".svg"), let existing = order.last(where: { token in
             guard let entry = entries[token], entry.thread == thread else { return false }
             switch entry.source {
             case .file(let original): return original == path
             case .displayed(_, let original), .attachment(_, _, let original): return original == path
             default: return false
             }
-        }
+        }) { return existing }
+        guard let image = ReplyImage(path, directory:directory, home:home, thread:thread) else { return nil }
+        return register(.reply(image),thread:thread)
+    }
+
+    func filename(_ key: String) -> String? {
+        guard case .reply(let file) = entries[key]?.source else { return nil }
+        return file.filename
     }
 
     func detail(_ text: String, thread: String) -> String {
@@ -189,6 +201,8 @@ final class RemoteCodexResources {
             return ["html":html]
         }
         let candidate = full ? original.flatMap { isDocument($0) ? nil : $0 } : nil
+        let reply: ReplyImage? = if case .reply(let image) = source { image } else { nil }
+        let protected = reply.map { isDocument($0.path) } ?? false
         let (image, thumbnail) = try await Task.detached(priority: full ? .userInitiated : .utility) {
             let data: Data?
             switch source {
@@ -196,6 +210,16 @@ final class RemoteCodexResources {
                 data = candidate.flatMap { Self.higherResolution($0, matching:bytes) } ?? bytes
             case .file(let path):
                 data = try Self.read(URL(fileURLWithPath:path,isDirectory:false), limit:40 << 20, document:document)
+            case .reply(let file):
+                guard let bytes = try Self.read(URL(fileURLWithPath:file.path,isDirectory:false),
+                    limit:file.vector ? 4 << 20 : 40 << 20, document:protected, beneathRoot:true) else {
+                    throw RemoteCodexError.detail("请确认原图仍在 Mac 项目中")
+                }
+                if file.vector {
+                    guard ReplyImage.staticSVG(bytes) else { throw RemoteCodexError.detail("无法预览此 SVG") }
+                    return (Raster(mime:"image/svg+xml",data:bytes), nil as String?)
+                }
+                data = bytes
             case .encoded(let value): data = Data(base64Encoded:value)
             default: throw RemoteCodexError.detail("图片已不可用")
             }
@@ -213,6 +237,7 @@ final class RemoteCodexResources {
             result = part(Download(key:token, image:image, offset:0), UUID().uuidString)
         } else { result = ["src":image.uri] }
         result["imageVersion"] = 2
+        result["filename"] = reply?.filename
         result["thumbnail"] = thumbnail
         return result
     }
@@ -231,8 +256,8 @@ final class RemoteCodexResources {
         return documents.contains { normalized.hasPrefix($0.lowercased()) }
     }
 
-    private static func read(_ url: URL, limit: Int, document: Bool = false) throws -> Data? {
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    private static func read(_ url: URL, limit: Int, document: Bool = false, beneathRoot: Bool = false) throws -> Data? {
+        let fd = open(url.path, O_RDONLY | (beneathRoot ? O_NOFOLLOW_ANY : O_NOFOLLOW) | O_NONBLOCK | O_CLOEXEC)
         if fd < 0, document, errno == EPERM || errno == EACCES {
             throw RemoteCodexError.detail("在 Mac「隐私与安全性 → 文件与文件夹」允许 Switchly 访问图片所在文件夹")
         }

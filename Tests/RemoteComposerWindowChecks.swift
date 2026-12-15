@@ -27,6 +27,7 @@ struct RemoteComposerWindowChecks {
         let sql = """
         CREATE TABLE settings(scope,key,value);
         INSERT INTO settings VALUES('global','electron-renderer-content-owner','"fixture"');
+        INSERT INTO settings VALUES('global','local-projects','{"first":{"name":"项目甲","rootPaths":["/a"]},"second":{"name":"测试","rootPaths":["/b"]}}');
         INSERT INTO settings VALUES('electron-owner-atoms:fixture','desktop-last-route-v1','"/local/\(thread)"');
         """
         precondition(sqlite3_exec(db,sql,nil,nil,nil) == SQLITE_OK)
@@ -35,6 +36,16 @@ struct RemoteComposerWindowChecks {
         <!doctype html><meta charset="utf-8"><title>ready</title>
         <style>[contenteditable]{white-space:pre-wrap;padding:8px}</style>
         <nav>
+          <div class="group/cwd" role="group" aria-label="项目甲">
+            <button class="cursor-interaction" aria-expanded="false" onclick="this.setAttribute('aria-expanded','true');this.nextElementSibling.hidden=false">项目甲</button>
+            <ul hidden><li>
+            <button class="before:pointer-events-auto" onclick="document.title='first';location.hash='/local/\(thread)'">同名插画</button>
+          </li></ul></div>
+          <div class="group/cwd" role="group" aria-label="测试"><ul><li>
+            <button class="before:pointer-events-auto" onclick="document.title='second';location.hash='/local/\(other)'">同名插画</button>
+          </li></ul></div>
+          <button class="before:pointer-events-auto" onclick="document.title='wrong'">同名插画</button>
+          <button class="before:pointer-events-auto" onclick="document.title='wrong'">同名插画</button>
           <button class="before:pointer-events-auto" onclick="navigateQA()">同一对话</button>
           <button class="before:pointer-events-auto" onclick="navigateQA()">同一对话</button>
           <button class="cursor-interaction" onclick="document.title='new';location.hash='/'">新聊天</button>
@@ -274,9 +285,9 @@ struct RemoteComposerWindowChecks {
             precondition(sqlite3_open(home.appendingPathComponent("state_5.sqlite").path,&index) == SQLITE_OK)
             defer { sqlite3_close(index) }
             let rows = """
-            CREATE TABLE threads(id,originator,thread_source,archived,name,title);
-            INSERT INTO threads VALUES('\(other)','Codex Desktop','user',0,'同一对话','');
-            INSERT INTO threads VALUES('\(thread)','Codex Desktop','user',0,'同一对话','');
+            CREATE TABLE threads(id,originator,thread_source,archived,name,title,cwd,project_id);
+            INSERT INTO threads VALUES('\(other)','Codex Desktop','user',0,'同一对话','','/b','second');
+            INSERT INTO threads VALUES('\(thread)','Codex Desktop','user',0,'同一对话','','/a','first');
             """
             precondition(sqlite3_exec(index,rows,nil,nil,nil) == SQLITE_OK)
             let target = DesktopIndex.Thread(id:other,name:"同一对话",preview:"",directory:"",project:"",updated:0)
@@ -301,6 +312,21 @@ struct RemoteComposerWindowChecks {
                 try await update.value
                 precondition(next.matches() && value() == "新的桌面内容")
             }
+            let setup = """
+            UPDATE threads SET name='同名插画';
+            INSERT INTO threads VALUES('\(thread)','Codex Desktop','user',0,'同名插画','','/a','first');
+            """
+            precondition(sqlite3_exec(index,setup,nil,nil,nil) == SQLITE_OK)
+            let second = DesktopIndex.Thread(id:other,name:"同名插画",preview:"",directory:"/b",project:"second",updated:0)
+            let first = DesktopIndex.Thread(id:thread,name:"同名插画",preview:"",directory:"/a",project:"first",updated:0)
+            try await navigate(second,to:"/local/\(other)",marker:"second")
+            try await navigate(first,to:"/local/\(thread)",marker:"first")
+            precondition(sqlite3_exec(index,"UPDATE threads SET project_id='second' WHERE id='\(thread)'",nil,nil,nil) == SQLITE_OK)
+            guard case .ambiguous = C.sidebarDestination(web,home:home,thread:second) else {
+                preconditionFailure("another same-project match is hidden")
+            }
+            print("Both projects with the same chat title and mirrored recent rows selected by ID")
+            precondition(sqlite3_exec(index,"DELETE FROM threads WHERE id='\(thread)'; UPDATE threads SET name='同一对话'",nil,nil,nil) == SQLITE_OK)
             try await navigate(target,to:"/local/\(other)",marker:"switched")
             try await navigate(nil,to:"/",marker:"new")
             print("Duplicate sidebar entries, ambiguous titles and leaving a draft with an attachment passed")

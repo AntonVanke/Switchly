@@ -20,7 +20,8 @@ enum RemoteCodexContent {
         }
     }
 
-    static func item(_ source: Object, thread: String = "", resources: RemoteCodexResources? = nil) -> [Object] {
+    static func item(_ source: Object, thread: String = "", resources: RemoteCodexResources? = nil,
+                     directory: String = "") -> [Object] {
         guard let type = source["type"] as? String, let id = source["id"] as? String else { return [] }
         let status = source["status"] as? String
         let label = ["inProgress": "执行中", "completed": "已完成", "failed": "失败", "declined": "已拒绝"]
@@ -42,7 +43,7 @@ enum RemoteCodexContent {
         case "agentMessage":
             return questionItems(source, id: id).map { row in
                 guard let resources, row["kind"] as? String == "assistant" else { return row }
-                return assistant(row, thread: thread, resources: resources)
+                return assistant(row, thread: thread, resources: resources, directory: directory)
             }
         case "plan": return activity("计划", clip(source["text"]))
         case "commandExecution":

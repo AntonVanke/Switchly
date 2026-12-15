@@ -1,18 +1,19 @@
 import {createContext,useCallback,useContext,useEffect,useMemo,useRef,useState,type ReactNode} from 'react'
 import {ChevronRight,FileText,Image,ImageOff,PanelsTopLeft,RefreshCw} from 'lucide-react'
 import {joinImage, type ImagePart} from './imageTransfer'
+import {saveImage} from './saveImage'
 import {ZoomImage} from './ZoomImage'
 import {useFileURL} from './PhotoEditor'
 import {client} from './transport'
 import type {Attachment,Item} from './data'
 import {errorText,Problem,Sheet} from './ui'
 
-type Resource={src?:string,imageVersion?:number,legacy?:boolean,thumbnail?:string,tap?:boolean,text?:string,html?:string}
-const raster=/^data:image\/(jpeg|jpg|png|gif|webp);base64,(?=[A-Za-z0-9+/])/i
+type Resource={src?:string,filename?:string,imageVersion?:number,legacy?:boolean,thumbnail?:string,tap?:boolean,text?:string,html?:string}
+const imageHeader=/^data:image\/(jpeg|jpg|png|gif|webp|svg\+xml);base64,(?=[A-Za-z0-9+/])/i
 
 // WebView may intercept data: URLs. Keep them in the encrypted cache and render only local blobs.
 function imageFile(src:string){
-  const header=raster.exec(src)
+  const header=imageHeader.exec(src)
   if(!header)return
   const format=header[1].toLowerCase()
   const type='image/'+(format==='jpg'?'jpeg':format)
@@ -31,7 +32,7 @@ function imageFile(src:string){
 function useImage(src?:string,local?:File){
   const file=useMemo(()=>src?imageFile(src):undefined,[src])
   const url=useFileURL(file||local)
-  return {url,invalid:!!src&&!file&&!local}
+  return {url,file,invalid:!!src&&!file&&!local}
 }
 
 async function cached(load:Promise<string|undefined>|undefined){
@@ -80,10 +81,10 @@ function resources(threadId:string){
     async function load():Promise<Resource>{
       if(picture&&!bypass.has(id)){
         const src=await cached(local?.image(cacheKey))
-        if(src&&raster.test(src))return {src}
+        if(src&&imageHeader.test(src))return {src}
         if(client.status!=='online'){
           const old=await cached(local?.image(oldKey))
-          if(old&&raster.test(old))return {src:old,legacy:true}
+          if(old&&imageHeader.test(old))return {src:old,legacy:true}
         }
       }else if(!picture){
         const text=await cached(local?.detail(threadId,key))
@@ -99,17 +100,17 @@ function resources(threadId:string){
         })
       }
       if(disposed||client.local!==local)throw Error('对话已关闭')
-      if(picture&&!raster.test(value?.src||'')&&!(value?.tap&&!full))throw Error('图片已不可用')
+      if(picture&&!imageHeader.test(value?.src||'')&&!(value?.tap&&!full))throw Error('图片已不可用')
       const hd=value?.imageVersion===2||!!value?.transfer
       // Some desktop versions return only the requested original. Reuse a small
       // one after the explicit tap without keeping large originals in the feed.
       const preview=value.thumbnail||(full&&thumbnails.get(key)?.tap&&value.src&&value.src.length<=384*1024?value.src:undefined)
-      if(preview&&raster.test(preview)){
+      if(preview&&imageHeader.test(preview)){
         remember(key,{src:preview})
         void local?.cacheImage(hd?thumbnail:legacy,preview).catch(()=>{})
       }
       if(!picture&&value?.text)void local?.rememberDetail(threadId,key,value.text).catch(()=>{})
-      if(picture&&value?.src&&raster.test(value.src))void local?.cacheImage(hd?cacheKey:oldKey,value.src).catch(()=>{})
+      if(picture&&value?.src&&imageHeader.test(value.src))void local?.cacheImage(hd?cacheKey:oldKey,value.src).catch(()=>{})
       return value
     }
     const task=new Promise<Resource>((resolve,reject)=>{
@@ -205,23 +206,34 @@ export function useResource(key?:string,full=false,picture?:string){
   return {...(result?.key===key?result:undefined),retry,reload}
 }
 
-type Picture=Attachment&{picture?:string,src?:string,local?:File}
+type Picture=Attachment&{picture?:string,src?:string,local?:File,filename?:string,link?:boolean}
 function Viewer({images,initial,close}:{images:Picture[],initial:number,close:()=>void}){
   const [selected,select]=useState(initial)
   const index=Math.min(selected,images.length-1)
   const file=images[index]
   const key=file.picture||file.resource
-  const thumb=useResource(file.resource,false,key)
+  const thumb=useResource(file.link?undefined:file.resource,false,key)
   const full=useResource(file.resource,true,key)
-  const src=full.value?.src||thumb.value?.src||(raster.test(file.src||'')?file.src:undefined)
+  const src=full.value?.src||thumb.value?.src||(imageHeader.test(file.src||'')?file.src:undefined)
   const image=useImage(src,file.local)
-  return <ZoomImage src={image.url||undefined} alt={file.name}
+  const filename=full.value?.filename||file.filename
+  const original=image.file
+  return <ZoomImage src={image.url||undefined} alt={file.link&&filename?filename:file.name}
+    save={original&&filename&&full.value?.src?()=>saveImage(original,filename):undefined}
     index={index} total={images.length} select={select} close={close}
     busy={!!file.resource&&!full.value&&!full.error}
     error={full.error||(image.invalid?'图片无法显示':undefined)} retry={full.retry}/>
 }
 
-export function ImageItem({resource,src,alt,picture,local,images,position=0}:{resource?:string,src?:string,alt:string,picture?:string,local?:File,images?:Picture[],position?:number}){
+export function ImageLink({resource,picture,name,children}:{resource:string,picture:string,name?:string,children:ReactNode}){
+  const [open,setOpen]=useState(false)
+  return <>
+    <button className="imageLink" onClick={()=>setOpen(true)}>{children}</button>
+    {open&&<Viewer images={[{resource,picture,name:name||'查看图片',filename:name,link:true}]} initial={0} close={()=>setOpen(false)}/>}
+  </>
+}
+
+export function ImageItem({resource,src,alt,picture,filename,local,images,position=0}:{resource?:string,src?:string,alt:string,picture?:string,filename?:string,local?:File,images?:Picture[],position?:number}){
   const [open,setOpen]=useState(false)
   const [near,setNear]=useState(false)
   const [broken,setBroken]=useState('')
@@ -250,7 +262,7 @@ export function ImageItem({resource,src,alt,picture,local,images,position=0}:{re
     }
   },[near,resource])
   const thumb=useResource(near?resource:undefined,false,picture||resource)
-  const small=thumb.value?.src||(raster.test(src||'')?src:undefined)
+  const small=thumb.value?.src||(imageHeader.test(src||'')?src:undefined)
   const image=useImage(small,local)
   const failed=image.invalid||!!image.url&&image.url===broken
   useEffect(()=>{
@@ -269,7 +281,7 @@ export function ImageItem({resource,src,alt,picture,local,images,position=0}:{re
       onClick={()=>{setNear(true);if(thumb.error||failed)thumb.retry();setOpen(true)}}>
       {image.url&&!failed?<img src={image.url} alt={alt} onError={()=>setBroken(image.url)}/>:thumb.value?.tap?<><Image/>查看图片</>:thumb.error||failed?<><ImageOff/>重试</>:<span className="mediaLoading" role="status" aria-label="正在加载图片"><Image/></span>}
     </button>
-    {open&&<Viewer images={images||[{name:alt,resource,src:small,picture,local}]} initial={position}
+    {open&&<Viewer images={images||[{name:alt,resource,src:small,picture,local,filename}]} initial={position}
       close={()=>{setOpen(false);if(thumb.value?.tap)thumb.reload()}}/>}
   </>
 }

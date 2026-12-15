@@ -1,5 +1,5 @@
 import {useLayoutEffect,useRef,useState,type PointerEvent as Touch} from 'react'
-import {ChevronLeft,ChevronRight,Minus,Plus,RefreshCw,X} from 'lucide-react'
+import {ChevronLeft,ChevronRight,Download,Minus,Plus,RefreshCw,X} from 'lucide-react'
 import {IconButton} from './ui'
 
 type Point={x:number,y:number}
@@ -13,10 +13,10 @@ function center(points:Map<number,Point>){
 
 type Props={
   src?:string,alt:string,busy:boolean,error?:string,retry:()=>void,close:()=>void,
-  index:number,total:number,select:(i:number)=>void
+  index:number,total:number,select:(i:number)=>void,save?:()=>void
 }
 
-export function ZoomImage({src,alt,busy,error,retry,close,index,total,select}:Props){
+export function ZoomImage({src,alt,busy,error,retry,close,index,total,select,save}:Props){
   const dialog=useRef<HTMLDialogElement>(null)
   const stage=useRef<HTMLDivElement>(null)
   const image=useRef<HTMLImageElement>(null)
@@ -97,6 +97,7 @@ export function ZoomImage({src,alt,busy,error,retry,close,index,total,select}:Pr
     </div>
     <header><span className="txt">{total>1?(index+1)+' / '+total:alt}</span>
       {busy&&<RefreshCw className="spinning" aria-label="加载高清图片"/>}
+      {save&&!failed&&<IconButton label="保存原图" icon={Download} onClick={save}/>}
       <IconButton label="关闭" icon={X} onClick={close}/></header>
     <footer>
       {(error||failed)&&<button className="zoomRetry" onClick={()=>{setFailed(false);retry()}}><RefreshCw/>{error||'重新载入'}</button>}

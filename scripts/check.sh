@@ -22,6 +22,8 @@ compiler=(/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library -target "$(un
 "$scratch/remote-project-check"
 "${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteShortcutChecks.swift -o "$scratch/remote-shortcut-check"
 "$scratch/remote-shortcut-check"
+"${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteThreadURLChecks.swift -o "$scratch/remote-thread-url-check"
+"$scratch/remote-thread-url-check"
 "${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteQuestionLabelChecks.swift -o "$scratch/remote-question-label-check"
 "$scratch/remote-question-label-check"
 if command -v node >/dev/null && node -e 'process.exit(process.features.typescript ? 0 : 1)'; then

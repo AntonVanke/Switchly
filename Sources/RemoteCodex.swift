@@ -347,7 +347,7 @@ final class RemoteCodex {
         if first, let timeline {
             raw = Content.mergingDesktop(timeline.items, into: raw)
         }
-        var items = Content.transcript(raw, thread:id, resources:resources)
+        var items = Content.transcript(raw, thread:id, resources:resources, directory:row.directory)
         if first && !prefetch {
             cards = cards.filter { $0.value.thread != id }
             for index in items.indices {

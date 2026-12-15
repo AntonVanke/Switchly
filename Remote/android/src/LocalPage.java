@@ -42,6 +42,10 @@ final class LocalPage extends WebViewClient {
             return true;
         }
         if (!request.hasGesture()) return true;
+        if ("switchly".equals(uri.getScheme()) && "save-image".equals(uri.getHost())) {
+            app.saveImage(uri,host);
+            return true;
+        }
         if ("switchly://photos".equals(uri.toString())) {
             app.photos.openGallery(true);
             return true;

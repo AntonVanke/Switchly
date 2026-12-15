@@ -62,7 +62,8 @@ extension RemoteCodexContent {
         return results
     }
 
-    static func transcript(_ raw: [Object], thread: String = "", resources: RemoteCodexResources? = nil) -> [Object] {
+    static func transcript(_ raw: [Object], thread: String = "", resources: RemoteCodexResources? = nil,
+                           directory: String = "") -> [Object] {
         var results: [Object] = []
         var positions = [String: Int]()
         for row in raw {
@@ -87,7 +88,7 @@ extension RemoteCodexContent {
                     results[index]["text"] = "已回答"
                 }
             } else {
-                for item in item(row, thread: thread, resources: resources) {
+                for item in item(row, thread: thread, resources: resources, directory: directory) {
                     if item["kind"] as? String == "question", let id = item["id"] as? String {
                         positions[id] = results.count
                     }

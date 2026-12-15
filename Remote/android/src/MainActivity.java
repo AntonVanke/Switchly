@@ -41,6 +41,7 @@ public final class MainActivity extends Activity {
         @Override public void onChange(boolean selfChange) { syncMotion(); }
     };
     private WebMessagePort events;
+    private ImageExport export;
     private String openThread;
     private boolean resumed;
     private final Runnable keepAlive = new Runnable() {
@@ -150,6 +151,7 @@ public final class MainActivity extends Activity {
 
     private void open(String relay, String fragment) {
         if (events!=null) {events.close();events=null;}
+        if (export!=null) export.close();
         photos.chatVisible(false);
         photos.closeGallery();
         updateBars(null);
@@ -203,6 +205,12 @@ public final class MainActivity extends Activity {
 
     void checkForUpdates() { updates.check(true); }
     void downloadUpdate() { updates.download(); }
+
+    void saveImage(Uri request, String host) {
+        if (export!=null && !export.closed) return;
+        export = new ImageExport(this,page,host);
+        export.pick(request);
+    }
 
     void changeAlerts(boolean enabled) {
         if (enabled && Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
@@ -329,6 +337,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == ImageExport.SAVE) {
+            if (export!=null) export.write(result==RESULT_OK && data!=null ? data.getData() : null);
+            return;
+        }
         if (request == PhonePhotos.CAPTURE) { photos.captured(result == RESULT_OK); return; }
         if (request == SCAN && result == RESULT_OK) confirm(data.getStringExtra("link"));
         if (request == RELINK && result == RESULT_OK) relink(data.getStringExtra("link"));
@@ -398,6 +410,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (export!=null) export.close();
         page.removeCallbacks(rebuildForDensity);
         background.removeCallbacks(keepAlive);
         if (events!=null) events.close();

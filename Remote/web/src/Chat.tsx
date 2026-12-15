@@ -114,6 +114,7 @@ export function Chat({chooseProject,mode,online,offline,target,back,draft,draftE
   const text=useRef<HTMLTextAreaElement>(null)
   const fileInput=useRef<HTMLInputElement>(null)
   const follow=useRef(true)
+  const pinnedTop=useRef(0)
   const anchor=useRef(0)
   const pending=useRef<{top:number,lastUser?:string}|undefined>(
     target.sentFrom===undefined?undefined:{top:target.sentFrom}
@@ -267,7 +268,14 @@ export function Chat({chooseProject,mode,online,offline,target,back,draft,draftE
     observer.observe(card)
     return ()=>observer.disconnect()
   },[waiting?.requestId,shown])
-  const scrollEnd=()=>{const el=feed.current;if(el){el.scrollTop=el.scrollHeight;follow.current=true;setJump(false)}}
+  const scrollEnd=()=>{
+    const el=feed.current
+    if(!el)return
+    el.scrollTop=el.scrollHeight
+    pinnedTop.current=el.scrollTop
+    follow.current=true
+    setJump(false)
+  }
   const fitText=(ta:HTMLTextAreaElement)=>{
     textResize.current?.cancel()
     ta.style.height='auto'
@@ -377,6 +385,9 @@ export function Chat({chooseProject,mode,online,offline,target,back,draft,draftE
     const observer=new ResizeObserver(()=>{if(!frame)frame=requestAnimationFrame(resize)})
     observer.observe(el,{box:'border-box'})
     observer.observe(bar,{box:'border-box'})
+    // An inline image can finish decoding after the history update.
+    const log=el.querySelector('.feedLog')
+    if(log)observer.observe(log)
     return ()=>{observer.disconnect();cancelAnimationFrame(frame)}
   },[])
 
@@ -518,7 +529,10 @@ export function Chat({chooseProject,mode,online,offline,target,back,draft,draftE
     <div className={waiting||needsReply?'chatBody withPrompt':'chatBody'} data-shot={working?undefined:shotId}>
       <div className="scroll feed" ref={feed} onScroll={e=>{
         const el=e.currentTarget
+        // Cached images can change scrollHeight before a scrollEnd event arrives.
+        if(follow.current&&el.scrollTop===pinnedTop.current)return
         follow.current=el.scrollHeight-el.clientHeight-el.scrollTop<56
+        if(follow.current)pinnedTop.current=el.scrollTop
         setJump(!follow.current)
       }}>
         {(hasLocal||older&&online)&&<button className="link wide" disabled={!hasLocal&&history.busy} onClick={()=>{

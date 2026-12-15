@@ -246,7 +246,8 @@ dialog::backdrop {background:#09101a54}
 .response p+p {margin-top:.7em}
 .response :is(ul,ol) {padding-inline-start:1.45em;margin:.6em 0}
 .response blockquote {margin:10px 0; border-left:3px solid var(--line); padding-left:10px; color:var(--mid)}
-.response a {color:var(--jade);text-underline-offset:3px}
+.response a,.response .imageLink{color:var(--jade);text-underline-offset:3px}
+.response .imageLink{display:inline;padding:0;font:inherit;text-align:inherit;overflow-wrap:anywhere;text-decoration:underline}
 .response :is(code,pre) {font-family:ui-monospace,Menlo,monospace;font-size: .93em}
 .response pre {overflow:auto;line-height:1.6}
 .response code {border-radius:5px; background:var(--soft);padding:.12em .25em}
@@ -336,8 +337,8 @@ dialog.zoomImage[open]{position:fixed;inset:0;width:100%;height:100%;max-width:n
 .zoomStage{position:absolute;inset:0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;touch-action:none;user-select:none;cursor:zoom-in;overflow:hidden;overscroll-behavior:none}
 .zoomStage img{display:block;max-width:100%;max-height:100%;min-height:0;min-width:0;pointer-events:none;object-fit:contain;will-change:transform}
 .zoomImage header,.zoomImage footer{position:absolute;left:0;right:0;display:flex;align-items:center;gap:14px;pointer-events:none}
-.zoomImage header{top:0;padding:calc(12px + env(safe-area-inset-top)) 16px 22px;background:linear-gradient(#0008,transparent)}
-.zoomImage header .txt{flex:1;text-align:left;font-size:14px}
+.zoomImage header{top:0;padding:calc(12px + env(safe-area-inset-top)) 16px 22px;background:linear-gradient(#000b,#0007 55%,transparent)}
+.zoomImage header .txt{flex:1;text-align:left;font-size:14px;text-shadow:0 1px 3px #0009}
 .zoomImage footer{bottom:0;flex-direction:column;padding:16px 10px calc(18px + env(safe-area-inset-bottom));background:linear-gradient(transparent,#0007)}
 .zoomImage button,.zoomTools{pointer-events:auto;color:#fff}
 .zoomTools,.zoomRetry,.zoomImage header button{display:flex;align-items:center;border-radius:30px;background:#292a2ecc;backdrop-filter:blur(18px)}
