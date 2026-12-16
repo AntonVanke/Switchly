@@ -82,6 +82,9 @@ cp scripts/InstallUpdate.swift "$scratch/main.swift"
 "$scratch/session-usage-check"
 "${compiler[@]}" Sources/LocalUsageMeter.swift Tests/LocalUsageChecks.swift -o "$scratch/local-usage-check"
 "${compiler[@]}" Sources/StatusPopoverAnchor.swift Tests/StatusAnchorChecks.swift -o "$scratch/status-anchor-check"
+"${compiler[@]}" Sources/PanelAccountScroll.swift Tests/PanelAccountScrollChecks.swift -o "$scratch/panel-scroll-check"
+"$scratch/panel-scroll-check" -AppleShowScrollBars Always
+"$scratch/panel-scroll-check" -AppleShowScrollBars WhenScrolling
 "${compiler[@]}" Sources/AccountAuthenticator.swift Sources/AuthenticatorBackup.swift Tests/AuthenticatorKeychainFixture.swift Tests/AuthenticatorChecks.swift -o "$scratch/authenticator-check"
 "${compiler[@]}" Helpers/AccountBrowser/AuthenticatorQR.swift Tests/AuthenticatorQRChecks.swift -o "$scratch/qr-check"
 "${compiler[@]}" -D ACCOUNT_BROWSER -D WEB_OTP_CHECKS Shared/*.swift Sources/AccountUsage.swift Sources/UsageDashboardView.swift Helpers/AccountBrowser/*.swift Tests/WebOTPFieldChecks.swift Tests/WebOTPAutofillChecks.swift Tests/WebLoginAuditChecks.swift Tests/WebSessionNavigationChecks.swift -o "$scratch/web-otp-check"

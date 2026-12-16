@@ -128,6 +128,7 @@ struct SwitchPanel: View {
     @AppStorage("showResetTime") private var showResetTime = true
     @AppStorage("showExpiryDate") private var showExpiryDate = true
     @AppStorage("currentAccountFirst") private var currentFirst = false
+    private let panelInset: CGFloat = 13
     private var quotaWidth: CGFloat { showResetTime ? 126 : 82 }
     private var dateWidth: CGFloat { showExpiryDate ? 82 : 0 }
     private var orderedSlots: [PanelSlot] {
@@ -192,7 +193,7 @@ struct SwitchPanel: View {
             }
             footer
         }
-        .padding(13)
+        .padding(panelInset)
         .frame(width: 486)
         .fixedSize(horizontal: false, vertical: true)
         .background(PanelKeyboardInput { handleKey($0) }.frame(width: 0, height: 0))
@@ -388,31 +389,16 @@ struct SwitchPanel: View {
                                  timeZone: .current, calendar: Calendar(identifier: .gregorian)))
     }
 
-    @ViewBuilder
     private var accountList: some View {
         let title = quotaTitle
-        if model.slots.count > 6 {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 2, pinnedViews: [.sectionHeaders]) {
-                        Section {
-                            rows(quotaTitle: title)
-                        } header: {
-                            columnTitles(title).background(.regularMaterial)
-                        }
-                    }
+        return VStack(spacing: 2) {
+            columnTitles(title)
+            if model.slots.count > 6 {
+                PanelAccountScroll(selection: model.selectedSlot, trailingInset: panelInset) {
+                    rows(quotaTitle: title)
                 }
-                .frame(height: 370)
-                .onAppear {
-                    if let selected = model.selectedSlot { proxy.scrollTo(selected) }
-                }
-                .onChange(of: model.selectedSlot) { _, selection in
-                    if let selection { proxy.scrollTo(selection) }
-                }
-            }
-        } else {
-            VStack(spacing: 2) {
-                columnTitles(title)
+                .frame(height: 365)
+            } else {
                 rows(quotaTitle: title)
             }
         }
