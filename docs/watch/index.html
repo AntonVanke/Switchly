@@ -1,0 +1,748 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Switchly · OPPO Watch X2 / X3</title>
+<style>
+.sw-watch{position:relative;isolation:isolate;aspect-ratio:640/712;flex:none;user-select:none;-webkit-user-select:none;color-scheme:dark}
+.sw-watch .sw-body,.sw-watch .sw-screen{position:absolute}
+.sw-watch .sw-body{inset:0;pointer-events:none;filter:drop-shadow(5px 15px 14px #0c172a36) drop-shadow(0 4px 5px #0b131824)}
+.sw-watch .sw-body>svg,.sw-watch .sw-screen>svg{width:100%;height:100%;display:block;overflow:visible;pointer-events:none}
+.sw-watch .sw-screen{left:12.65625%;top:17.27528%;width:72.8125%;height:65.44944%;border-radius:50%;touch-action:pan-y;overflow:hidden;background:black}
+.sw-watch .sw-screen .sw-hit{position:absolute;margin:0;padding:0;background:transparent;border:0;appearance:none;box-shadow:none;color:transparent;-webkit-tap-highlight-color:transparent;border-radius:999px}
+.sw-watch .sw-screen .sw-hit:active{background:#fff2}
+.sw-watch .sw-screen .sw-hit:focus-visible{outline-offset:-3px}
+.sw-watch.sw-bare .sw-body{display:none}
+.sw-watch.sw-bare .sw-screen{left:4%;top:8.65168%;height:82.69663%;width:92%;box-shadow:0 14px 32px #0c172a24}
+.sw-read{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(hover:hover){.sw-watch .sw-screen .sw-hit:hover{background:#ffffff0a}}
+
+*{box-sizing:border-box}
+:root{color-scheme:light;--fg:#162323;--secondary:#5d696b;--line:#dfe5e3;--ink:#006e5e;--ground:#f8faf9;--sans:"Helvetica Neue","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+body{background:var(--ground);margin:0;font-family:var(--sans);color:var(--fg);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none;padding:0;line-height:1.4;-webkit-tap-highlight-color:transparent}
+button:disabled{opacity:.34;cursor:default}
+button:focus-visible{outline:3px solid #0b9f8a;outline-offset:2px}
+[hidden]{display:none!important}
+header,.sw-brand,nav,.sw-pages,.sw-actions,.sw-options,.sw-casebar,.sw-guide,.sw-info,.sw-all-title,.sw-controls{display:flex;align-items:center}
+header{height:86px;justify-content:space-between;padding:0 clamp(22px,4vw,78px);background:#fff;border-bottom:1px solid var(--line)}
+.sw-brand{gap:12px}
+.sw-brand svg{width:37px;height:37px}
+.sw-brand b{font-size:26px;letter-spacing:-.9px;font-weight:630}
+.sw-brand span{color:#657173;font-size:15px;font-weight:500;padding-left:20px;border-left:1px solid #d8dcda;margin-left:8px;line-height:22px}
+nav{padding:4px;border-radius:40px;background:#eff2f1;gap:2px}
+nav button{padding:9px 20px;border-radius:30px;font-size:14px;color:#52605e;font-weight:500}
+nav button[aria-pressed=true]{background:white;color:#111b19;box-shadow:0 1px 4px #36483819}
+main{min-height:calc(100dvh - 86px);display:grid;grid-template-columns:53% 47%}
+.sw-stage{position:relative;display:grid;place-items:center;overflow:hidden;isolation:isolate;background:radial-gradient(ellipse at 62% 37%,#fafbf9 0%,#e7ecea 49%,#d1dbda 96%)}
+.sw-stage:before{content:"";position:absolute;inset:0;background:linear-gradient(145deg,#ffffff80 0%,transparent 57%,#96b2ae34 95%);z-index:-1}
+.sw-stage .sw-watch{width:min(92%,calc(81dvh - 74px),720px);min-width:min(430px,88%)}
+.sw-stage .sw-body{filter:drop-shadow(11px 23px 17px #19221b3b) drop-shadow(2px 4px 5px #090c0a20)}
+.sw-stage .sw-body>svg{overflow:visible}
+.sw-stage .sw-body:before,.sw-stage .sw-body:after{content:"";position:absolute;left:27.5%;width:43.125%;height:100vh;background:linear-gradient(90deg,#141a1d,#333b3f 12%,#22282c 90%,#101417);z-index:-1}
+.sw-stage .sw-body:before{bottom:95%}
+.sw-stage .sw-body:after{top:95%}
+.sw-info{justify-content:center;align-items:stretch;flex-direction:column;width:min(77%,475px);margin:auto;padding:52px 0}
+.sw-pages{gap:clamp(24px,3vw,50px);border-bottom:1px solid var(--line);margin-bottom:46px}
+.sw-pages button{font-size:17px;padding:0 0 16px;color:#62706e;position:relative;font-weight:500}
+.sw-pages button[aria-pressed=true]{color:var(--ink);font-weight:600}
+.sw-pages button[aria-pressed=true]:after{position:absolute;bottom:-1px;left:0;right:0;height:3px;content:"";border-radius:3px;background:#088772}
+.sw-title{margin:0;font-weight:600;font-size:clamp(28px,2.6vw,42px);letter-spacing:-.04em;line-height:1.32}
+.sw-tip{margin:16px 0 0;font-size:17px;color:var(--secondary);line-height:1.85;min-height:5.55em;text-wrap:pretty;max-width:25em}
+.sw-actions{gap:12px;margin:18px 0 48px}
+.sw-actions button,.sw-options button{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:12px 21px;min-height:44px;border-radius:28px;font-size:15px;font-weight:500;color:#253b37;box-shadow:inset 0 0 0 1px #cfd8d4}
+.sw-actions button:first-child{color:white;background:#172c2a;box-shadow:none}
+.sw-actions button:first-child:not(:disabled):hover{background:#25504a}
+.sw-actions svg{width:18px;height:18px;stroke-width:1.9}
+.sw-casebar{border-top:1px solid var(--line);padding-top:30px;justify-content:space-between}
+.sw-casebar h2{margin:0;font-size:16px;font-weight:600}
+.sw-casebar span,.sw-demo{color:#6a7775;font-size:13px}
+.sw-options{gap:10px;flex-wrap:wrap;margin-top:18px}
+.sw-options button{padding:10px 17px;min-height:40px;font-size:14px;box-shadow:inset 0 0 0 1px #dbe1de;color:#53625f}
+.sw-options button[aria-pressed=true]{color:#056957;background:#d9f2eb;box-shadow:none;font-weight:600}
+.sw-all{max-width:1560px;padding:52px 5% 95px;margin:0 auto}
+.sw-all-title{justify-content:space-between;margin-bottom:38px}
+.sw-all-title h1{font-size:28px;letter-spacing:-.5px;margin:0}
+.sw-grid{display:grid;gap:38px 3%;grid-template-columns:repeat(4,1fr)}
+.sw-shot{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:17px;font-weight:550;font-size:16px}
+.sw-shot svg{width:100%;height:auto;filter:drop-shadow(0 4px 7px #192c2612);transition:transform .2s}
+.sw-shot:hover svg{transform:translateY(-4px)}
+@media(hover:hover){.sw-actions button:not(:disabled):hover,.sw-options button:not([aria-pressed=true]):hover{background:#e9efec}}
+@media(max-width:1050px){
+  header{padding:0 26px}
+  .sw-info{width:83%}
+  .sw-title{font-size:27px}
+  .sw-tip{font-size:16px}
+  .sw-grid{grid-template-columns:repeat(3,1fr)}
+  .sw-pages{gap:26px;margin-bottom:32px}
+  .sw-pages button{font-size:16px}
+}
+@media(max-width:800px){
+  main{display:block}
+  header{height:68px;padding:0 18px}
+  .sw-brand{gap:9px}
+  .sw-brand b{font-size:22px}
+  .sw-brand svg{width:31px;height:31px}
+  .sw-brand span{display:none}
+  .sw-stage .sw-watch{width:min(93%,438px,60dvh);min-width:min(90%,320px)}
+  .sw-info{width:min(89%,505px);padding:22px 0 42px}
+  .sw-pages{margin-bottom:22px;justify-content:space-around;gap:0}
+  .sw-pages button{padding:6px 0 13px;font-size:16px}
+  .sw-title{font-size:25px}
+  .sw-tip{min-height:0;font-size:15px;margin-top:9px;max-width:none}
+  .sw-actions{margin:16px 0 24px}
+  .sw-actions button{font-size:14px;padding:10px 19px}
+  .sw-casebar{padding-top:23px}
+  .sw-options{margin-top:14px;gap:9px}
+  .sw-options button{font-size:14px;padding:10px 14px}
+  nav button{padding:8px 12px;font-size:13px}
+  .sw-all{padding:30px 5% 80px}
+  .sw-all-title{margin-bottom:25px;flex-wrap:wrap;gap:8px}
+  .sw-all-title h1{font-size:22px}
+  .sw-grid{grid-template-columns:repeat(2,1fr);gap:26px 5%}
+  .sw-shot{font-size:15px;gap:10px}
+}
+@media(max-width:375px){
+  header{padding:0 12px}
+  .sw-brand b{font-size:20px}
+  .sw-brand svg{width:27px;height:27px}
+  nav button{padding:7px 9px;font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){.sw-shot svg{transition:none}}
+
+</style>
+<body id="sw-lab">
+<header>
+  <div class="sw-brand"><svg viewBox="0 0 46 46" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><rect width="46" height="46" rx="14" fill="#0d796b"/><path d="M10 17h25l-6-6m7 18H11l6 6" fill="none" stroke="white" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<b>Switchly</b><span>OPPO Watch X2 / X3</span></div>
+  <nav aria-label="查看方式"><button data-mode="device" aria-pressed="true">交互预览</button><button data-mode="gallery" aria-pressed="false">全部界面</button></nav>
+</header>
+<main>
+  <section class="sw-stage" aria-label="交互预览"><div class="sw-watch" aria-label="Switchly 手表界面">
+  <div class="sw-body" aria-hidden="true"></div>
+  <div class="sw-screen" role="group" aria-label="手表操作"></div>
+  <div class="sw-read" aria-live="polite"></div>
+</div>
+</section>
+  <section class="sw-info" aria-label="预览控制">
+    <div class="sw-pages" aria-label="主页面"><button data-tab="home">当前任务</button><button data-tab="quota">剩余额度</button><button data-tab="speed">输出速度</button></div>
+    <h1 class="sw-title"></h1><p class="sw-tip"></p>
+    <div class="sw-actions">
+      <button data-do="reset"><svg viewBox="0 0 24 24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M3 5v6h6M3 11a9 9 0 1 1 2 7"/></svg>重新演示</button>
+      <button data-do="back"><svg viewBox="0 0 24 24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回</button>
+    </div>
+    <div class="sw-casebar"><h2>切换场景</h2><span>模拟数据</span></div>
+    <div class="sw-options"></div>
+  </section>
+</main>
+<section class="sw-all" hidden>
+  <div class="sw-all-title"><h1>全部界面</h1><span class="sw-demo">点选任意界面开始体验</span></div>
+  <div class="sw-grid"></div>
+</section>
+<script>
+(()=>{
+const captions={
+  home:['当前任务','有 2 道题等你回答','点「2 题待回答」开始选择。中间是任务已用时间，外圈是当前账号的 5 小时剩余额度。'],
+  q1:['选择范围','一次只看一道题','点选后进入下一题。需要补充文字时，可以点右上角的手机图标。'],
+  q2:['选择分组','保留上一步的选择','下方显示上一题的答案。选择分组后可以一起核对，两道题会一次提交。'],
+  review:['核对回答','最后一次确认','点任意一行修改答案。点「提交回答」后，手表会等待 Mac 回执。'],
+  sending:['等待回执','回答已发出','只有 Mac 确认收到本次回答后，才显示提交成功。'],
+  unknown:['回执中断','先核对，避免重复提交','这里模拟提交后连接中断。点「核对状态」只查询原回答的回执。'],
+  checking:['核对状态','正在查询原回执','恢复连接后核对原回答，不会再次提交。'],
+  received:['收到回执','Mac 已收到回答','点「查看任务」回到原来的对话，查看继续执行后的活动。'],
+  running:['正在执行','任务正在执行','点「正在执行」查看最近活动，或点麦克风补充一句指令。'],
+  activity:['任务活动','只看最近三条活动','最新的一条放在上方，点底部按钮处理当前任务。'],
+  quota:['剩余额度','两个周期一起看','外圈是 5 小时额度，内圈是 7 天额度。点任意一组数字，对比各账号在同一周期的剩余量。'],
+  accounts:['对比账号','选一个备用账号','勾号标出当前账号。点 Work 或 Design 看详情，切换前还需在手机上确认。'],
+  account:['切换账号','切换前先看影响','切换会重开 Mac 上的 ChatGPT。手表只选目标账号，最后一步交给手机。'],
+  phone:['转到手机','在手机上接着处理','这里演示交接后的提示。目标是让手机打开同一条对话或选中的账号。'],
+  speed:['输出速度','看一眼模型速度','柱形显示近一段时间的输出速度。点图表查看 24 小时均速和 7 天基线。'],
+  average:['速度对比','和平时比一比','对比同一模型的当前速度、24 小时均速和 7 天基线。'],
+  paused:['任务暂停','原任务可以继续','先点「继续任务」核对任务名称，再确认继续。'],
+  resume:['继续确认','核对要继续的任务','确认后模拟 Mac 在原对话中继续执行。'],
+  finished:['完成提醒','任务已完成','抬腕看任务名和总耗时。长回复、图片和代码在手机上查看。'],
+  approval:['审批提醒','回到 Mac 审批','审批只在手表上提醒，操作和上下文保留在 Mac。'],
+  record:['语音补充','说一句补充要求','点方块结束听写，核对文字后再发送。演示使用预设语句，不会打开麦克风。'],
+  draft:['语音草稿','先核对听写结果','这句话仍是草稿。点「重新说」可以重录，确认文字后选择发送方式。'],
+  mode:['发送方式','现在说，还是稍后说？','「立即引导」会影响当前任务。「结束后跟随」会等本轮正常结束再发出。'],
+  queued:['跟随队列','跟随消息已排队','Mac 已确认接收队列项。如果任务中断，跟随消息会暂停发送。'],
+  steered:['发送引导','已追加到本轮任务','Mac 已在当前对话中确认新消息，可以继续查看活动。'],
+  messagePending:['等待回执','等待 Mac 确认','确认收到引导消息或跟随队列编号后再更新状态。'],
+  face:['表盘入口','从表盘直达待办','表盘仅显示剩余额度和待答数量。点下方的待办进入 Switchly，任务内容留在应用内。']
+}
+const scenes=['home','running','paused','finished','approval','unknown','record','face']
+const gallery=['face','home','q1','q2','review','received','running','activity','record','draft','mode','steered','queued','paused','resume','finished','approval','unknown','quota','accounts','account','phone','speed','average']
+const tabs=['home','quota','speed']
+const rootState={period:0,grain:1,duration:1,answered:false,paused:false,destination:0,page:'home',unverified:false}
+function specimen(page){
+  const answered=['activity','running','finished','received','record','draft','mode','steered','queued'].includes(page)
+  return {...rootState,page,answered,paused:page==='paused'||page==='resume',destination:page==='account'?1:0,unverified:page==='unknown',terminal:['approval','finished'].includes(page)?page:null,message:['steered','queued'].includes(page)?page:null}
+}
+
+function dial(model, uid) {
+  const {page, period, grain, duration, answered, destination, paused, accent} = model
+  const W='#f7f8fa', S='#a6adb6', BG='#1c1e21', A=accent||'#55e2c7', O='#ffbe62', B='#8caeff'
+  const zh="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',sans-serif"
+  const en="'Helvetica Neue',Arial,sans-serif"
+  const text=(x,y,str,s=28,c=W,w=500,j='middle',f=zh,space=0)=>'<text x="'+x+'" y="'+(y+s*.355).toFixed(2)+'" font-family="'+f+'" font-size="'+s+'" font-weight="'+w+'" text-anchor="'+j+'" fill="'+c+'" letter-spacing="'+space+'">'+str+'</text>'
+  const num=(x,y,str,s=28,c=W,w=500,j='middle',space=0)=>text(x,y,str,s,c,w,j,en,space)
+  const box=(x,y,w,h,r,c=BG)=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+r+'" fill="'+c+'"/>'
+  const dot=(x,y,r,c)=>'<circle cx="'+x+'" cy="'+y+'" r="'+r+'" fill="'+c+'"/>'
+  const line=(d,c,w,fill='none')=>'<path d="'+d+'" fill="'+fill+'" stroke="'+c+'" stroke-width="'+w+'" stroke-linejoin="round" stroke-linecap="round"/>'
+  const group=(s,tr)=>'<g transform="'+tr+'">'+s+'</g>'
+  const iconPaths={
+    mic:'M8.2 6a3.8 3.8 0 0 1 7.6 0v6a3.8 3.8 0 0 1-7.6 0zM5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6', arrow:'M4 12h16m-6-6 6 6-6 6', back:'M15.5 5 8.5 12l7 7', go:'M9 5l7 7-7 7',
+    chat:'M22 11.6a9.6 9.6 0 0 1-9.9 9.5 11.9 11.9 0 0 1-4.6-.9L2 21.7l1.6-5.2A9.3 9.3 0 0 1 2 11.6a10 9.5 0 0 1 20 0ZM9.3 9.1a2.8 2.8 0 1 1 4.3 2.4c-1 .7-1.5 1-1.5 2.2m0 3h.01',
+    mac:'M4 3.8h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2v-10q0-2 2-2M8 21h8m-4-3v3',
+    activity:'M2 12h5l3.3-9 4.2 18 3.2-9H22', phone:'M8 2h8q2 0 2 2v16q0 2-2 2H8q-2 0-2-2V4q0-2 2-2m3 17h2',
+    check:'M4 12.5 9.5 18 20 6.5', cross:'M6 6 18 18M6 18 18 6',
+    list:'M9 6h12M9 12h12M9 18h12M3 6h.5M3 12h.5M3 18h.5',
+    swap:'M3 7h17l-4-4m5 14H4l4 4', hour:'M5 3h14M5 21h14M7 3v3q0 2 2 3l6 6q2 1 2 3v3M17 3v3q0 2-2 3l-6 6q-2 1-2 3v3',
+    lock:'M7 10V7a5 5 0 0110 0v3M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2m6 5v2',
+    wifi:'M2 8q4-3 7-3M13 5q5 .4 9 3M6 12q2-2 5-2m5 1 2 1m-9 4q3-2 6 0M12 20h.01M3 3l18 18',
+    play:'M7 4l12 8-12 8z', refresh:'M3 11a9 9 0 0 1 15.5-5L21 9m0-5v5h-5M21 13a9 9 0 0 1-15.5 5L3 15m0 5v-5h5',
+    chart:'M4 20v-6m5.3 6V5m5.4 15V9m5.3 11V3',
+    cloud:'M19 18a4.4 4.4 0 0 0 .3-8.7A7.2 7.2 0 0 0 5.1 10 4.2 4.2 0 0 0 6 18h1m5-5v9m-3-3 3 3 3-3'
+  }
+  const icon=(name,x,y,s=32,c=W,w=2)=>group(line(iconPaths[name],c,w),'translate('+(x-s/2)+' '+(y-s/2)+') scale('+(s/24)+')')
+  const pt=(r,a)=>[233+r*Math.sin(a*Math.PI/180),233-r*Math.cos(a*Math.PI/180)].map(x=>+x.toFixed(2))
+  const arc=(r,start,range,c,t)=>line('M'+pt(r,start).join(' ')+' A'+r+' '+r+' 0 '+(range>180?1:0)+' 1 '+pt(r,start+range).join(' '),c,t)
+  const grad=(n,a,b)=>'<linearGradient id="'+uid+n+'" x1="0%" y1="100%" x2="80%" y2="0%"><stop stop-color="'+a+'"/><stop offset="1" stop-color="'+b+'"/></linearGradient>'
+  const ring=(r,val,c,t=10,start=-133)=>arc(r,start,-2*start,'#222629',t)+arc(r,start,-2*start*val/100,c,t)
+  let svg=dot(233,233,233,'#000000'), hits=[]
+  const hit=(x,y,w,h,action,label)=>{hits.push({x,y,w,h,action,label})}
+  function clock(){ svg+=num(233,43,'10:08',26,'#e8e9eb',600,'middle',-.6) }
+  function pages(i){
+    for(let p=0;p<3;p++) svg+=p===i?box(233+(p-1)*23-9,428,18,8,4,A):dot(233+(p-1)*23,432,4,'#505458')
+  }
+  function back(action='back'){
+    svg+=dot(110,83,28,'#202326')+icon('back',109,83,28)
+    hit(70,43,80,80,action,'返回')
+  }
+  function button(y,w,label,action,color=A,ico=null,h=78){
+    const x=(466-w)/2,ink=color===BG?W:'#0a1613'
+    svg+=box(x,y,w,h,h/2,color)
+    if(ico)svg+=icon(ico,233-label.length*15-6,y+h/2,33,ink,2.2)
+    svg+=text(233+(ico?22:0),y+h/2,label,31,ink,600)
+    hit(x,y,w,h,action,label)
+  }
+  function top(label,c=W,b=true) {
+    clock()
+    if(b)back()
+    svg+=text(233,94,label,31,c,600)
+  }
+  function symbol(type,c,y=132){
+    svg+=dot(233,y,60,c+'16')+dot(233,y,45,c+'17')+icon(type,233,y,51,c,2.5)
+  }
+  function rows(labels,chosen,start,gap,h,key){
+    labels.forEach((label,i)=>{
+      const sel=i===chosen, y=start+i*gap
+      svg+=box(70,y,326,h,h/2,sel?'#13352f':BG)+dot(112,y+h/2,16,sel?A:'#777e86')
+      svg+=sel?icon('check',112,y+h/2,22,'#0c221f',2.9):dot(112,y+h/2,13,BG)
+      svg+=text(148,y+h/2,label,31,sel?A:W,sel?600:500,'start')
+      hit(70,y-4,326,h+8,key+i,label)
+    })
+  }
+  const periods=['最近 7 天','最近 30 天','本月'], grains=['每小时','每天']
+  const numbers=['64','78'], windows=['5 小时','7 天'], resets=['14:20 重置','周五重置']
+  const aliases=['Studio','Work','Design']
+  function person(i,x,y,r){
+    return dot(x,y,r,['#3178dc','#ae622b','#7650ba'][i])+num(x,y,['ST','WO','DE'][i],r*.8,W,700)
+  }
+  const defs=grad('a','#129484',A)+grad('b','#576cea',B)+grad('t','#168d7e',A)
+  switch(page){
+    case 'face': {
+      for(let ix=0;ix<60;ix++){
+        const n=ix%5===0
+        svg+=group(box(233-(n?2.5:1.5),10,n?5:3,n?17:9,1.5,n?'#868e92':'#42484d'),'rotate('+(ix*6)+' 233 233)')
+      }
+      svg+=text(233,84,'1 月 1 日   周五',27,'#d5dadf',500)
+      svg+=num(230,180,'10:08',120,W,600,'middle',-1.5)
+      svg+=icon('swap',148,270,30,A,2.5)+text(257,270,'5 小时  64%',28,A,550)
+      const complete=model.terminal==='finished', pending=model.terminal==='approval'
+      const label=complete?'已完成':pending?'待审批':'2 题待答'
+      svg+=box(116,314,234,72,36,complete?'#11322d':'#392713')+icon(complete?'check':pending?'lock':'chat',161,350,34,complete?A:O,2.2)+text(254,350,label,31,complete?A:O,600)
+      hit(90,305,286,86,'home',label)
+      hit(99,236,268,68,'quota','查看额度')
+      break
+    }
+
+    case 'home':
+    case 'running':
+    case 'paused': {
+      const live=page==='running'||(page==='home'&&answered), wait=!live&&page!=='paused'
+      svg+=ring(219,64,'url(#'+uid+'a)',12,-137)
+      clock()
+      svg+=icon('mac',165,99,29,'#bec6cb',1.8)+dot(177,108,7.5,'black')+dot(177,108,5.5,A)
+      svg+=num(249,99,'Mac mini',27,'#d2d7db',500)
+      svg+=num(231,179,live?'03:48':'03:36',96,W,550,'middle',-.5)
+      svg+=text(233,252,'移动端仪表盘',34,W,550)
+      hit(70,130,326,145,'activity','查看任务活动')
+      const bg=wait?O:'#d4d9e0'
+      if(live){
+        svg+=box(76,292,218,78,39,'#12342f')+icon('activity',113,331,31,A,2.3)+text(202,331,'正在执行',30,A,600)
+        svg+=dot(349,331,39,A)+icon('mic',349,331,39,'#081a17',2)
+        hit(76,292,218,78,'activity','查看任务活动')
+        hit(308,290,82,82,'record','语音补充')
+      }else{
+        svg+=box(85,292,296,78,39,bg)+icon(wait?'chat':'play',131,331,36,'#111815',2.1)
+        svg+=text(235,331,wait?'2 题待回答':'继续任务',31,'#111815',650)+icon('go',339,331,27,'#111815',2.5)
+        hit(85,292,296,78,wait?'q1':'resume',wait?'2 题待回答':'继续任务')
+      }
+      svg+=text(233,398,'5 小时剩余 64%',24,A,550)
+      hit(136,375,194,75,'quota','查看额度')
+      pages(0)
+      break
+    }
+    case 'q1':
+    case 'q2': {
+      const first=page==='q1'
+      svg+=dot(118,70,27,BG)+icon('back',117,70,27)+dot(348,70,27,BG)+icon('phone',348,70,29)
+      hit(78,30,80,80,'back','返回')
+      hit(308,30,80,80,'phone','在手机上回答')
+      svg+=text(233,68,first?'第 1 / 2 题':'第 2 / 2 题',26,O,550)
+      svg+=text(233,130,first?'统计多长时间？':'图表怎么分组？',36,W,600)
+      if(first)rows(periods,period,173,81,71,'period')
+      else rows(grains,grain,177,89,77,'grain')
+      if(!first)svg+=text(233,381,periods[period],25,S,500)
+      break
+    }
+    case 'review': {
+      top('核对回答',O)
+      svg+=text(233,151,'移动端仪表盘',27,S)
+      ;[['范围',periods[period],'q1'],['分组',grains[grain],'q2']].forEach(([key,val,action],i)=>{
+        const y=211+i*72
+        svg+=text(77,y,key,27,S,500,'start')+text(348,y,val,32,W,550,'end')+icon('go',379,y,24,S)
+        hit(65,y-35,336,70,action,'修改'+key)
+      })
+      svg+=line('M78 247h310','#25292c',2)
+      button(336,250,'提交回答','send',A,'check')
+      break
+    }
+    case 'sending':
+    case 'checking':{
+      clock()
+      symbol('hour',A,155)
+      svg+=text(233,261,page==='sending'?'正在提交':'正在核对',43,W,600)+text(233,323,'等待 Mac 回执',28,S)
+      break
+    }
+    case 'unknown':{
+      clock()
+      symbol('wifi',O,124)
+      svg+=text(233,224,'回答待核对',43,W,600)+text(233,282,'未收到 Mac 回执',28,S)
+      button(329,250,'核对状态','check',O,'refresh')
+      break
+    }
+    case 'received':{
+      clock()
+      symbol('check',A,132)
+      svg+=text(233,229,'Mac 已收到回答',40,W,600)+text(233,286,periods[period]+' · '+grains[grain],28,S)
+      button(335,222,'查看任务','running',BG)
+      break
+    }
+    case 'activity':{
+      top('任务活动',W)
+      const steady=answered&&!paused
+      const logs=steady?[model.message==='steered'?'已收到引导':model.message==='queued'?'有 1 条跟随消息':'正在生成图表','已收到回答','已整理用量数据']:paused?['任务暂停','已整理用量数据','已读取项目文件']:['有 2 题等待回答','已整理用量数据','已读取项目文件']
+      svg+=line('M86 168v124','#34383b',4)
+      logs.forEach((msg,i)=>{
+        const y=168+i*62
+        svg+=dot(86,y,i===0?10:7,i===0?(steady?A:O):'#59626c')+text(113,y,msg,30,i===0?W:S,i===0?600:450,'start')
+      })
+      button(335,234,steady?'手机查看':paused?'继续任务':'去回答',steady?'phone':paused?'resume':'q1',steady?BG:paused?A:O,steady?'phone':paused?'play':'chat')
+      break
+    }
+    case 'quota': {
+      svg+=ring(220,64,'url(#'+uid+'a)',13,-136)+ring(197,78,'url(#'+uid+'b)',13,-134)
+      svg+=person(0,181,105,20)+num(258,105,'Studio',31,W,600)
+      svg+=line('M233 169v116','#25272a',2)
+      for(const i of [0,1]){
+        const x=147+i*172,c=i?B:A
+        svg+=text(x,171,windows[i]+'剩余',24,c,550)
+        svg+=num(x-14,227,numbers[i],68,W,600,'middle',0)+num(x+41,235,'%',31,W,600)
+        svg+=text(x,284,resets[i],23,S,500)
+        hit(x-74,141,148,168,'accounts'+i,'查看'+windows[i]+'额度')
+      }
+      svg+=box(119,329,228,70,35,BG)+icon('swap',163,364,30,A,2.2)+text(255,364,'查看账号',28,W,550)
+      hit(119,329,228,74,'accounts','查看账号')
+      pages(1)
+      break
+    }
+    case 'accounts':{
+      top(windows[duration]+'剩余')
+      aliases.forEach((label,i)=>{
+        const v=(duration?[78,95,42]:[64,88,35])[i], y=171+i*92, x=i===2?100:79, end=i===2?355:385
+        svg+=person(i,x,y,27)+num(x+42,y-9,label,30,W,550,'start')+num(end,y-9,v+'%',27,A,550,'end')
+        svg+=box(x+42,y+17,end-x-42,7,3.5,'#282d30')+box(x+42,y+17,(end-x-42)*v/100,7,3.5,A)
+        if(!i)svg+=icon('check',235,y-10,24,A,2.6)
+        hit(x-30,y-40,end-x+66,83,'account'+i,label+' 账号详情')
+      })
+      break
+    }
+    case 'account':{
+      clock();back()
+      svg+=person(destination,233,116,42)+num(233,202,aliases[destination],45,W,600)
+      svg+=text(233,262,windows[duration]+'剩余 '+(duration?[78,95,42]:[64,88,35])[destination]+'%',31,A,550)
+      svg+=text(233,307,'切换会重开 ChatGPT',24,S,450)
+      button(343,252,'手机确认','phone',BG,'phone')
+      break
+    }
+    case 'phone':{
+      clock()
+      back()
+      symbol('phone',A,138)
+      svg+=text(233,231,'请在手机上继续',39,W,600)+text(233,286,destination?'切换到 '+aliases[destination]:'移动端仪表盘',29,S)
+      button(338,188,'知道了',destination?'quota':'back',BG)
+      break
+    }
+        case 'record':{
+      clock();back()
+      svg+=text(233,104,'正在听',34,W,600)
+      const bars=[4,9,17,34,16,31,73,97,60,36,81,54,28,46,69,109,82,43,24,62,35,21,31,14,4]
+      bars.forEach((v,i)=>{
+        const h=6+v
+        svg+=box(73+i*13,211-h/2,8,h,4,i>4&&i<20?A:'#24776d')
+      })
+      svg+=text(233,305,'再加一张趋势图',30,W,500)
+      svg+=dot(233,383,40,A)+box(220,370,26,26,5,'#11201e')
+      hit(189,339,88,88,'draft','结束听写')
+      break
+    }
+    case 'draft':{
+      clock();back()
+      svg+=text(233,92,'语音草稿',30,A,600)
+      svg+=text(233,166,'再加一张趋势图',40,W,600)
+      svg+=text(233,222,'移动端仪表盘',26,S,500)
+      button(260,265,'选择发送方式','mode',A)
+      svg+=text(233,382,'重新说',28,S,550)
+      hit(133,343,200,74,'retryVoice','重新说')
+      break
+    }
+    case 'mode':{
+      clock();back()
+      svg+=text(233,94,'发送方式',30,W,600)
+      svg+=text(233,157,'再加一张趋势图',33,W,500)
+      button(210,317,'立即引导','steer',A,'arrow',82)
+      button(310,284,'结束后跟随','queue',BG,'hour',82)
+      break
+    }
+    case 'queued':
+    case 'steered':{
+      clock()
+      const queued=page==='queued'
+      symbol(queued?'hour':'check',A,123)
+      svg+=text(233,221,queued?'已加入跟随队列':'已发送引导',40,W,600)
+      svg+=text(233,281,queued?'本轮完成后发送':'已追加到当前任务',28,S,500)
+      button(330,226,'查看任务','running',BG)
+      break
+    }
+    case 'messagePending':{
+      clock()
+      symbol('hour',A,155)
+      svg+=text(233,261,'正在确认',43,W,600)+text(233,323,'等待 Mac 回执',28,S)
+      break
+    }
+    case 'speed':{
+      clock()
+      svg+=icon('chart',129,97,29,A,2.4)+text(254,97,'模型输出速度',29,W,550)
+      svg+=num(188,178,'73.4',82,W,550,'middle',-0.5)+num(334,196,'Token/s',24,S,500)
+      const v=[38,47,36,42,52,51,64,50,44,61,73,59,53,60,82,70,65,72,85,78,69,59,62,75,81,72,74]
+      v.forEach((n,i)=>{
+        const h=n*1.12-26
+        svg+=box(58+i*13,303-h,9,h,4.5,i===26?'#d2fff5':i>=20?A:'url(#'+uid+'t)')
+      })
+      svg+=num(58,326,'09:42',22,S,500,'start')+num(407,326,'10:08',22,S,500,'end')
+      svg+=num(233,382,'GPT-6.3 Astra',28,W,550)
+      hit(54,105,358,298,'average','查看平均速度')
+      pages(2)
+      break
+    }
+    case 'average':{
+      top('输出速度')
+      svg+=num(233,149,'GPT-6.3 Astra',28,A,550)
+      ;[['当前','73.4'],['24 小时均速','74.5'],['7 天基线','75.2']].forEach(([key,value],i)=>{
+        svg+=text(78,212+i*59,key,28,S,500,'start')+num(375,212+i*59,value,33,W,600,'end')
+      })
+      svg+=num(233,390,'Token/s',24,S)
+      break
+    }
+    case 'finished':{
+      clock()
+      symbol('check',A,129)
+      svg+=text(233,230,'任务已完成',43,W,600)+text(233,284,'移动端仪表盘 · 06:18',27,S)
+      button(331,250,'手机查看','phone',BG,'phone')
+      break
+    }
+    case 'resume':
+    case 'approval':{
+      clock();back()
+      const isResume=page==='resume'
+      symbol(isResume?'play':'lock',isResume?A:O,130)
+      svg+=text(233,225,isResume?'继续执行？':'等待 Mac 审批',41,W,600)
+      svg+=text(233,283,'移动端仪表盘',30,S)
+      button(333,228,isResume?'继续任务':'知道了',isResume?'running':'face',isResume?A:BG)
+      break
+    }
+  }
+  return {hits,svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 466 466" width="466" height="466"><defs>'+defs+'</defs>'+svg+'</svg>'}
+}
+
+function watchCase() {
+  const g=(n,stops,v=false)=>'<linearGradient id="sw-'+n+'" x2="'+(v?0:1)+'" y2="'+(v?1:0)+'">'+stops.split(' ').map((stop,i,l)=>'<stop offset="'+(i/(l.length-1))+'" stop-color="#'+stop+'"/>').join('')+'</linearGradient>'
+  const path=(d,c,width=0,extra='')=>'<path d="'+d+'" '+(width?'stroke="'+c+'" stroke-width="'+width+'" fill="none"':'fill="'+c+'"')+extra+'/>'
+  const rr=(x,y,w,h,r,c)=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+r+'" fill="'+c+'"/>'
+  const ring=(r,c)=>'<circle cx="0" cy="0" r="'+r+'" fill="'+c+'"/>'
+  const group=(s,t)=>'<g transform="'+t+'">'+s+'</g>'
+  let defs=g('rubber','0f1519 283035 333a3e 303639 2b3235 272d30 23292c 202427 111619')+
+    g('strap','292e32 464d51 2a2f33 303639 2b3033 272c2f 22282b 171c1f 363c3f 12171b')+
+    g('lugs','393c3f bbbec0 fcfdfb 9ea0a1 606264 767a7d 9a9d9d e5e7e8 fffefa afafb1 6b6d70')+
+    g('edge','323337 595c61 a5a8ac 6c6f72 47484b 393c3f 19191b',true)+
+    g('gold','382013 bd6a2b ffbc7e f28c42 9c4c1c 3a2317',true)+
+    g('steel','1a1b1d 616365 c5c5c4 e7e6e5 828486 5c5e62 292a2d 131418',true)+
+    g('ridge','1b1d20 535558 a5a7a9 696967 7c7d80 97989a 3c3f43',true)+
+    g('knob','2a2c2f 6a6c6d c3c2bd 737572 444442 353638 141416',true)+
+    g('seam','090b0d 46484a 181a1d 24282b 101214',true)+
+    g('bevel','323436 6f7274 68696b 444647 1c1f22',true)+
+    '<pattern id="sw-grip" width="46" height="4.1" patternUnits="userSpaceOnUse">'+rr(0,.2,46,.9,0,'#ffffff88')+rr(0,1.35,46,1.5,0,'#090b0dd9')+'</pattern>'+
+    '<pattern id="sw-weave" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'+rr(0,0,1.4,4,0,'#00000017')+rr(2,0,1,4,0,'#ffffff07')+'</pattern>'
+  let straps=rr(-138,-700,276,449,9,'url(#sw-strap)')+rr(-124,-700,248,441,8,'url(#sw-rubber)')+rr(-121,-700,242,437,7,'url(#sw-weave)')
+  for(const side of [-1,1]){
+    straps+=group(path('M128-675V-264','#858a8c4d',1.5)+path('M116-675V-264','#05090c62',2)+path('M115-675V-264','#bec5c637',1.2)+path('M106-675V-267','#9ea6a580',1.7,' stroke-dasharray="10 7"'), 'scale('+side+' 1)')
+  }
+  let lugs=rr(-143,-303,286,86,15,'url(#sw-lugs)')+rr(-142,-299,284,76,13,'url(#sw-edge)')+rr(-138,-298,276,66,9,'url(#sw-rubber)')
+  const lugPath='M-220-163 Q-184-211-177-253 L-166-295 Q-164-302-155-303 H-141 L-138-296 L-138-237Z'
+  for(const side of [1,-1]){
+    lugs+=group(path(lugPath,'url(#sw-lugs)')+path('M-210-190 Q-182-228-173-264 L-164-294 Q-162-300-157-301 L-147-301 L-164-227Z','url(#sw-ridge)')+path('M-142-301L-142-238','#141619',2.6)+path('M-176-250 L-165-295 Q-162-301-155-302','#ffffffa0',1.6),'scale('+side+' 1)')
+  }
+  let buttons=path('M237 -160 Q269 -125 277 -96 L289 -41 Q292 -31 292 -18 V30 Q289 55 276 78 L243 151Z','url(#sw-steel)')+
+    path('M241 -154 Q266 -127 274 -92 L286 -42 Q294 10 286 45 L248 128Z','url(#sw-edge)')
+  buttons+=group(rr(271,-27,31,54,6,'#16181a')+rr(277,-29,20,58,6,'url(#sw-knob)')+rr(287,-28,5,56,2,'url(#sw-gold)')+rr(295,-30,21,60,5,'url(#sw-knob)')+rr(297,-28,18,56,4,'url(#sw-grip)')+rr(315,-26,2.7,52,2,'url(#sw-steel)')+rr(295,-27,2,54,1,'url(#sw-steel)'),'rotate(-22.5)')
+  buttons+=group(rr(277,-44,17,88,7,'#0c0d0e')+rr(279,-42,16,84,6,'url(#sw-steel)')+rr(281,-38,11,76,4,'url(#sw-knob)'),'rotate(22)')
+  let bezel=ring(289,'url(#sw-edge)')+ring(286,'url(#sw-lugs)')+ring(284,'url(#sw-ridge)')
+  const buildRim=(name,r,min,max,phase)=>{
+    const pts=[]
+    for(let k=0;k<=32;k++){
+      const n=(k+phase)*Math.PI/16, blend=(1+Math.cos(n*4)*.45+Math.sin(n*6)*.18+Math.sin(n*2)*.65)/2
+      const v=Math.floor(min+Math.max(0,Math.min(1,blend))*(max-min))
+      pts.push('<stop offset="'+(k/32)+'" stop-color="rgb('+v+','+(v+1)+','+(v+3)+')"/>')
+    }
+    defs+='<linearGradient id="sw-'+name+'" x1="0" x2="1" y1=".1" y2=".85">'+pts.join('')+'</linearGradient>'
+    return ring(r,'url(#sw-'+name+')')
+  }
+  bezel+=buildRim('shoulder',282,85,219,7)+buildRim('blade',278,61,193,0)+ring(276,'#25282c')+buildRim('track',274.5,44,93,12)
+  for(let k=0;k<50;k++){
+    const r=274.1-k*.49
+    bezel+='<circle cx="0" cy="0" r="'+r+'" stroke="'+(k%3?'#fbfbf90d':'#14191c25')+'" fill="none" stroke-width=".43"/>'
+  }
+  let markers=''
+  for(let k=0;k<60;k++){
+    const heavy=k%5===0, s=heavy?3.2:1.5, t=heavy?11:5.5
+    markers+=group(k===0?path('M-5 -269H5L0 -257Z','#f4f4f0'):rr(-s/2,-269,s,t,.35,heavy?'#e0e1dd':'#aaaeb0'),'rotate('+(6*k)+')')
+  }
+  bezel+=markers+ring(254,'#17191b')+buildRim('inner',252,52,142,3)+ring(250,'#08090a')+ring(247,'#141517')+ring(245,'#020304')+ring(235,'black')
+  const logo=path('M-2 -243L2 -243L0 -239Z','#aeb0b1')
+  const face=group(straps+group(straps,'rotate(180)')+lugs+group(lugs,'rotate(180)')+buttons+bezel+logo,'translate(314 356)')
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 712" width="640" height="712" aria-hidden="true"><defs>'+defs+'</defs>'+face+'</svg>'
+}
+
+function mountWatch(root,inline){
+  const find=s=>root.querySelector(s)
+  const watch=find('.sw-watch'), body=find('.sw-body'), screen=find('.sw-screen'), announcer=find('.sw-read')
+  body.innerHTML=watchCase()
+  const prefs={accent:'#55e2c7',bezel:true}
+  let state={...rootState}, stack=[], receiptTimer
+  let swipe=null, ignoreClick=false
+  const secondary={record:'running',draft:'running',mode:'draft',q1:'home',q2:'q1',review:'q2',account:'accounts',accounts:'quota',average:'speed',resume:'paused',activity:'running',phone:'home'}
+  const activeTab=()=>['quota','accounts','account'].includes(state.page)||(state.page==='phone'&&state.destination)?'quota':['speed','average'].includes(state.page)?'speed':'home'
+  const startPage=()=>state.terminal||(state.unverified?'unknown':state.paused?'paused':state.answered?'running':'home')
+  const scene=()=>['draft','mode','queued','steered','messagePending'].includes(state.page)?'record':scenes.includes(state.page)?state.page:startPage()
+  function draw(){
+    const current=state.page, desc=captions[current], tab=activeTab()
+    const {svg,hits}=dial({...state,accent:prefs.accent},'watch')
+    watch.classList.toggle('sw-bare',!prefs.bezel)
+    screen.innerHTML=svg+hits.map(({x,y,w,h,label,action})=>'<button class="sw-hit cursor-interaction" type="button" aria-label="'+label+'" data-do="'+action+'" style="left:'+x/4.66+'%;top:'+y/4.66+'%;width:'+w/4.66+'%;height:'+h/4.66+'%"></button>').join('')
+    announcer.textContent=desc[0]+'。'+Array.from(screen.querySelectorAll('text'),n=>n.textContent).join('，')
+    root.querySelectorAll('[data-tab]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.tab===tab))
+    if(!inline){
+      find('.sw-title').textContent=desc[1]
+      find('.sw-tip').textContent=current==='face'&&state.terminal?'表盘保留任务状态，点下方的提示可以回到原任务。':desc[2]
+      find('.sw-actions [data-do="back"]').disabled=!stack.length&&(['home','running','paused','sending','checking','messagePending','unknown','face'].includes(current))
+      root.querySelectorAll('[data-scene]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.scene===scene()))
+    }
+    const keyboard=screen.querySelector('button')
+    if(keyboard&&screen.dataset.keyboard==='1') keyboard.focus({preventScroll:true})
+  }
+  function save(){
+    if(!inline||!window.openai?.setWidgetState)return
+    if(['sending','checking','messagePending'].includes(state.page))return
+    const saved={...state}
+    window.openai.setWidgetState({modelContent:{screen:captions[saved.page][0]},privateContent:{state:saved,stack:stack.slice(-10)}}).catch(()=>{})
+  }
+  function restore(widget){
+    const data=widget?.privateContent
+    if(!data||!captions[data.state?.page])return
+    if(JSON.stringify(data.state)===JSON.stringify(state))return
+    clearTimeout(receiptTimer)
+    state={...rootState,...data.state}
+    stack=data.stack||[]
+    draw()
+  }
+  function go(page,mode='push'){
+    if(mode==='push')stack.push(state.page)
+    if(mode==='root')stack=[]
+    state.page=page
+    if(!['account','phone'].includes(page))state.destination=0
+    draw()
+    save()
+  }
+  function back(){
+    if(['sending','checking','messagePending'].includes(state.page))return
+    if(stack.length)go(stack.pop(),'replace')
+    else if(secondary[state.page])go(secondary[state.page],'replace')
+    else if(state.page==='finished'||state.page==='approval')go('face','root')
+    else if(state.page==='face')return
+    else go(startPage(),'root')
+  }
+  function select(page){
+    clearTimeout(receiptTimer)
+    state=specimen(page)
+    go(page,'root')
+  }
+  function switchTab(tab){
+    go(tab==='home'?startPage():tab,'root')
+  }
+  function act(code){
+    if(code==='reset')return select('home')
+    if(code==='back')return back()
+    if(code==='record')return go('record')
+    if(code==='retryVoice')return go('record','replace')
+    if(code==='draft')return go('draft','replace')
+    if(code==='queue'||code==='steer'){
+      const pending=code==='queue'?'queued':'steered'
+      go('messagePending','root')
+      receiptTimer=setTimeout(()=>{
+        state.message=pending
+        if(state.page==='messagePending')go(pending,'root')
+        else{draw();save()}
+      },950)
+      return
+    }
+    if(code==='phone')return go('phone')
+    if(code==='face')return go('face','root')
+    if(code==='home')return go(startPage(),'root')
+    if(code==='quota')return go('quota','root')
+    if(code==='running'){
+      state.answered=true
+      state.paused=false
+      return go('running','root')
+    }
+    if(code.startsWith('period')){
+      state.period=Number(code.slice(6))
+      if(stack.at(-1)==='review')return back()
+      return go('q2')
+    }
+    if(code.startsWith('grain')){
+      state.grain=Number(code.slice(5))
+      if(stack.at(-1)==='review')return back()
+      return go('review')
+    }
+    if(code.startsWith('accounts')){
+      state.duration=code==='accounts0'?0:1
+      return go('accounts')
+    }
+    if(code.startsWith('account')){
+      state.destination=Number(code.slice(7))
+      if(!state.destination)return go('quota','root')
+      return go('account')
+    }
+    if(code==='send'||code==='check'){
+      clearTimeout(receiptTimer)
+      state.unverified=true
+      go(code==='send'?'sending':'checking','root')
+      receiptTimer=setTimeout(()=>{
+        state.unverified=false
+        state.answered=true
+        if(['sending','checking','unknown'].includes(state.page))go('received','root')
+        else {draw();save()}
+      },1100)
+      return
+    }
+    go(code)
+  }
+  function swipePage(dir){
+    const ix=tabs.indexOf(activeTab())
+    if(!tabs.includes(state.page)&&!['paused','running','unknown','finished','approval'].includes(state.page)){
+      if(dir===-1)back()
+      return
+    }
+    if(tabs[ix+dir])switchTab(tabs[ix+dir])
+  }
+  screen.addEventListener('pointerdown',e=>{
+    swipe={x:e.clientX,y:e.clientY}
+    ignoreClick=false
+    screen.dataset.keyboard=''
+  })
+  screen.addEventListener('pointercancel',()=>{swipe=null})
+  screen.addEventListener('pointerup',e=>{
+    if(!swipe)return
+    const dx=e.clientX-swipe.x,dy=e.clientY-swipe.y
+    swipe=null
+    if(Math.abs(dx)>32&&Math.abs(dx)>Math.abs(dy)){
+      ignoreClick=true
+      swipePage(dx<0?1:-1)
+    }
+  })
+  root.addEventListener('click',e=>{
+    const el=e.target.closest('button')
+    if(!el)return
+    if(e.detail>1&&['send','queue','steer'].includes(el.dataset.do))return
+    if(ignoreClick&&el.classList.contains('sw-hit')&&e.detail)return
+    screen.dataset.keyboard=!e.detail&&el.classList.contains('sw-hit')?'1':''
+    if(el.dataset.tab)switchTab(el.dataset.tab)
+    else if(el.dataset.do)act(el.dataset.do)
+    else if(el.dataset.scene)select(el.dataset.scene)
+  })
+  root.addEventListener('keydown',e=>{
+    if(!['ArrowLeft','ArrowRight','Escape'].includes(e.key))return
+    if(e.target.closest('.sw-all'))return
+    if(e.key==='Escape')back()
+    else swipePage(e.key==='ArrowRight'?1:-1)
+    e.preventDefault()
+  })
+  draw()
+  if(inline){
+    restore(window.openai?.widgetState)
+    window.addEventListener('openai:set_globals',e=>restore(e.detail?.globals?.widgetState))
+    if(globalThis.Tweak){
+      const tweak=new Tweak({container:watch,onChange:draw})
+      tweak.addColorPicker(prefs,'accent',{label:'主色'})
+      tweak.addToggle(prefs,'bezel',{label:'显示表壳'})
+    }
+  }
+  return select
+}
+
+const root=document.getElementById('sw-lab')
+const qs=name=>root.querySelector(name)
+qs('.sw-options').innerHTML=scenes.map((p,i)=>'<button data-scene="'+p+'">'+(i?captions[p][0]:'等待回答')+'</button>').join('')
+qs('.sw-grid').innerHTML=gallery.map((p,i)=>'<button class="sw-shot" data-shot="'+p+'">'+dial(specimen(p),'sample'+i).svg+'<span>'+captions[p][0]+'</span></button>').join('')
+const select=mountWatch(root,false)
+function view(mode){
+  root.querySelectorAll('[data-mode]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.mode===mode))
+  qs('main').hidden=mode==='gallery'
+  qs('.sw-all').hidden=mode==='device'
+  window.scrollTo(0,0)
+}
+root.addEventListener('click',e=>{
+  const b=e.target.closest('button')
+  if(!b)return
+  if(b.dataset.mode)view(b.dataset.mode)
+  if(b.dataset.shot){
+    select(b.dataset.shot)
+    view('device')
+  }
+})
+})()
+</script>
+</body>
+</html>

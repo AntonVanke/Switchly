@@ -12,6 +12,7 @@ import {Conversations,type Selection} from './Conversations'
 import {Chat} from './Chat'
 import {Avatar,AccountPage} from './Accounts'
 import {Dashboard} from './Dashboard'
+import {WatchHandoff} from './WatchHandoff'
 import {Digits} from './Numbers'
 import {reducedMotion,transitionTheme} from './motion'
 import './mobile.css'
@@ -130,6 +131,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
   },[online])
   const {latest,alerts}=useAndroidUpdate()
   const [tab,setTab]=useState(0)
+  const [watchAccount,setWatchAccount]=useState<{id:number,ticket:string}>()
   const [show,setShow]=useState<''|'device'|'confirm'|'new'>('')
   const [wide,setWide]=useState(largeScreen.matches)
   const [sidebar,setSidebar]=useState(()=>localStorage.getItem(sidebarKey)!=='closed')
@@ -231,7 +233,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
   const expiredCount=users.value?.accounts.filter(a=>a.authorizationExpired).length??0
   const remaining=account?.quotas['7d']?.remaining
   const host=users.value?.host||'Mac'
-  const go=(page:number)=>{navigated.current=true;setShow('');setTarget(undefined);setTab(page);setScope(undefined)}
+  const go=(page:number)=>{navigated.current=true;setWatchAccount(undefined);setShow('');setTarget(undefined);setTab(page);setScope(undefined)}
   const open=(s:Selection)=>{
     navigated.current=true
     void local?.rememberEditor(s).catch(()=>{})
@@ -279,6 +281,9 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
     catch(e){setIssue(errorText(e));setUnlinking(false)}
   }
   return <main className="base">
+    <WatchHandoff online={online} alerts={alerts} openThread={thread=>{setTab(0);open(thread)}} openAccount={(id,ticket)=>{
+      go(1);setWatchAccount({id,ticket});void users.run()
+    }}/>
     <div className={'deck'+(wide&&(tab===1||tab===3)?' expanded':'')+(target?leaving?' leaving':' inChat':'')+(split?' split'+(sidebar||!target?'':' collapsed'):'')}>
       <div className="base homeScreen" inert={!!target&&!leaving&&(!split||!sidebar)}>
         <div className="spread top">
@@ -286,7 +291,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
           {account&&<button className="quick" aria-label={'切换账号 '+account.name} onClick={()=>go(1)}><Avatar a={account}/><Digits value={remaining===undefined?'-':remaining+'%'}/><ArrowLeftRight/></button>}
         </div>
         {tab===0&&<Conversations current={target?.id} list={threads} open={open} create={()=>setShow('new')} online={online}/>}
-        {tab===1&&<AccountPage users={users} online={online} wide={wide} showStats={id=>{setScope(id);setTab(2)}}/>}
+        {tab===1&&<AccountPage key={watchAccount?.ticket} initial={watchAccount?.id} users={users} online={online} wide={wide} showStats={id=>{setScope(id);setTab(2)}}/>}
         {tab===2&&<Dashboard users={users} online={online} connection={connection[status]} initial={scope} threads={threads.rows}/>}
         {tab===3&&<>
           <div className="heading"><h1 className="pageTitle">设置</h1></div>
@@ -312,7 +317,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
             <Row icon={ImageMinus} title="清理图片缓存" desc={imageStatus} onClick={clearImages}/>
             {androidApp&&<>
               <h2 className="sub">应用</h2>
-              <Row icon={Bell} title="任务提醒与后台连接" desc="等待回答、完成或中断时通知" checked={alerts}
+              <Row icon={Bell} title="任务提醒与后台连接" desc="任务状态变化或收到手表请求时通知" checked={alerts}
                 onClick={()=>location.assign('switchly://alerts/'+(alerts?'off':'on'))}/>
               <Row icon={Download} title={latest?'更新到 '+latest:'检查更新'} desc={'当前版本 '+installed} onClick={checkForUpdates}/>
               <Row icon={Camera} title="相机与照片权限" onClick={()=>location.assign('switchly://permissions')}/>

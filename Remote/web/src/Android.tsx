@@ -20,6 +20,9 @@ function alertTask(id:string,state:string){
   if(channel)channel.postMessage(id+':'+state)
   else pendingAlerts.set(id,state)
 }
+export function alertHandoff(id:string,kind:'thread'|'account'|'clear'){
+  alertTask(id,kind==='thread'?'handoffThread':kind==='account'?'handoffAccount':'handoffClear')
+}
 if(androidApp)window.addEventListener('message',e=>{
   if(e.data!=='switchly:events'||!e.ports.length||e.source)return
   channel?.close()

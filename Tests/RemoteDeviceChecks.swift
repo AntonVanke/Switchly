@@ -66,7 +66,68 @@ struct RemoteDeviceChecks {
     }
 
     @MainActor
+    private static func verifyWatchHandoff() throws {
+        let watch = RemoteDeviceState(id: "watch", name: "w", online: true, isWatch: true)
+        let phone = RemoteDeviceState(id: "phone", name: "p", online: true)
+        let tablet = RemoteDeviceState(id: "tablet", name: "t")
+        let other = RemoteDeviceState(id: "other", name: "o", online: true)
+        var devices = [watch]
+        var signals = [String]()
+        let bridge = RemoteHandoff { signals.append($0) }
+        let id = UUID().uuidString.lowercased()
+        var accounts = WorkspaceState(accounts: [1: AccountRecord(email: nil, signedIn: false, updated: .now, userID: "known")],
+                                      selection: 1, originalSlot: 1)
+        let start = Date()
+        func run(_ method: String, _ from: String, _ args: [String: Any] = [:], at seconds: Double = 0) throws -> [String: Any] {
+            try bridge.handle(method, args, device: from, devices: devices, account: {
+                AccountRemovalTarget($0, in: accounts, currentSlot: nil)
+            }, thread: {
+                guard $0 == id else { throw RemoteFailure.invalid }
+                return ["id": id, "project": "demo"]
+            }, now: start.addingTimeInterval(seconds))
+        }
+        let thread = ["threadId": id]
+        let account = ["accountId": 1]
+        precondition((try? run("watch.handoff", "watch", thread)) == nil)
+        devices += [phone, tablet]
+        precondition((try? run("watch.handoff", "phone", thread)) == nil)
+        precondition((try? run("watch.handoff", "watch", ["threadId": "invalid"])) == nil)
+        precondition((try? run("watch.handoff", "watch", ["threadId": id, "accountId": 1])) == nil)
+        let first = try run("watch.handoff", "watch", thread)
+        precondition(Set(signals) == ["phone", "tablet"] && first["online"] as? Int == 1)
+        let firstKey = ["id": first["id"] as! String]
+        devices.append(other)
+        precondition((try? run("handoff.consume", "other", firstKey)) == nil)
+        precondition((try? run("handoff.consume", "watch", firstKey)) == nil)
+        precondition((try? run("handoff.current", "phone"))?["id"] as? String == firstKey["id"])
+        precondition((try? run("handoff.consume", "tablet", firstKey)) == nil)
+        devices[2].online = true
+        let resumed = try run("handoff.current", "tablet", at: 20)
+        precondition(resumed["id"] as? String == firstKey["id"] && resumed["remainingMs"] as? Int == 280000)
+        let opened = try run("handoff.consume", "tablet", firstKey)
+        precondition((opened["thread"] as? [String: String])?["id"] == id)
+        precondition((try? run("handoff.consume", "phone", firstKey)) == nil)
+        _ = try run("watch.handoff", "watch", thread)
+        precondition((try? run("handoff.current", "phone", at: 300))?.isEmpty == true)
+        let old = try run("watch.handoff", "watch", thread)
+        let latest = try run("watch.handoff", "watch", account)
+        precondition((try? run("handoff.consume", "phone", ["id": old["id"]!])) == nil)
+        _ = try run("handoff.consume", "phone", ["id": latest["id"]!, "dismiss": true])
+        precondition((try? run("handoff.current", "phone"))?.isEmpty == true)
+        let accepted = try run("handoff.consume", "tablet", ["id": latest["id"]!])
+        precondition(accepted["accountId"] as? Int == 1)
+        let stale = try run("watch.handoff", "watch", account)
+        accounts.accounts[1]?.userID = "changed"
+        precondition((try? run("handoff.consume", "phone", ["id": stale["id"]!])) == nil)
+        _ = try run("watch.handoff", "watch", thread)
+        bridge.remove("watch")
+        precondition((try? run("handoff.current", "phone"))?.isEmpty == true)
+        print("Watch handoff pairing scope, reconnect, consumption, replacement, expiry, target changes and revocation passed")
+    }
+
+    @MainActor
     static func main() async throws {
+        try verifyWatchHandoff()
         let suite = "switchly.test." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
@@ -263,6 +324,25 @@ struct RemoteDeviceChecks {
         let after = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Pairings").path)
         precondition(after.filter { $0.hasSuffix(".sealed") }.isEmpty)
         precondition(!control.state.paired && !defaults.bool(forKey:"remoteDevicePaired"))
+        control.shutdown()
+        let watchID = UUID().uuidString
+        let pairedWatch = try RemotePairing(host:server, token:token)
+        try files.save(watchID, pairedWatch)
+        let watchRecord = RemoteDeviceState(id:watchID, name:"手表", isWatch:true)
+        defaults.set(try JSONEncoder().encode([watchRecord]), forKey:"remotePairedDevices")
+        for _ in 0..<2 {
+            sockets.removeAll()
+            control.restore()
+            let watch = sockets[pairedWatch.key]!
+            try watch.onAuthenticated()
+            precondition(control.state.devices.first?.isWatch == true)
+            let denied = try? await watch.onRequest(["method":"settings", "params":["autoSwitch":true]])
+            precondition(denied == nil)
+            control.shutdown()
+        }
+        control.restore()
+        control.revoke(watchID)
+        precondition(!control.state.paired)
         control.shutdown()
         print("Remote re-pair, name preservation, restart, failure isolation, unlink and revocation passed")
     }

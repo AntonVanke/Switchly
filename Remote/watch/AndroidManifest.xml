@@ -1,0 +1,39 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.antonvanke.switchly.watch"
+    android:versionCode="68" android:versionName="0.34.0">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36"/>
+    <uses-feature android:name="android.hardware.type.watch" android:required="true"/>
+    <uses-feature android:name="android.hardware.microphone" android:required="false"/>
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <queries>
+        <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH"/></intent>
+        <intent><action android:name="android.speech.RecognitionService"/></intent>
+    </queries>
+    <application android:label="Switchly" android:icon="@drawable/icon"
+        android:allowBackup="false" android:dataExtractionRules="@xml/backup"
+        android:usesCleartextTraffic="false" android:enableOnBackInvokedCallback="false"
+        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <meta-data android:name="com.google.android.wearable.standalone" android:value="true"/>
+        <service android:name=".WatchService" android:exported="false" android:foregroundServiceType="remoteMessaging"/>
+        <activity android:name=".WatchActivity" android:exported="true"
+            android:launchMode="singleTop" android:windowSoftInputMode="adjustResize"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>
+        </activity>
+        <receiver android:name=".WatchWidget" android:label="@string/face" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget"/>
+        </receiver>
+    </application>
+</manifest>

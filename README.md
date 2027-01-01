@@ -2,7 +2,7 @@
 
 Switchly 是 macOS 菜单栏里的 ChatGPT 账号管理器。它采用「切换登录并重新打开 ChatGPT」的方式。菜单栏可显示当前账号和剩余额度、实时速率或当前任务状态。
 
-[查看全部界面截图](docs/screenshots/README.md) · [手机配对与中继部署](Remote/README.md) · [Android 使用说明](Remote/android/README.md)
+[查看全部界面截图](docs/screenshots/README.md) · [手机配对与中继部署](Remote/README.md) · [Android 使用说明](Remote/android/README.md) · [手表使用说明](Remote/watch/README.md)
 
 <p>
   <img width="48%" src="docs/screenshots/accounts.png" alt="Mac 账号与生成速度">
@@ -14,6 +14,8 @@ Switchly 是 macOS 菜单栏里的 ChatGPT 账号管理器。它采用「切换�
 [下载最新版 Switchly 安装包（Apple Silicon）](https://github.com/AntonVanke/Switchly/releases/latest/download/Switchly.dmg)，适用于 macOS 14 或更高版本。
 
 [下载 Switchly Android（APK）](https://github.com/AntonVanke/Switchly/releases/latest/download/Switchly.apk)，适用于 Android 9 或更高版本。也可用手机浏览器扫码连接。
+
+[下载 Switchly Watch（APK）](https://github.com/AntonVanke/Switchly/releases/latest/download/Switchly-Watch.apk)，面向 OPPO Watch X2、X3 等可安装 Android 9 及以上 APK 的圆屏手表。安装与联网能力取决于设备和固件。
 
 在 Mac 上从源码生成安装包，需要 Swift 6 和 Xcode 命令行工具。
 
@@ -35,6 +37,16 @@ Switchly 安装到「应用程序」后首次打开，默认向 macOS 注册登�
 Android 在回到前台时每隔 12 小时检查一次。也可在配对页或「设置」中点「检查更新」。从 v0.27.0 起，点「更新到」即可在应用内下载新版，校验通过后自动打开系统安装界面。首次安装可能需要允许 Switchly 安装应用。
 
 从 v0.33.0 起，Mac 和 Android 检查版本和下载安装包时都优先使用 GitHub。GitHub 检查或下载失败时，会自动尝试已配置的中继地址。无需再选下载源。备用源需要[部署正式版更新包](Remote/README.md#备用更新目录)。旧版首次升级仍使用原有的更新方式，GitHub 不可用时可手动覆盖安装。
+
+## 手表独立连接
+
+手表与 Mac 分别联网即可配对。读取最新任务、额度和模型速度时，Mac 需要在线，手机可以关机。桌面写入还需要在 Mac 端开启相应权限。
+
+1. 在手表上点「配对 Mac」。在 Mac 的「设置 → 手机控制」中点「配对手表」，输入手表显示的 8 位配对码。
+2. 两端的 6 位数字一致时，在 Mac 点「数字一致，配对」。
+3. 在表上点待答题数即可逐题回答。任务运行时可补充指令，选择立即引导或结束后跟随。左滑查看额度和速度，右滑选择任务。
+
+可选的「手机查看」和「手机确认」会将请求发送给已配对的手机或浏览器，5 分钟内可接手。切换账号需要在手机或 Mac 确认，任务审批在 Mac 完成。[查看操作说明](Remote/watch/README.md) · [查看圆屏设计稿](docs/watch/overview.png)
 
 ## 手机控制
 

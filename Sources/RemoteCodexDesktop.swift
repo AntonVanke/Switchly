@@ -295,6 +295,7 @@ struct DesktopTimeline: Sendable {
     var revision: UInt64 = 0
     private var rows: [(String, Data)] = []
     private(set) var questions = Set<String>()
+    private(set) var approvals = Set<String>()
 
     var items: [Object] {
         rows.compactMap { (try? JSONSerialization.jsonObject(with: $0.1)) as? Object }
@@ -330,6 +331,7 @@ struct DesktopTimeline: Sendable {
             if !open {
                 retry = nil
                 questions.removeAll()
+                approvals.removeAll()
             }
         }
         if state == "failed" || state == "paused", failureMessage == nil, !latest[4].isEmpty,
@@ -369,6 +371,7 @@ struct DesktopTimeline: Sendable {
             open = true
             state = "running"
             questions.removeAll()
+            approvals.removeAll()
         case "turn_aborted", "task_complete":
             if let turn, let tid, turn != tid { return }
             retry = nil
@@ -379,7 +382,13 @@ struct DesktopTimeline: Sendable {
                 RemoteTaskClock.seconds(event["completed_at"]) ?? RemoteTaskClock.seconds(record["timestamp"]))
             open = false
             questions.removeAll()
+            approvals.removeAll()
             state = type == "turn_aborted" ? "paused" : event["error"] is Object ? "failed" : "idle"
+        case "exec_approval_request", "apply_patch_approval_request", "request_permissions":
+            guard open, tid == nil || tid == turn, let call = event["call_id"] as? String else { return }
+            approvals.insert(call)
+        case "exec_command_begin", "exec_command_end", "patch_apply_begin", "patch_apply_end", "permissions_response", "approval_response":
+            guard let call = event["call_id"] as? String, approvals.remove(call) != nil else { return }
         case "stream_error" where open:
             guard let turn, tid == nil || turn == tid else { return }
             // Retry evidence belongs to this turn only. A silent or exited desktop must not lock it indefinitely.
@@ -403,11 +412,13 @@ struct DesktopTimeline: Sendable {
                 durationMs = nil
                 open = true
                 questions.removeAll()
+                approvals.removeAll()
             }
             if open {
                 retry = nil
                 state = kind == "Reasoning" ? "thinking" : "running"
             }
+            approvals.remove(id)
             if statusOnly && kind != "UserMessage" && kind != "AgentMessage" { return }
             var row: Object = ["id": id]
             row["desktopTurn"] = tid ?? turn

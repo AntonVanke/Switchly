@@ -79,6 +79,16 @@ final class RemoteCodex {
         return row
     }
 
+    func handoffThread(_ id: String) throws -> Object {
+        let row = try thread(["threadId": id])
+        let project = projects.project(row.id, id: row.project, directory: row.directory)
+        let title = Content.clip(Content.messageText(row.name).body, 160)
+        var info: Object = ["id": row.id, "title": title.isEmpty ? "新对话" : title, "project": project?.name ?? ""]
+        info["projectId"] = project?.id
+        info["cwd"] = project?.paths.first
+        return info
+    }
+
     func handle(_ request: Object, device: String = "") async throws -> Object {
         let params = request["params"] as? Object ?? [:]
         guard let method = request["method"] as? String else { throw RemoteCodexError.detail("操作无效") }
@@ -259,6 +269,9 @@ final class RemoteCodex {
                 result["projectId"] = project.id
                 result["cwd"] = project.paths.first
             }
+            if params["watch"] as? Bool == true, observed[row.id]?.approvals.isEmpty == false {
+                result["state"] = "approval"
+            }
             addClock(&result, observed[row.id])
             return result
         }
@@ -347,7 +360,8 @@ final class RemoteCodex {
         if first, let timeline {
             raw = Content.mergingDesktop(timeline.items, into: raw)
         }
-        var items = Content.transcript(raw, thread:id, resources:resources, directory:row.directory)
+        let forWatch = params["watch"] as? Bool == true
+        var items = Content.transcript(raw, thread:id, resources:forWatch ? nil : resources, directory:row.directory)
         if first && !prefetch {
             cards = cards.filter { $0.value.thread != id }
             for index in items.indices {
@@ -362,6 +376,11 @@ final class RemoteCodex {
             }
             if let turn = timeline?.turn, let message = failure {
                 items.append(["id":"failure-" + turn, "kind":"error", "turnId":turn, "text":message])
+            }
+            if forWatch {
+                page["watchApproval"] = timeline?.approvals.isEmpty == false
+                page["items"] = items
+                return page
             }
             versions[id] = stamp
             page["revision"] = stamp

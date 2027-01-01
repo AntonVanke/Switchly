@@ -31,10 +31,21 @@ for name in Switchly.dmg Switchly.apk; do
     install -m 0644 "$name" "$tmp/files/$name"
 done
 install -m 0644 release.txt "$tmp/files/"
+files=(release.txt Switchly.apk Switchly.dmg)
+if [[ -e watch.txt || -e Switchly-Watch.apk ]]; then
+    [[ "$(head -n 1 watch.txt)" == "Switchly-Watch 1 $version" && $(wc -l < watch.txt) == 3 ]]
+    head -n 2 watch.txt > "$tmp/watch-manifest"
+    sed -n '3p' watch.txt | base64 -d > "$tmp/watch-signature"
+    openssl dgst -sha256 -verify "$tmp/verify.pem" -signature "$tmp/watch-signature" "$tmp/watch-manifest"
+    read -r name size hash < <(sed -n '2p' watch.txt)
+    [[ "$name" == Switchly-Watch.apk && "$size" == "$(stat -c %s "$name")" && "$hash" == "$(sha256sum "$name" | cut -d' ' -f1)" ]]
+    install -m 0644 watch.txt "$name" "$tmp/files/"
+    files+=(watch.txt Switchly-Watch.apk)
+fi
 install -d -m 0755 "$updates"
 target="$updates/v$version"
 if [[ -e "$target" ]]; then
-    for name in release.txt Switchly.apk Switchly.dmg; do cmp "$tmp/files/$name" "$target/$name"; done
+    for name in "${files[@]}"; do cmp "$tmp/files/$name" "$target/$name"; done
 else
     mv -T "$tmp/files" "$target"
 fi

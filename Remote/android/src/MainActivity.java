@@ -42,7 +42,7 @@ public final class MainActivity extends Activity {
     };
     private WebMessagePort events;
     private ImageExport export;
-    private String openThread;
+    private String openThread, openHandoff;
     private boolean resumed;
     private final Runnable keepAlive = new Runnable() {
         public void run() {
@@ -105,6 +105,7 @@ public final class MainActivity extends Activity {
         }
         updates = new UpdateCheck(this);
         openThread = getIntent().getStringExtra("task");
+        openHandoff = getIntent().getStringExtra("handoff");
         open(getPreferences(MODE_PRIVATE).getString("relay", "switchly.invalid"), "");
         if (!getPreferences(MODE_PRIVATE).getBoolean("cameraRequested", false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("cameraRequested", true).apply();
@@ -248,16 +249,20 @@ public final class MainActivity extends Activity {
     }
 
     private void revealThread() {
-        if (events==null || openThread==null) return;
-        String id = openThread;
-        openThread=null;
+        if (events==null || (openThread==null && openHandoff==null)) return;
+        boolean handoff=openHandoff!=null;
+        String id=handoff?openHandoff:openThread;
+        openThread=openHandoff=null;
         if (!id.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) return;
-        page.evaluateJavascript("window.switchlyThread='"+id+"';window.dispatchEvent(new Event('switchly:open'))",null);
+        String property=handoff?"switchlyHandoff":"switchlyThread";
+        String event=handoff?"switchly:handoff":"switchly:open";
+        page.evaluateJavascript("window."+property+"='"+id+"';window.dispatchEvent(new Event('"+event+"'))",null);
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         openThread=intent.getStringExtra("task");
+        openHandoff=intent.getStringExtra("handoff");
         revealThread();
     }
 

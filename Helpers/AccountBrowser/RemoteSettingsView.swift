@@ -9,6 +9,8 @@ struct RemoteSettingsView: View {
     @ObservedObject var model: WorkspaceSettingsModel
     @MobileState private var host = ""
     @MobileState private var imported: RelayConfiguration?
+    @MobileState private var showWatch = false
+    @MobileState private var watchCode = ""
     @MobileState private var copied = false
     @MobileState private var issue = ""
     @MobileState private var editingRelay = false
@@ -21,7 +23,7 @@ struct RemoteSettingsView: View {
         editingRelay = true
     }
 
-    private func pair(replacing id: String? = nil) {
+    private func pair(replacing id: String? = nil, watch: Bool = false) {
         do {
             let remote = model.remote
             let address = remote.relayLocked ? remote.host : host
@@ -29,7 +31,11 @@ struct RemoteSettingsView: View {
                 token: !remote.relayLocked && imported?.host == address ? imported?.token ?? "" : "")
             issue = ""
             editingRelay = false
-            model.pair(config.host, config.token, id)
+            if watch {
+                model.pairWatch(config.host, config.token, watchCode)
+                watchCode = ""
+                showWatch = false
+            } else { model.pair(config.host, config.token, id) }
             imported = nil
         } catch {
             issue = error.localizedDescription
@@ -60,9 +66,9 @@ struct RemoteSettingsView: View {
         let remote = model.remote
         Section {
             HStack {
-                Label("手机控制", systemImage: "iphone")
+                Label("手机与手表", systemImage: "applewatch.radiowaves.left.and.right")
                 Spacer()
-                if remote.connectingRelay {
+                if remote.connectingRelay && remote.watchCheck == nil {
                     ProgressView().controlSize(.small)
                 }
                 if !remote.status.isEmpty && issue.isEmpty && (!editingRelay || remote.pairing) {
@@ -85,12 +91,25 @@ struct RemoteSettingsView: View {
                     .disableAutocorrection(true).focused($editingAddress)
                     .onSubmit { pair() }
             }
-            if remote.connectingRelay {
+            if let check = remote.watchCheck {
+                VStack(spacing: 10) {
+                    Text("核对手表上的 6 位数字")
+                    Text(check).font(.system(size: 30, weight: .semibold, design: .rounded)).monospacedDigit()
+                    HStack {
+                        Button("不一致，取消") { model.revoke(nil) }
+                        Button("数字一致，配对") { model.approveWatch(check) }.buttonStyle(.borderedProminent)
+                    }
+                }.frame(maxWidth: .infinity)
+            } else if remote.connectingRelay {
                 Button("取消") { model.revoke(nil) }
             } else if !remote.pairing {
                 HStack {
                     Button(remote.paired ? "添加设备" : "生成配对码") { pair() }
                         .buttonStyle(.borderedProminent)
+                    Button("配对手表") {
+                        withAnimation(.spring(duration: 0.35, bounce: 0.24)) { showWatch.toggle() }
+                        watchCode = ""
+                    }
                     if !remote.relayLocked {
                         if host != RelayConfiguration.defaultHost {
                             Button("使用默认地址") { changeHost(RelayConfiguration.defaultHost) }
@@ -105,7 +124,21 @@ struct RemoteSettingsView: View {
                         }
                     }
                 }
-                if !issue.isEmpty || !remote.relayLocked {
+                if showWatch {
+                    HStack {
+                        TextField("手表显示的 8 位配对码", text: $watchCode)
+                            .textFieldStyle(.roundedBorder)
+                            .monospacedDigit()
+                            .onChange(of: watchCode) { _, next in
+                                watchCode = String(next.filter { $0.isASCII && $0.isNumber }.prefix(8))
+                            }
+                            .onSubmit { if watchCode.count == 8 { pair(watch: true) } }
+                        Button("连接手表") { pair(watch: true) }.disabled(watchCode.count != 8)
+                    }
+                    Text("在手表打开 Switchly，选择配对。请使用相同的中继地址。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if !issue.isEmpty || (!remote.relayLocked && !showWatch) {
                     HStack {
                         if issue.isEmpty {
                             Text("生成配对码后，用手机扫码连接。")
@@ -160,11 +193,14 @@ struct RemoteSettingsView: View {
             }
         } else {
             Section {
-                Text("配对后，手机可查看本机 Codex 对话和额度。仅使用你信任的中继服务器。")
+                Text("手机和手表可分别连接 Mac。仅使用你信任的中继服务器。")
                     .foregroundStyle(.secondary)
             }
         }
         Section {
+            if remote.devices.contains(where: { $0.isWatch == true }) {
+                Text("以下权限也适用于已配对的手表。").font(.callout).foregroundStyle(.secondary)
+            }
             Toggle("允许手机操作桌面对话",
                    isOn: Binding(get: { model.remote.desktopTasksEnabled }, set: { model.setDesktopTasks($0) }))
             Toggle("允许手机操作桌面提问卡片",
@@ -206,7 +242,10 @@ private struct RemoteDeviceRow: View {
         HStack(spacing: 10) {
             Circle().fill(device.online ? Color.green : .secondary.opacity(0.5)).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 3) {
-                Text(device.name).lineLimit(1)
+                HStack(spacing: 5) {
+                    if device.isWatch == true { Image(systemName: "applewatch").accessibilityLabel("手表") }
+                    Text(device.name).lineLimit(1)
+                }
                 HStack {
                     Text(device.online ? "在线" : device.status)
                     if !device.online, let seen = device.lastSeen {
@@ -215,11 +254,11 @@ private struct RemoteDeviceRow: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if device.needsPairing == true && !model.remote.pairing {
+            if device.isWatch != true && device.needsPairing == true && !model.remote.pairing {
                 Button("重新配对", action: relink).buttonStyle(.borderedProminent)
             }
             Menu {
-                if !device.online && device.needsPairing != true && !model.remote.pairing {
+                if device.isWatch != true && !device.online && device.needsPairing != true && !model.remote.pairing {
                     Button("重新配对…", action: relink)
                 }
                 Button("重命名…") { name = device.name; editing = true }

@@ -209,9 +209,9 @@ export function AccountOverview({users,online,threads,speed}:{users:UserData,onl
   </div></div>
 }
 
-export function AccountPage({users,online,wide,showStats}:{users:UserData,online:boolean,wide:boolean,showStats:(id:number)=>void}){
+export function AccountPage({users,online,wide,showStats,initial}:{initial?:number,users:UserData,online:boolean,wide:boolean,showStats:(id:number)=>void}){
   const [unit,setUnit]=useState(1)
-  const [picked,setPicked]=useState<number>()
+  const [picked,setPicked]=useState<number|undefined>(initial)
   const accounts=users.value?.accounts??[]
   const loggedIn=accounts.some(a=>a.current)
   const [expiredOnly,setExpiredOnly]=useState(false)

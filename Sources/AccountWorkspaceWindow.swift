@@ -255,6 +255,10 @@ final class AccountWorkspaceWindow: WorkspaceAuthorizationPresenting {
 
     private func receive(_ event: WorkspaceReply) {
         switch event.kind {
+        case "pairWatch":
+            model.remote.pairWatch(host: event.relayHost ?? "", token: event.relayToken ?? "", code: event.watchCode ?? "")
+        case "approveWatch":
+            if let digits = event.watchCode { model.remote.approveWatch(digits) }
         case "remotePair":
             model.remote.pair(host: event.relayHost ?? "", token: event.relayToken ?? "", replacing: event.remoteDevice)
         case "remoteRevealRelayFile":

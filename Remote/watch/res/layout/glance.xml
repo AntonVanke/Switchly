@@ -1,0 +1,11 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/face" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:gravity="center" android:orientation="vertical" android:background="@drawable/circle">
+    <TextClock android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:format12Hour="HH:mm" android:format24Hour="HH:mm" android:textSize="31sp"
+        android:textColor="#F7F8FA" android:textStyle="bold" android:includeFontPadding="false"/>
+    <TextView android:id="@+id/quota" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="Switchly" android:textSize="14sp" android:textColor="#55E2C7" android:singleLine="true"/>
+    <TextView android:id="@+id/state" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="@string/face" android:textSize="14sp" android:textColor="#FFBE62" android:singleLine="true"/>
+</LinearLayout>

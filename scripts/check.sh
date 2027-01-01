@@ -12,6 +12,8 @@ trap 'rm -rf "$scratch"' EXIT
 compiler=(/usr/bin/xcrun swiftc -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macosx14.0")
 "${compiler[@]}" Sources/RemoteWire.swift Sources/RemoteSnapshots.swift Tests/RemoteWireChecks.swift -o "$scratch/remote-wire-check"
 "$scratch/remote-wire-check"
+"${compiler[@]}" Sources/RemoteWire.swift Sources/RemoteSnapshots.swift Sources/WatchPairing.swift Sources/WatchOverview.swift Shared/GenerationSpeed.swift Tests/WatchChecks.swift -o "$scratch/watch-check"
+"$scratch/watch-check"
 "${compiler[@]}" Sources/GenerationSpeedStream.swift Sources/RemoteCodex*.swift Tests/RemoteCodexChecks.swift -o "$scratch/remote-codex-check"
 "$scratch/remote-codex-check"
 "${compiler[@]}" Sources/RemoteCodex*.swift Tests/RemoteFollowChecks.swift -o "$scratch/remote-follow-check"
@@ -34,6 +36,7 @@ if command -v node >/dev/null && node -e 'process.exit(process.features.typescri
         node Tests/RemoteMediaChecks.mjs "$SWITCHLY_TEST_ELECTRON"
         node Tests/RemoteNewChatChecks.mjs "$SWITCHLY_TEST_ELECTRON"
         node Tests/RemoteActivityChecks.mjs "$SWITCHLY_TEST_ELECTRON"
+        node Tests/RemoteHandoffChecks.mjs "$SWITCHLY_TEST_ELECTRON"
         node Tests/RemoteFollowWebChecks.mjs "$SWITCHLY_TEST_ELECTRON"
         node Tests/RemoteSessionUsageChecks.mjs "$SWITCHLY_TEST_ELECTRON"
     fi

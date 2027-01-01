@@ -1,0 +1,8 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="glance" android:icon="@drawable/icon" android:shortcutShortLabel="@string/face">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.antonvanke.switchly.watch"
+            android:targetClass="com.antonvanke.switchly.watch.WatchActivity">
+            <extra android:name="face" android:value="true"/>
+        </intent>
+    </shortcut>
+</shortcuts>

@@ -374,6 +374,8 @@ final class WorkspaceSession: NSObject, NSApplicationDelegate, NSWindowDelegate,
             appMenu.insertItem(.separator(), at: 1)
         }
         settingsModel.change = { BrowserSession.write(WorkspaceReply(kind: "setPreference", setting: $0)) }
+        settingsModel.pairWatch = { BrowserSession.write(WorkspaceReply(kind: "pairWatch", relayHost: $0, relayToken: $1, watchCode: $2)) }
+        settingsModel.approveWatch = { BrowserSession.write(WorkspaceReply(kind: "approveWatch", watchCode: $0)) }
         settingsModel.pair = { BrowserSession.write(WorkspaceReply(kind: "remotePair", relayHost: $0, relayToken: $1, remoteDevice: $2)) }
         settingsModel.revealRelayFile = { BrowserSession.write(WorkspaceReply(kind: "remoteRevealRelayFile")) }
         settingsModel.revoke = { BrowserSession.write(WorkspaceReply(kind: "remoteRevoke", remoteDevice: $0)) }

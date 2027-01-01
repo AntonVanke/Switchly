@@ -27,6 +27,7 @@ type relay struct {
 	slots     chan struct{}
 	upgrades  *rate.Limiter
 	bandwidth *rate.Limiter
+	pairTTL   time.Duration
 	heartbeat time.Duration
 	idle      time.Duration
 	store     snapshots
@@ -49,6 +50,7 @@ func newRelay(maxConnections int) *relay {
 		slots:     make(chan struct{}, maxConnections),
 		upgrades:  rate.NewLimiter(32, 128),
 		bandwidth: rate.NewLimiter(16<<20, 4*maxFrame),
+		pairTTL:   5 * time.Minute,
 		heartbeat: 12 * time.Second,
 		idle:      36 * time.Second,
 	}
@@ -212,7 +214,7 @@ func (h *relay) connect(w http.ResponseWriter, req *http.Request, authorized boo
 	kind, data, err := ws.ReadMessage()
 	var hello struct {
 		Role, Channel, Resume string
-		Snapshots             int
+		Snapshots, WatchPair  int
 	}
 	if err != nil || kind != websocket.TextMessage || json.Unmarshal(data, &hello) != nil ||
 		!channelPattern.MatchString(hello.Channel) || (hello.Resume != "" && !channelPattern.MatchString(hello.Resume)) || (hello.Role != "phone" && hello.Role != "mac") {
@@ -227,13 +229,32 @@ func (h *relay) connect(w http.ResponseWriter, req *http.Request, authorized boo
 		}
 		role = mac
 	}
+	// A watch rendezvous only carries the four short pairing messages. Never
+	// admit a normal session or a snapshot reader to this temporary room.
+	pair := hello.WatchPair == 1
+	if (hello.WatchPair != 0 && !pair) || (pair && (hello.Snapshots != 0 || hello.Resume != "")) {
+		reject(ws, websocket.ClosePolicyViolation, "invalid watch pairing")
+		return
+	}
+	if pair {
+		hello.Channel = "watch/" + hello.Channel
+		expiry := time.AfterFunc(h.pairTTL, func() {
+			reject(ws, websocket.CloseGoingAway, "pairing expired")
+			ws.Close()
+		})
+		defer expiry.Stop()
+	}
 	r, release := h.acquire(hello.Channel)
 	defer release()
 	if !r.join(role, ws, hello.Resume, hello.Snapshots == 1) {
 		return
 	}
 	defer r.leave(role, ws)
-	ws.SetReadLimit(maxFrame)
+	if pair {
+		ws.SetReadLimit(128)
+	} else {
+		ws.SetReadLimit(maxFrame)
+	}
 	// Gorilla dispatches pong handlers on the reader, including between fragments.
 	// A pong during an upload must not shorten its frame deadline.
 	transferring := false
@@ -248,6 +269,10 @@ func (h *relay) connect(w http.ResponseWriter, req *http.Request, authorized boo
 	go h.ping(ws, done)
 	messages := rate.NewLimiter(180, 360)
 	var buf []byte
+	framesLeft := 1
+	if role == mac {
+		framesLeft = 3
+	}
 	for {
 		ws.SetReadDeadline(time.Now().Add(h.idle))
 		kind, src, err := ws.NextReader()
@@ -268,6 +293,16 @@ func (h *relay) connect(w http.ResponseWriter, req *http.Request, authorized boo
 		if !messages.Allow() {
 			reject(ws, websocket.CloseTryAgainLater, "rate limited")
 			return
+		}
+		if pair {
+			if framesLeft == 0 {
+				reject(ws, websocket.ClosePolicyViolation, "pairing finished")
+				return
+			}
+			framesLeft--
+			if buf == nil {
+				buf = make([]byte, 128)
+			}
 		}
 		if buf == nil {
 			buf = make([]byte, 32<<10)

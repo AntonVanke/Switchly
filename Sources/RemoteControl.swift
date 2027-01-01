@@ -39,10 +39,14 @@ final class RemoteControl {
     private var answering = Set<String>()
     private let uploads = RemoteUploads()
     private var removals = AccountRemovalConfirmations()
+    private lazy var handoff = RemoteHandoff { [weak self] id in
+        self?.links[id]?.send(["event": "handoff"])
+    }
     private let relayFile: URL
     private var relayToken: String?
     private lazy var codex = RemoteCodex { [weak self] event in self?.broadcast(event) }
-    private var pending: (id: String, originalHost: String, link: String)?
+    private var pending: (id: String, originalHost: String, link: String?)?
+    private var watchPairing: (session: WatchPairing, token: String)?
     private var expiry: Task<Void, Never>?
     private var idleCodex: Task<Void, Never>?
     private var listeners = Set<AnyCancellable>()
@@ -118,12 +122,16 @@ final class RemoteControl {
     }
 
     private func broadcast(_ message: [String: Any]) {
-        for device in state.devices { links[device.id]?.send(message) }
+        for device in state.devices {
+            if device.isWatch == true {
+                if device.online { links[device.id]?.send(["event": "watch.changed"]) }
+            } else { links[device.id]?.send(message) }
+        }
     }
 
     private func persist() {
         let records = state.devices.map {
-            RemoteDeviceState(id: $0.id, name: $0.name, renamed: $0.renamed, lastSeen: $0.lastSeen)
+            RemoteDeviceState(id: $0.id, name: $0.name, renamed: $0.renamed, lastSeen: $0.lastSeen, isWatch: $0.isWatch)
         }
         defaults.set(try? JSONEncoder().encode(records), forKey: devicesKey)
         defaults.set(records.contains { $0.id == legacyID }, forKey: "remoteDevicePaired")
@@ -175,12 +183,12 @@ final class RemoteControl {
         links[id] = link
         link.status = { [weak self, weak link] status in
             guard let self, let link, self.links[id] === link else { return }
-            if self.pending?.id == id { self.state.status = status == "离线" ? "等待扫码" : status }
+            if self.pending?.id == id { self.state.status = status == "离线" ? (self.watchPairing == nil ? "等待扫码" : "等待手表连接") : status }
             else if let i = self.index(id) { self.state.devices[i].status = status }
         }
         link.onRelayReady = { [weak self, weak link] in
             guard let self, let link, self.links[id] === link, let pending = self.pending,
-                  pending.id == id, self.state.connectingRelay else { return }
+                  pending.id == id, pending.link != nil, self.state.connectingRelay else { return }
             self.state.pairingURL = pending.link
             self.state.connectingRelay = false
             self.expire(id, after: .seconds(300), message: "配对码已过期")
@@ -217,6 +225,9 @@ final class RemoteControl {
         link.onRequest = { [weak self, weak link] request in
             guard let self, let link, self.links[id] === link, let i = self.index(id),
                   self.state.devices[i].online else { throw RemoteFailure.invalid }
+            if self.state.devices[i].isWatch == true {
+                try WatchOverview.authorize(request)
+            }
             switch request["method"] as? String {
             case "device":
                 guard let name = (request["params"] as? [String: Any])?["name"] as? String else {
@@ -256,21 +267,75 @@ final class RemoteControl {
         }
     }
 
+    private func credential(host: String, token: String) -> String {
+        if !token.isEmpty { return token }
+        if state.relayLocked, let relayToken { return relayToken }
+        if let config = try? RelayConfiguration.read(relayFile, automatic: true), config.host == host { return config.token }
+        return ""
+    }
+
+    func pairWatch(host: String, token: String, code: String) {
+        guard pending == nil else { return }
+        do {
+            let address = try RemotePairing.address(state.relayLocked ? state.host : host, token: token)
+            let access = try RelayConfiguration(host: address, token: credential(host: address, token: token)).token
+            guard let url = URL(string: "wss://\(address)/ws") else { throw RemoteFailure.invalid }
+            let enrollment = try WatchPairing(url: url, token: access, code: code)
+            let id = UUID().uuidString
+            pending = (id, state.host, nil)
+            watchPairing = (enrollment, access)
+            state.host = address
+            state.connectingRelay = true
+            state.status = "正在连接手表…"
+            expire(id, after: .seconds(20), message: "未收到手表响应，请核对配对码")
+            Task { [weak self] in
+                do {
+                    let digits = try await enrollment.request { [weak self] in
+                        self?.watchFailed(id, reason: "手表已断开，请使用新的配对码")
+                    }
+                    guard let self, self.pending?.id == id else { return }
+                    self.state.watchCheck = digits
+                    self.state.status = "等待核对"
+                    self.expire(id, after: .seconds(120), message: "核对已超时，请重新配对")
+                } catch {
+                    self?.watchFailed(id, reason: (error as? RemoteFailure)?.errorDescription ?? "手表连接失败，请检查中继地址和配对码")
+                }
+            }
+        } catch { state.status = error.localizedDescription }
+    }
+
+    private func watchFailed(_ id: String, reason: String) {
+        guard pending?.id == id else { return }
+        revoke(nil)
+        state.status = reason
+    }
+
+    func approveWatch(_ digits: String) {
+        guard let pending, let watchPairing, state.watchCheck == digits else { return }
+        state.watchCheck = nil
+        state.status = "正在验证手表…"
+        expire(pending.id, after: .seconds(45), message: "手表验证超时，请重新配对")
+        Task { [weak self] in
+            do {
+                let key = try await watchPairing.session.approve(digits)
+                guard let self, self.pending?.id == pending.id else { return }
+                let device = try RemotePairing(host: self.state.host, token: watchPairing.token, key: key)
+                try self.start(pending.id, device)
+            } catch { self?.watchFailed(pending.id, reason: "验证失败，请在手表上重新配对") }
+        }
+    }
+
     func pair(host: String, token: String, replacing previous: String? = nil) {
         guard pending == nil else { return }
         if let previous {
-            guard let i = index(previous), !state.devices[i].online else { return }
+            guard let i = index(previous), !state.devices[i].online, state.devices[i].isWatch != true else { return }
         }
         do {
             let address = try RemotePairing.address(state.relayLocked ? state.host : host, token: token)
             if previous != nil && !state.host.isEmpty && address != state.host {
                 throw RemoteFailure.message("重新配对请使用原中继，切换中继请添加新设备")
             }
-            var credential = token
-            if credential.isEmpty && state.relayLocked { credential = relayToken ?? "" }
-            if credential.isEmpty, let config = try? RelayConfiguration.read(relayFile, automatic: true),
-               config.host == address { credential = config.token }
-            let new = try RemotePairing(host: address, token: credential)
+            let new = try RemotePairing(host: address, token: credential(host: address, token: token))
             let id = UUID().uuidString
             let fragment = new.key.map { String(format: "%02x", $0) }.joined()
             let action = previous == nil ? "pair" : "relink"
@@ -302,6 +367,9 @@ final class RemoteControl {
                 state.status = error.localizedDescription
                 throw error
             }
+            let isWatch = watchPairing != nil
+            watchPairing?.session.cancel()
+            watchPairing = nil
             relayToken = device.token
             defaults.set(device.host, forKey: "remoteRelayHost")
             expiry?.cancel()
@@ -312,11 +380,14 @@ final class RemoteControl {
             state.pairingDevice = nil
             if let previous, let i = index(previous) {
                 let old = state.devices[i]
+                handoff.remove(previous)
                 removals.cancel(previous)
                 links.removeValue(forKey: previous)?.stop()
                 Task { [uploads] in await uploads.release(previous) }
                 state.devices[i] = RemoteDeviceState(id: id, name: old.name, renamed: old.renamed, lastSeen: old.lastSeen)
                 if !store.erase(previous) { state.status = "已换码，旧文件未清除" }
+            } else if isWatch {
+                state.devices.append(RemoteDeviceState(id: id, name: "手表 " + id.prefix(4), isWatch: true))
             } else {
                 state.devices.append(RemoteDeviceState(id: id, name: "设备 \(id.prefix(4))"))
             }
@@ -351,6 +422,9 @@ final class RemoteControl {
         guard let id else {
             guard let pending else { return }
             expiry?.cancel()
+            watchPairing?.session.cancel()
+            watchPairing = nil
+            state.watchCheck = nil
             self.pending = nil
             state.pairingDevice = nil
             links.removeValue(forKey: pending.id)?.stop()
@@ -362,6 +436,7 @@ final class RemoteControl {
         }
         guard let i = index(id) else { return }
         if state.pairingDevice == id { revoke(nil) }
+        handoff.remove(id)
         removals.cancel(id)
         codex.followUps.remove(id)
         links.removeValue(forKey: id)?.revoke(replyTo: replyTo)
@@ -390,6 +465,7 @@ final class RemoteControl {
     }
 
     func shutdown() {
+        handoff.clear()
         removals.removeAll()
         revoke(nil)
         links.values.forEach { $0.stop() }
@@ -481,11 +557,53 @@ final class RemoteControl {
         return result
     }
 
+    private func watchOverview(_ args: [String: Any], device: String) async -> [String: Any] {
+        typealias Object = [String: Any]
+        let data = accounts()
+        var result: Object = [
+            "host": data["host"] ?? "Mac",
+            "accounts": WatchOverview.accounts(data["accounts"] as? [Object] ?? []),
+            "threads": [Object]()
+        ]
+        if model.isSwitching { result["issue"] = "正在切换账号"; return result }
+        do {
+            let page = try await codex.handle(["method":"threads","params":["watch":true]], device:device)
+            var rows = (page["threads"] as? [Object] ?? []).map { row in
+                row.filter { ["id","title","project","state","startedAt","durationMs","updatedAt","modelBusy"].contains($0.key) }
+            }
+            result["threads"] = rows
+            let selected = args["threadId"] as? String
+            if let id = WatchOverview.task(rows, selected:selected) {
+                let query: Object = ["threadId":id, "watch":true]
+                let detail = try await codex.handle(["method":"thread","params":query], device:device)
+                let history = WatchOverview.history(detail)
+                if let i = rows.firstIndex(where: { $0["id"] as? String == id }) {
+                    rows[i]["state"] = history["state"]
+                }
+                result["threadId"] = id
+                result["history"] = history
+                result["threads"] = rows
+                if let selected, selected != id { result["issue"] = "原对话不在最近列表中" }
+            }
+        } catch { result["issue"] = error.localizedDescription }
+        if args["speed"] as? Bool == true {
+            let dashboard = model.makeUsageDashboard()
+            result["speed"] = WatchOverview.speed(await dashboard.sampleSpeed())
+        }
+        return result
+    }
+
     private func handle(_ request: [String: Any], device: String) async throws -> [String: Any] {
         guard let method = request["method"] as? String, let args = request["params"] as? [String: Any] else {
             throw RemoteFailure.invalid
         }
         switch method {
+        case "watch.handoff", "handoff.current", "handoff.consume":
+            return try handoff.handle(method, args, device: device, devices: state.devices,
+                                      account: model.removalTarget, thread: codex.handoffThread)
+        case "watch.overview":
+            guard let i = index(device), state.devices[i].isWatch == true else { throw RemoteFailure.invalid }
+            return await watchOverview(args, device: device)
         case "uploadBegin":
             guard let name = args["name"] as? String, let size = args["size"] as? Int else { throw RemoteFailure.invalid }
             return ["upload": try await uploads.begin(device: device, name: name, size: size)]

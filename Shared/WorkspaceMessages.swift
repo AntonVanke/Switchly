@@ -45,6 +45,7 @@ struct RemoteDeviceState: Codable, Sendable, Equatable, Identifiable {
     var status = "离线"
     var online = false
     var needsPairing: Bool?
+    var isWatch: Bool?
 }
 
 struct RemoteSettingsState: Codable, Sendable, Equatable {
@@ -59,6 +60,7 @@ struct RemoteSettingsState: Codable, Sendable, Equatable {
     var pairing: Bool { connectingRelay || pairingURL != nil }
     var relayLocked: Bool { !host.isEmpty && devices.contains { $0.needsPairing != true } }
     var hasRelayFile = false
+    var watchCheck: String?
     var pairingURL: String?
     var pairingDevice: String?
 }
@@ -143,6 +145,7 @@ struct WorkspaceReply: Codable, Sendable {
     var backup: WorkspaceBackupRequest? = nil
     var relayHost: String? = nil
     var relayToken: String? = nil
+    var watchCode: String? = nil
     var remoteDevice: String? = nil
     var deviceName: String? = nil
     var desktopAnswersEnabled: Bool? = nil

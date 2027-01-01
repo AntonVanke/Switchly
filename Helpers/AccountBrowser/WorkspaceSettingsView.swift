@@ -9,6 +9,8 @@ final class WorkspaceSettingsModel: ObservableObject {
     var setLoginItem: (Bool) -> Void = { _ in }
     var showLoginItems: () -> Void = {}
     var pair: (String, String, String?) -> Void = { _, _, _ in }
+    var pairWatch: (String, String, String) -> Void = { _, _, _ in }
+    var approveWatch: (String) -> Void = { _ in }
     var revealRelayFile: () -> Void = {}
     var revoke: (String?) -> Void = { _ in }
     var rename: (String, String) -> Void = { _, _ in }
