@@ -109,6 +109,12 @@ main{min-height:calc(100dvh - 86px);display:grid;grid-template-columns:53% 47%}
   nav button{padding:7px 9px;font-size:12px}
 }
 @media(prefers-reduced-motion:reduce){.sw-shot svg{transition:none}}
+@media(prefers-reduced-motion:no-preference){
+header button,.sw-info button{transition:transform .45s cubic-bezier(.2,1.76,.3,1),background-color .22s}
+header button:active,.sw-info button:active{transform:scale(.92);transition-duration:.09s}
+.sw-shot svg{transition:transform .47s cubic-bezier(.19,1.78,.39,1)}
+.sw-shot:active svg{transform:scale(.93)}
+}
 
 </style>
 <body id="sw-lab">
@@ -556,11 +562,70 @@ function mountWatch(root,inline){
   const activeTab=()=>['quota','accounts','account'].includes(state.page)||(state.page==='phone'&&state.destination)?'quota':['speed','average'].includes(state.page)?'speed':'home'
   const startPage=()=>state.terminal||(state.unverified?'unknown':state.paused?'paused':state.answered?'running':'home')
   const scene=()=>['draft','mode','queued','steered','messagePending'].includes(state.page)?'record':scenes.includes(state.page)?state.page:startPage()
+  const motion=matchMedia('(prefers-reduced-motion: reduce)')
+  let shown,reverse=false
+  function animateDial(page){
+    const svg=screen.querySelector('svg')
+    const previous=shown
+    shown=page
+    const back=reverse
+    reverse=false
+    if(motion.matches||previous===page||!svg.animate)return
+    const axis=p=>['home','running','paused'].includes(p)?0:tabs.indexOf(p)
+    const diff=axis(page)-axis(previous)
+    const dx=axis(previous)>=0&&axis(page)>=0&&diff?Math.sign(diff)*31:0
+    const dy=dx?0:(back?-18:21)
+    const pose=(v,scale)=>'translate('+dx*v+'px,'+dy*v+'px) scale('+scale+')'
+    svg.animate([
+      {transform:pose(1,.888),opacity:.42,offset:0,easing:'cubic-bezier(.18,.62,.18,.99)'},
+      {transform:pose(-.11,1.036),opacity:1,offset:.48,easing:'ease-in-out'},
+      {transform:pose(.03,.989),opacity:1,offset:.74,easing:'ease-in-out'},
+      {transform:pose(0,1),opacity:1}
+    ],{duration:440})
+    const spring=(node,delay=0)=>{
+      node.style.transformBox='fill-box'
+      node.style.transformOrigin='center'
+      node.animate([{transform:'scale(.58)',easing:'cubic-bezier(.15,.8,.24,1)'},{transform:'scale(1.17)',offset:.48,easing:'ease-in-out'},{transform:'scale(.946)',offset:.73,easing:'ease-in-out'},{transform:'scale(1)'}],{duration:510,delay,fill:'backwards'})
+    }
+    if(['received','queued','steered','finished'].includes(page)){
+      Array.from(svg.children).filter(n=>n.tagName==='circle'&&Number(n.getAttribute('r'))<80||n.tagName==='g').forEach((n,i)=>spring(n,20+40*i))
+    }
+    if(['home','running','paused','quota'].includes(page)){
+      svg.querySelectorAll('path[stroke^="url"]').forEach((n,i)=>{
+        const l=n.getTotalLength()
+        n.style.strokeDasharray=String(l)+' '+String(l+2)
+        n.animate([{strokeDashoffset:l},{strokeDashoffset:0}],{duration:660,delay:i*75,fill:'backwards',easing:'cubic-bezier(.18,.9,.24,1)'})
+      })
+    }
+    if(['record','speed'].includes(page)){
+      svg.querySelectorAll('rect').forEach((n,i)=>{
+        if(Number(n.getAttribute('width'))>10)return
+        n.style.transformBox='fill-box'
+        n.style.transformOrigin=page==='speed'?'center bottom':'center'
+        const voice=page==='record'
+        n.animate(voice?[{transform:'scaleY(.41)'},{transform:'scaleY(1.12)'},{transform:'scaleY(.76)'},{transform:'scaleY(1)'},{transform:'scaleY(.41)'}]:[{transform:'scaleY(.02)'},{transform:'scaleY(1)'}],{iterations:voice?Infinity:1,duration:voice?485+(i*41)%210:490,delay:voice?-37*i:10*i,fill:'backwards',easing:voice?'ease-in-out':'cubic-bezier(.18,.78,.37,1.35)'})
+      })
+    }
+  }
+  function pressBounce(){
+    if(motion.matches||!screen.animate)return
+    const svg=screen.querySelector('svg')
+    svg.getAnimations().forEach(a=>a.cancel())
+    svg.animate([{transform:'scale(1)'},{transform:'scale(.946)'}],{duration:110,easing:'ease-out',fill:'forwards'})
+  }
+  function releaseBounce(){
+    if(motion.matches||!screen.animate)return
+    const svg=screen.querySelector('svg')
+    const from=getComputedStyle(svg).transform
+    svg.getAnimations().forEach(a=>a.cancel())
+    svg.animate([{transform:from},{transform:'scale(1.019)',offset:.5},{transform:'scale(.994)',offset:.76},{transform:'scale(1)'}],{duration:300,easing:'ease-out'})
+  }
   function draw(){
     const current=state.page, desc=captions[current], tab=activeTab()
     const {svg,hits}=dial({...state,accent:prefs.accent},'watch')
     watch.classList.toggle('sw-bare',!prefs.bezel)
     screen.innerHTML=svg+hits.map(({x,y,w,h,label,action})=>'<button class="sw-hit cursor-interaction" type="button" aria-label="'+label+'" data-do="'+action+'" style="left:'+x/4.66+'%;top:'+y/4.66+'%;width:'+w/4.66+'%;height:'+h/4.66+'%"></button>').join('')
+    animateDial(current)
     announcer.textContent=desc[0]+'。'+Array.from(screen.querySelectorAll('text'),n=>n.textContent).join('，')
     root.querySelectorAll('[data-tab]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.tab===tab))
     if(!inline){
@@ -597,6 +662,7 @@ function mountWatch(root,inline){
   }
   function back(){
     if(['sending','checking','messagePending'].includes(state.page))return
+    reverse=true
     if(stack.length)go(stack.pop(),'replace')
     else if(secondary[state.page])go(secondary[state.page],'replace')
     else if(state.page==='finished'||state.page==='approval')go('face','root')
@@ -678,13 +744,16 @@ function mountWatch(root,inline){
     if(tabs[ix+dir])switchTab(tabs[ix+dir])
   }
   screen.addEventListener('pointerdown',e=>{
+    pressBounce()
     swipe={x:e.clientX,y:e.clientY}
     ignoreClick=false
     screen.dataset.keyboard=''
   })
-  screen.addEventListener('pointercancel',()=>{swipe=null})
+  screen.addEventListener('pointercancel',()=>{swipe=null;releaseBounce()})
+  screen.addEventListener('pointerleave',()=>{if(swipe){swipe=null;releaseBounce()}})
   screen.addEventListener('pointerup',e=>{
     if(!swipe)return
+    releaseBounce()
     const dx=e.clientX-swipe.x,dy=e.clientY-swipe.y
     swipe=null
     if(Math.abs(dx)>32&&Math.abs(dx)>Math.abs(dy)){
