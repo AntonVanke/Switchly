@@ -42,7 +42,7 @@ Android 在回到前台时每隔 12 小时检查一次。也可在配对页或�
 
 ## Xiaomi Watch S3 蓝牙版
 
-手机 Switchly 与 Mac 配对后，在手机「设置 → 设备」中开启「Xiaomi Watch S3」，按提示授权并打开表端 Switchly。左右滑动查看任务、剩余额度和生成速度。表上可逐题选择、修改和核对回执，切换账号由手机确认。[安装与连接](Remote/xiaomi/README.md) · [查看圆屏设计稿](docs/watch-s3/overview.png)
+从 0.35.1 起，手机 APK 内置同版手表包。打开「设置 → 设备 → 安装到手表」并选择「通过 AstroBox 安装」。安装后恢复小米运动健康连接，手机 Switchly 与 Mac 配对后，在手机「设置 → 设备」中开启「Xiaomi Watch S3」，按提示授权并打开表端 Switchly。左右滑动查看任务、剩余额度和生成速度。表上可逐题选择、修改和核对回执，切换账号由手机确认。[安装与连接](Remote/xiaomi/README.md) · [查看圆屏设计稿](docs/watch-s3/overview.png)
 
 ## Android 手表独立连接
 

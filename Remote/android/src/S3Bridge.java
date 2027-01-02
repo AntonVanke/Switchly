@@ -51,6 +51,8 @@ final class S3Bridge {
 
     String state() {
         return "{enabled:" + enabled() + ",ready:" + (current != null && current.ready)
+                + ",installed:" + (current == null ? null : current.installed)
+                + ",launching:" + (current != null && current.launching)
                 + ",status:" + JSONObject.quote(status) + "}";
     }
 
@@ -61,7 +63,14 @@ final class S3Bridge {
 
     void resume() {
         active = true;
-        reconnect();
+        if (current != null && current.ready) current.checkInstall();
+        else reconnect();
+    }
+
+    void openWatch() {
+        if (current != null && current.ready && Boolean.TRUE.equals(current.installed))
+            current.launch();
+        else show("请先连接手表并检查安装状态");
     }
 
     private void reconnect() {
@@ -139,7 +148,13 @@ final class S3Bridge {
         private final LinkedHashSet<String> pending = new LinkedHashSet<>();
         private final Runnable timeout = () -> fail("连接超时，请检查小米运动健康", true);
         private String device;
-        private boolean listening, ready, mayPrompt, requesting;
+        private boolean listening, ready, mayPrompt, requesting, launching;
+        private Boolean installed;
+        private int checkId, launchId;
+        private final Runnable launchTimeout = () -> {
+            launching = false;
+            show("未收到打开结果，请在手表上打开");
+        };
 
         private <T> void await(Task<T> task, Consumer<T> done) {
             task.addOnSuccessListener(context.getMainExecutor(), value -> {
@@ -206,15 +221,51 @@ final class S3Bridge {
             });
         }
 
+        private void checkInstall() {
+            int id = ++checkId;
+            nodes.isWearAppInstalled(device).addOnSuccessListener(context.getMainExecutor(), found -> {
+                if (current != this || id != checkId) return;
+                installed = found;
+                if (!found) show("手表上未检测到 Switchly");
+                else if (ready && !"已与手表通信".equals(status)) show("手表已安装 Switchly");
+                else app.publishUpdate();
+            }).addOnFailureListener(context.getMainExecutor(), error -> {
+                if (current != this || id != checkId) return;
+                installed = null;
+                if (ready) show("暂时无法检测，请在手表上打开");
+            });
+        }
+
+        private void launch() {
+            if (launching) return;
+            int id = ++launchId;
+            launching = true;
+            show("正在打开手表端 Switchly");
+            main.postDelayed(launchTimeout, 15000);
+            nodes.launchWearApp(device, "/pages/index").addOnSuccessListener(context.getMainExecutor(), ignored -> {
+                if (current != this || id != launchId || !launching) return;
+                main.removeCallbacks(launchTimeout);
+                launching = false;
+                show("已发送打开请求，请查看手表");
+            }).addOnFailureListener(context.getMainExecutor(), error -> {
+                if (current != this || id != launchId || !launching) return;
+                main.removeCallbacks(launchTimeout);
+                launching = false;
+                show("请在手表应用列表打开 Switchly");
+            });
+        }
+
         private void listen() {
             listening = true;
+            checkInstall();
             await(messages.addListener(device, (from, bytes) -> {
                 if (device.equals(from)) main.post(() -> receive(bytes));
             }), ignored -> {
                 main.removeCallbacks(timeout);
                 ready = true;
                 preferences.edit().putString("watch", device).apply();
-                show("手机已就绪，请打开手表端 Switchly");
+                show(installed == null ? "手机已就绪，请打开手表端 Switchly"
+                        : installed ? "手表已安装 Switchly" : "手表上未检测到 Switchly");
                 nodes.subscribe(device, DataItem.ITEM_CONNECTION, (id, item, data) -> {
                     if (device.equals(id) && data.getConnectedStatus() != DataSubscribeResult.RESULT_CONNECTION_CONNECTED)
                         main.post(() -> fail("手表连接已断开", true));
@@ -227,6 +278,10 @@ final class S3Bridge {
             String json = new String(bytes, StandardCharsets.UTF_8);
             String id = requestId(json);
             if (!id.matches("[a-zA-Z0-9]{1,30}") || pending.contains(id)) return;
+            checkId++;
+            installed = true;
+            launching = false;
+            main.removeCallbacks(launchTimeout);
             if (pending.size() == 16) pending.remove(pending.iterator().next());
             pending.add(id);
             port.postMessage(new WebMessage("s3:" + json));
@@ -268,6 +323,7 @@ final class S3Bridge {
 
         void close() {
             main.removeCallbacks(timeout);
+            main.removeCallbacks(launchTimeout);
             services.unregisterServiceConnectionListener(this);
             if (listening) {
                 messages.removeListener(device);

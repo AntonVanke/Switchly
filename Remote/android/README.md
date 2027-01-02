@@ -32,9 +32,9 @@ App 在本机加密保存未发消息、附件、近期对话、活动和看过�
 
 ## Xiaomi Watch S3 蓝牙版
 
-1. 在手机上的小米运动健康里连接手表。手机安装 0.35.0 或更新版本的 Switchly 并与 Mac 配对，手表[安装配套的 Switchly RPK](../xiaomi/README.md#安装与连接)。
-2. 打开手机 Switchly 的「设置 → 设备 → Xiaomi Watch S3」。如小米运动健康弹出授权请求，允许设备管理。未连接时可以点「重试连接手表」。
-3. 手机提示「手机已就绪」后，在手表上打开 Switchly。第一次收发完成后，手机显示「已与手表通信」。在手表上可以查看任务、选择并提交回答、查看额度和速度。切换账号需要在手机上确认，审批在 Mac 上处理。
+1. 从 0.35.1 起，手机内置同版 RPK。点「设置 → 设备 → 安装到手表」，未配对 Mac 时也可从首页进入。用 AstroBox 连接手表后，回到 Switchly 点「通过 AstroBox 安装」。[查看安装与连接说明](../xiaomi/README.md#安装与连接)。
+2. 安装完成后，恢复小米运动健康与手表的连接，将手机 Switchly 与 Mac 配对，开启「设置 → 设备 → Xiaomi Watch S3」。如小米运动健康弹出授权请求，允许设备管理。未连接时可以点「重试连接手表」。
+3. 点「检查安装状态」，检测到已安装时可点「在手表上打开」，也可在表上手动打开。第一次收发完成后，手机显示「已与手表通信」。在手表上可以查看任务、选择并提交回答、查看额度和速度。切换账号需要在手机上确认，审批在 Mac 上处理。
 4. 平时将手机端保留在前台。需要锁屏后继续使用时，打开「任务提醒与后台连接」，允许通知，并允许 Switchly 和小米运动健康在后台运行。退出应用、系统回收进程或蓝牙断开都会影响通信。更换手表时，先关闭「Xiaomi Watch S3」开关，连接新手表后再开启。
 
 手机端通过[小米官方 interconnect](https://iot.mi.com/vela/quickapp/zh/features/network/interconnect.html)与手表通信。APK 和 RPK 须使用相同包名和签名证书。手表依赖手机连接 Mac，无需在 Mac 上另行配对手表。安装与通信取决于手表固件和小米运动健康版本。
@@ -76,4 +76,4 @@ Remote/android/build.sh
 
 第一条只在首次生成自己的签名密钥时执行。默认签名目录是 `~/Library/Application Support/Switchly/Signing/Android/`，也可将 `SWITCHLY_SIGNING_DIR` 设为仓库外的绝对路径。请安全备份该目录内的 `Switchly.p12` 与 `store.pass`，覆盖安装必须沿用原签名。
 
-构建脚本在独立目录编译前端，校验 ZXing Core 3.5.4 和[小米官方示例](https://cdn.cnbj3-fusion.fds.api.mi-img.com/quickapp-vela/interconnect_dev_test_demo.zip)的 SHA-256。仅提取示例内 XMS Wearable SDK 1.4 的 `classes.jar` 参与编译。脚本运行配对链接、更新和消息分片测试，验证 APK 签名后输出 `dist/Switchly.apk`。已完成同一版本网页构建时可用 `Remote/android/build.sh --web-dist` 复用 `Remote/web/dist` 和已安装的前端依赖。
+构建脚本在独立目录编译前端，校验 ZXing Core 3.5.4 和[小米官方示例](https://cdn.cnbj3-fusion.fds.api.mi-img.com/quickapp-vela/interconnect_dev_test_demo.zip)的 SHA-256。仅提取示例内 XMS Wearable SDK 1.4 的 `classes.jar` 参与编译。脚本运行配对链接、更新和消息分片测试，生成同签名的 `dist/Switchly.apk` 和 `dist/Switchly-S3.rpk`，并验证内置文件一致。已完成同一版本网页构建时可用 `Remote/android/build.sh --web-dist` 复用 `Remote/web/dist` 和已安装的前端依赖。

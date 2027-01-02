@@ -42,6 +42,7 @@ public final class MainActivity extends Activity {
     };
     private WebMessagePort events;
     private S3Bridge s3;
+    private final S3Installer installer = new S3Installer(this);
     private ImageExport export;
     private String openThread, openHandoff;
     private boolean resumed;
@@ -238,6 +239,15 @@ public final class MainActivity extends Activity {
 
     void changeS3(boolean enabled) { s3.toggle(enabled); }
 
+    void manageS3(String action) {
+        switch (action) {
+            case "/install": installer.install(); break;
+            case "/save": installer.save(); break;
+            case "/fitness": installer.openFitness(); break;
+            case "/launch": s3.openWatch(); break;
+        }
+    }
+
     void connectEvents(String host) {
         syncMotion();
         if (events!=null) events.close();
@@ -285,6 +295,7 @@ public final class MainActivity extends Activity {
         page.evaluateJavascript("window.switchlyUpdate='" + updates.available()
                 + "';window.switchlyDownload="+updates.state()+";window.switchlyAlerts="+TaskService.enabled(this)
                 + ";window.switchlyS3="+s3.state()
+                + ";window.switchlyInstaller="+installer.state()
                 + ";window.dispatchEvent(new Event('switchly:update'))", null);
     }
 
@@ -357,6 +368,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == S3Installer.SAVE) {
+            if (result == RESULT_OK && data != null) installer.write(data.getData());
+            return;
+        }
         if (request == ImageExport.SAVE) {
             if (export!=null) export.write(result==RESULT_OK && data!=null ? data.getData() : null);
             return;
@@ -407,6 +422,7 @@ public final class MainActivity extends Activity {
                 false, animationScale);
         syncMotion();
         resumed=true;
+        installer.refresh();
         background.removeCallbacks(keepAlive);
         if (TaskService.enabled(this)) TaskService.toggle(this,true);
         s3.resume();

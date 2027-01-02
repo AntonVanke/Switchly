@@ -1,6 +1,6 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {androidApp,installed,checkForUpdates,UpdateSheet,useAndroidUpdate,useTaskAlerts} from "./Android"
+import {androidApp,installed,checkForUpdates,UpdateSheet,WatchInstall,useAndroidUpdate,useTaskAlerts} from "./Android"
 import {ArrowLeftRight,Bell,Camera,Download,ChartNoAxesColumn,ChevronDown,CloudOff,ImageMinus,MessagesSquare,Monitor,Moon,SquarePen,RefreshCw,ScanLine,Settings2,Sun,Unlink,Watch,Wifi} from 'lucide-react'
 import {client} from './transport'
 import {type Accounts, type Draft, HistoryCache,useQuery,useThreads} from './data'
@@ -88,6 +88,7 @@ function Pair(){
       {error&&<Problem message={error}/>}
       <button className="primary" disabled={!value.trim()||busy}>连接 Mac</button>
     </form>
+    {androidApp&&<WatchInstall/>}
     {androidApp&&<button className="link scan" onClick={checkForUpdates}>
       <Download/>{latest?'更新到 '+latest:'检查更新'}{!latest&&installed&&<span className="tiny muted">v{installed}</span>}
     </button>}
@@ -302,6 +303,7 @@ function Workspace({status,dark,toggleTheme,relink}:{status:Status,relink:()=>vo
               <Row icon={Watch} title="Xiaomi Watch S3" checked={s3.enabled}
                 desc={s3.enabled?s3.status:'通过小米运动健康查看任务、回答问题和查询额度'}
                 onClick={()=>location.assign('switchly://s3/'+(s3.enabled?'off':'on'))}/>
+              <WatchInstall paired/>
               {s3.enabled&&!s3.ready&&<Row icon={RefreshCw} title="重试连接手表" onClick={()=>location.assign('switchly://s3/retry')}/>}
               {s3.enabled&&!alerts&&<div className="details modeHint">锁屏后继续连接，请开启「任务提醒与后台连接」。</div>}
             </>}

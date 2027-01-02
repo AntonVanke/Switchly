@@ -25,7 +25,7 @@ export PATH="$sdk/build-tools/36.0.0:$PATH"
 mkdir -p "$tools" "$root/dist"
 tmp=$(mktemp -d "$tools/build.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp"/{classes,dex,assets/licenses,res/drawable-xxxhdpi}
+mkdir -p "$tmp"/{classes,dex,assets/licenses,assets/watch,res/drawable-xxxhdpi}
 fetch() {
     if [[ ! -s "$tools/$1" ]]; then
         curl -fsSL --retry 3 "$2" -o "$tmp/$1"
@@ -50,6 +50,8 @@ else
     cp -R ../web/{package*.json,index.html,tsconfig.json,public,src} "$web/"
     (cd "$web" && npm ci --no-fund --no-audit && npm run build)
 fi
+../xiaomi/build.sh --stage "$tmp/xiaomi"
+cp "$tmp/xiaomi/Switchly-S3.rpk" "$tmp/assets/watch/"
 cp -R "$web/dist" "$tmp/assets/web"
 cp "$root/Resources/UpdateSigner.cer" "$tmp/assets/"
 cp "$tools/zxing.LICENSE" "$tmp/assets/licenses/ZXing"
@@ -84,6 +86,6 @@ d8 --release --lib "$platform" --min-api 28 --output "$tmp/dex" "$tmp/classes.ja
 zipalign -f 4 "$tmp/app.apk" "$tmp/aligned.apk"
 apksigner sign --ks "$keystore" --ks-pass "file:$password" --ks-key-alias switchly \
     --v4-signing-enabled false --out "$tmp/Switchly.apk" "$tmp/aligned.apk"
-apksigner verify --verbose --print-certs "$tmp/Switchly.apk"
-mv -f "$tmp/Switchly.apk" "$root/dist/Switchly.apk"
-shasum -a 256 "$root/dist/Switchly.apk"
+node "$tmp/xiaomi/verify-rpk.mjs" "$tmp/xiaomi/Switchly-S3.rpk" "$tmp/Switchly.apk"
+mv -f "$tmp/Switchly.apk" "$tmp/xiaomi/Switchly-S3.rpk" "$root/dist/"
+shasum -a 256 "$root/dist/Switchly.apk" "$root/dist/Switchly-S3.rpk"

@@ -32,19 +32,26 @@ public final class InstallPackage extends ContentProvider {
     }
 
     @Override public boolean onCreate() { return true; }
-    @Override public String getType(Uri uri) { return URI.equals(uri) ? MIME : null; }
+    @Override public String getType(Uri uri) {
+        if (S3Installer.URI.equals(uri)) return S3Installer.MIME;
+        return URI.equals(uri) ? MIME : null;
+    }
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (S3Installer.URI.equals(uri) && "r".equals(mode))
+            return ParcelFileDescriptor.open(S3Installer.file(getContext()), ParcelFileDescriptor.MODE_READ_ONLY);
         if (!URI.equals(uri) || !"r".equals(mode)) throw new FileNotFoundException();
         return ParcelFileDescriptor.open(file(getContext()), ParcelFileDescriptor.MODE_READ_ONLY);
     }
     @Override public Cursor query(Uri uri, String[] columns, String selection, String[] args, String order) {
-        if (!URI.equals(uri)) return null;
+        boolean watch = S3Installer.URI.equals(uri);
+        if (!watch && !URI.equals(uri)) return null;
+        File source = watch ? S3Installer.file(getContext()) : file(getContext());
         if (columns == null) columns = new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
         MatrixCursor result = new MatrixCursor(columns);
         MatrixCursor.RowBuilder row = result.newRow();
         for (String column : columns) {
-            if (OpenableColumns.DISPLAY_NAME.equals(column)) row.add("Switchly.apk");
-            else if (OpenableColumns.SIZE.equals(column)) row.add(file(getContext()).length());
+            if (OpenableColumns.DISPLAY_NAME.equals(column)) row.add(watch ? S3Installer.NAME : "Switchly.apk");
+            else if (OpenableColumns.SIZE.equals(column)) row.add(source.length());
             else row.add(null);
         }
         return result;

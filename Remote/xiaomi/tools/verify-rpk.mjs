@@ -53,13 +53,20 @@ for (const [path, value] of Object.entries(digests)) {
   assert.equal(sha256(content).toString('hex'), value, path)
 }
 const app = JSON.parse(await archive.file('manifest-watch.json').async('text'))
-const phone = execFileSync('aapt2', ['dump', 'badging', apkPath], {encoding: 'utf8'}).split('\n', 1)[0]
-assert(phone.startsWith(`package: name='${app.package}'`), '手表与手机包名不一致')
-for (const key of ['versionName', 'versionCode']) assert(phone.includes(` ${key}='${app[key]}'`), key)
+const manifest = JSON.parse(await archive.file('manifest.json').async('text'))
+for (const key of ['package', 'versionName', 'versionCode']) assert.equal(manifest[key], app[key], key)
 assert.deepEqual(app.deviceTypeList, ['watch'])
 assert.equal(app.config.designWidth, 466)
 assert(app.features.some(item => item.name === 'system.interconnect'))
 assert(digests[app.icon.slice(1)] && digests['app.js'] && digests['pages/index/index.js'])
-const apk = execFileSync('apksigner', ['verify', '--print-certs', apkPath], {encoding: 'utf8'})
-assert(apk.includes('certificate SHA-256 digest: ' + signer), '手表与手机签名不一致')
-console.log(app.package, app.versionName, rpk.length, 'bytes, certificate SHA-256', signer)
+if (apkPath) {
+  const apk = execFileSync('apksigner', ['verify', '--verbose', '--print-certs', apkPath], {encoding: 'utf8'})
+  assert(apk.includes('certificate SHA-256 digest: ' + signer), '手表与手机签名不一致')
+  const phone = execFileSync('aapt2', ['dump', 'badging', apkPath], {encoding: 'utf8'}).split('\n', 1)[0]
+  assert(phone.startsWith(`package: name='${app.package}'`), '手表与手机包名不一致')
+  for (const key of ['versionName', 'versionCode']) assert(phone.includes(` ${key}='${app[key]}'`), key)
+  const embedded = execFileSync('unzip', ['-p', apkPath, 'assets/watch/Switchly-S3.rpk'], {maxBuffer: rpk.length})
+  assert(embedded.equals(rpk), 'APK 内置的手表安装包与独立 RPK 不一致')
+  console.log('已校验 APK 签名、包名、版本和内置的 Switchly-S3.rpk')
+}
+console.log(app.package, app.versionName, app.versionCode, rpk.length, 'bytes, certificate SHA-256', signer)

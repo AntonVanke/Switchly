@@ -1,6 +1,6 @@
 import {runWebFixture} from './RemoteWebFixture.mjs'
 
-async function exercise({h,createRoot,client,WatchHandoff,AccountPage}){
+async function exercise({h,createRoot,client,WatchHandoff,AccountPage,WatchInstall}){
   const root=createRoot(document.body.appendChild(document.createElement('main')))
   const wait=async(check,name)=>{
     for(let i=0;i<100;i++){
@@ -65,14 +65,32 @@ async function exercise({h,createRoot,client,WatchHandoff,AccountPage}){
   await new Promise(done=>setTimeout(done,100))
   if(replies.length||reads!==before)throw Error('Disabled bridge still responding')
   channel.port1.close()
+  window.switchlyInstaller={astrobox:false,fitness:true,busy:false,result:''}
+  const find=text=>[...document.querySelectorAll('button')].find(b=>b.textContent.includes(text))
+  const change=()=>window.dispatchEvent(new Event('switchly:update'))
+  root.render(h(WatchInstall,{paired:true}))
+  await wait(()=>find('安装到手表'),'installer missing while disabled')
+  find('安装到手表').click()
+  await wait(()=>find('获取 AstroBox')&&find('保存 RPK'),'installer fallback')
+  window.switchlyInstaller={...window.switchlyInstaller,astrobox:true}
+  change()
+  await wait(()=>find('通过 AstroBox 安装'),'installer after returning to Switchly')
+  window.switchlyInstaller={...window.switchlyInstaller,result:'请查看安装结果'}
+  window.switchlyS3={enabled:true,ready:true,installed:false}
+  change()
+  await wait(()=>find('检查安装状态'),'missing recheck')
+  if(find('在手表上打开'))throw Error('Handing off a file did not confirm installation')
+  window.switchlyS3={enabled:true,ready:true,installed:true}
+  change()
+  await wait(()=>find('在手表上打开')&&find('重新安装到手表'),'installed state')
   root.unmount()
 }
 
 await runWebFixture(process.argv[2],'xiaomi-phone',[
   "import {createElement as h} from 'react'",
   "import {createRoot} from 'react-dom/client'",
-  "Object.defineProperty(navigator,'userAgent',{value:'SwitchlyAndroid/0.35.0'})",
-  "window.check=Promise.all([import('./transport'),import('./WatchHandoff'),import('./Accounts')])",
-  ".then(([{client},{WatchHandoff},{AccountPage}])=>("+exercise.toString()+")({h,createRoot,client,WatchHandoff,AccountPage}))"
+  "Object.defineProperty(navigator,'userAgent',{value:'SwitchlyAndroid/0.35.1'})",
+  "window.check=Promise.all([import('./transport'),import('./WatchHandoff'),import('./Accounts'),import('./Android')])",
+  ".then(([{client},{WatchHandoff},{AccountPage},{WatchInstall}])=>("+exercise.toString()+")({h,createRoot,client,WatchHandoff,AccountPage,WatchInstall}))"
 ].join('\n'))
-console.log('S3 phone WebView message port, task handoff, account confirmation and opt-out passed')
+console.log('S3 phone WebView message port, task handoff, account confirmation opt-out and watch installation states passed')

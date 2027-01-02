@@ -64,6 +64,8 @@ final class LocalPage extends WebViewClient {
             app.changeS3(true);
         } else if ("switchly://s3/off".equals(uri.toString())) {
             app.changeS3(false);
+        } else if ("switchly".equals(uri.getScheme()) && "s3".equals(uri.getHost()) && uri.getPath() != null) {
+            app.manageS3(uri.getPath());
         } else if ("switchly://permissions".equals(uri.toString())) {
             app.showPermissions();
         } else if ("switchly://relink".equals(uri.toString())) {
