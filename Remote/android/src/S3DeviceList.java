@@ -2,6 +2,7 @@ package com.antonvanke.switchly;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -64,12 +65,61 @@ final class S3DeviceList implements Closeable {
 
     List<Entry> entries() { return devices; }
 
+    static S3DeviceList empty() { return new S3DeviceList(Collections.emptyList()); }
+
+    // Each saved row contains the display name, full address and raw device authorization.
+    // The vault owns and wipes the destination buffer. Taking a key remains a separate action.
+    void writeAuthorized(ByteBuffer target) throws IOException {
+        int start = target.position(), count = 0;
+        target.putShort((short) 0);
+        for (Entry entry : devices) {
+            synchronized (entry) {
+                if (entry.key == null) continue;
+                target.put((byte) entry.name.length());
+                for (int i = 0; i < entry.name.length(); i++) target.putChar(entry.name.charAt(i));
+                for (int i = 0; i < 17; i++) target.put((byte) entry.address.charAt(i));
+                target.put(entry.key);
+                count++;
+            }
+        }
+        if (count == 0) throw new IOException("没有可保存的手表授权");
+        target.putShort(start, (short) count);
+    }
+
+    static S3DeviceList readAuthorized(ByteBuffer source) throws IOException {
+        List<Entry> restored = new ArrayList<>();
+        Set<String> addresses = new HashSet<>();
+        try {
+            int count = source.getShort() & 0xffff;
+            if (count == 0) throw new IOException();
+            for (int i = 0; i < count; i++) {
+                int length = source.get() & 255;
+                if (length == 0 || length > 48 || source.remaining() < length * 2 + 33) throw new IOException();
+                StringBuilder name = new StringBuilder(length);
+                for (int j = 0; j < length; j++) name.append(source.getChar());
+                StringBuilder mac = new StringBuilder(17);
+                for (int j = 0; j < 17; j++) mac.append((char) (source.get() & 255));
+                String address = mac.toString();
+                if (!S3.matcher(name).matches() || !address.equals(normalize(address))
+                        || !addresses.add(address)) throw new IOException();
+                byte[] key = new byte[16];
+                source.get(key);
+                restored.add(new Entry(address, name.toString(), key));
+            }
+            if (source.hasRemaining()) throw new IOException();
+            return new S3DeviceList(restored);
+        } catch (IOException | RuntimeException damaged) {
+            for (Entry entry : restored) entry.clear();
+            throw new IOException("本机手表授权已损坏，请清除后重新同步");
+        }
+    }
+
     static S3DeviceList parse(JSONObject response) throws IOException {
         if (response == null || (response.has("code") && !"0".equals(response.optString("code"))))
             throw new IOException("读取小米设备列表失败");
         JSONObject result = response.optJSONObject("result");
         if (result != null && result.has("list") && result.isNull("list"))
-            return new S3DeviceList(Collections.emptyList());
+            return empty();
         JSONArray rows = result == null ? null : result.optJSONArray("list");
         if (rows == null) throw new IOException("小米账号未返回设备列表");
 

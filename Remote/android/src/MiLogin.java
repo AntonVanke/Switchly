@@ -27,6 +27,7 @@ final class MiLogin {
     private final S3Installer owner;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable expiry = this::expire;
+    final S3Saved saved;
     private MiAccount current;
     private S3DeviceList devices;
     private AlertDialog dialog;
@@ -37,14 +38,36 @@ final class MiLogin {
     MiLogin(MainActivity app, S3Installer owner) {
         this.app = app;
         this.owner = owner;
+        this.saved = new S3Saved(app, owner);
     }
 
-    boolean running() { return task != null; }
-    boolean synced() { return devices != null; }
-    int count() { return synced() ? devices.entries().size() : 0; }
+    boolean running() { return task != null || saved.busy(); }
+    boolean synced() { return current != null && until != 0; }
+    int count() { return devices == null ? saved.count() : devices.entries().size(); }
     S3DeviceList watches() { return devices; }
 
+    void openPicker() {
+        if (running()) return;
+        if (devices != null) { owner.chooseWatches(); return; }
+        if (saved.count() == 0 && !saved.failed()) return;
+        saved.read(local -> {
+            devices = local;
+            selectOnReturn = true;
+            app.publishUpdate();
+            resume();
+        });
+    }
+
+    void releasePicker() {
+        if (devices != null && (saved.count() > 0 || !synced())) {
+            devices.close();
+            devices = null;
+            app.publishUpdate();
+        }
+    }
+
     void resume() {
+        saved.inspect();
         if (current != null && until != 0 && SystemClock.elapsedRealtime() >= until) expire();
         if (selectOnReturn && app.isResumedForInstall()) {
             selectOnReturn = false;
@@ -55,7 +78,7 @@ final class MiLogin {
     private void expire() {
         if (current == null) return;
         close();
-        owner.accountClosed("小米登录已过期，请重新登录");
+        owner.accountClosed(saved.count() > 0 ? "" : "请重新登录小米账号以同步设备");
     }
 
     void close() {
@@ -94,21 +117,35 @@ final class MiLogin {
                     account.approve(qr);
                     main.post(() -> { if (account == current) panel.syncing(); });
                 }
+                String accountId = account.owner();
                 S3DeviceList result = account.sync();
                 main.post(() -> {
                     if (account != current) { result.close(); return; }
                     panel.window.dismiss();
                     dialog = null;
                     task = null;
-                    if (devices != null) devices.close();
-                    devices = result;
-                    if (signIn) {
-                        until = SystemClock.elapsedRealtime() + LIFETIME;
-                        main.postDelayed(expiry, LIFETIME);
-                    }
-                    owner.update("");
-                    selectOnReturn = count() > 0;
-                    resume();
+                    saved.save(accountId, result, message -> {
+                        if (account != current) {
+                            result.close();
+                            app.publishUpdate();
+                            return;
+                        }
+                        if (!message.isEmpty()) {
+                            result.close();
+                            close();
+                            owner.accountClosed(message);
+                            return;
+                        }
+                        if (devices != null) devices.close();
+                        devices = result;
+                        if (signIn) {
+                            until = SystemClock.elapsedRealtime() + LIFETIME;
+                            main.postDelayed(expiry, LIFETIME);
+                        }
+                        owner.update("");
+                        selectOnReturn = count() > 0;
+                        resume();
+                    });
                 });
             } catch (MiAccount.Verification verification) {
                 main.post(() -> {
@@ -166,7 +203,7 @@ final class MiLogin {
             box.setPadding(dp(20), dp(12), dp(20), dp(4));
             help.setTextSize(15);
             help.setLineSpacing(dp(3), 1);
-            help.setText("在小米页面确认后，Switchly 会读取大陆区绑定设备列表，匹配 S3 和安装所需的密钥。仅在本机使用，开始安装或 15 分钟后清除登录。");
+            help.setText("在小米页面确认后，Switchly 会同步大陆区账号绑定的 S3，手表和设备密钥将加密保存在本机。下次可直接选择手表。");
             box.addView(help);
             image.setContentDescription("小米账号登录二维码");
             image.setVisibility(View.GONE);
@@ -200,7 +237,7 @@ final class MiLogin {
             spinner.setVisibility(View.GONE);
             image.setImageBitmap(bitmap);
             image.setVisibility(View.VISIBLE);
-            status.setText("在本机打开小米登录页，或用另一台设备扫码确认。完成后返回 Switchly。");
+            status.setText("在本机登录，或用另一台设备扫码确认。完成后返回 Switchly。");
             window.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
             window.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> app.browse(Uri.parse(qr.url)));
         }

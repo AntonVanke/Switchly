@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
-import {Bluetooth,Check,CloudSync,Download,FileDown,KeyRound,LogOut,QrCode,RefreshCw,Smartphone,Watch} from 'lucide-react'
+import {Bluetooth,Check,CloudSync,Download,FileDown,KeyRound,LogOut,QrCode,RefreshCw,Smartphone,Trash2,Watch} from 'lucide-react'
 import type {Thread,Phase} from './data'
 import {client} from './transport'
 import {Row,Sheet} from './ui'
@@ -15,7 +15,8 @@ const names={
 type DownloadState={phase:keyof typeof names,size:number,bytes:number}
 type Phone=Window&{switchlyUpdate?:string,switchlyAlerts?:boolean,switchlyDownload?:DownloadState,switchlyThread?:string,
   switchlyS3?:{enabled:boolean,ready:boolean,status:string,installed?:boolean|null,launching?:boolean},
-  switchlyInstaller?:{fitness:boolean,busy:boolean,installing:boolean,progress:number,result:string,synced:boolean,count:number}}
+  switchlyInstaller?:{fitness:boolean,busy:boolean,installing:boolean,progress:number,result:string,
+    synced:boolean,count:number,saved:boolean,storedCount:number,storageError:boolean}}
 const phone=window as Phone
 let channel:MessagePort|undefined
 const pendingAlerts=new Map<string,string>()
@@ -68,8 +69,13 @@ export function WatchInstall({paired=false,navigate=url=>location.assign(url)}:W
   const [open,setOpen]=useState(false)
   if(!androidApp||!installer||!s3)return null
   const canLaunch=paired&&s3.enabled&&s3.ready&&s3.installed
-  const {installing:active,busy,synced,count}=installer
-  const install=()=>navigate(synced?'switchly://s3/devices':'switchly://s3/login')
+  const {installing:active,busy,synced,count,saved,storedCount,storageError}=installer
+  const local=saved&&!storageError&&storedCount>0
+  const select=local||synced
+  const summary=local
+    ? count>storedCount?`已同步 ${count} 台设备 · 本机已保存 ${storedCount} 台`:`本机已保存 ${storedCount} 台手表 · 可离线安装`
+    : count>0?`已同步 ${count} 台设备`:''
+  const install=()=>navigate(select||storageError?'switchly://s3/devices':'switchly://s3/login')
   return <>
     {paired?<Row icon={Download} title={active?'查看安装进度':canLaunch?'管理手表应用':'安装到手表'} onClick={()=>setOpen(true)}/>:
       <button className="link scan" onClick={()=>setOpen(true)}><Watch/>{active?'查看安装进度':'安装到手表'}</button>}
@@ -81,25 +87,28 @@ export function WatchInstall({paired=false,navigate=url=>location.assign(url)}:W
         <h2>Switchly</h2>
         <span className="muted">内置手表版 v{installed}</span>
         {paired&&s3.enabled&&!active&&<div className={canLaunch?'s3Ready':'muted'} role="status">{s3.status}</div>}
-        {!active&&(synced?<div className="s3Devices" role="status">
-          {count>0?<span className="s3Ready"><Check/>已同步 {count} 台设备</span>:<span className="muted">未找到匹配的手表</span>}
-        </div>:<p className="blurb">登录小米账号，自动匹配已绑定的手表。<br/>授权仅用于本机的本次安装。</p>)}
+        {!active&&select&&<div className="s3Devices" role="status">
+          {summary?<span className="s3Ready"><Check/>{summary}</span>:<span className="muted">未找到匹配的手表</span>}
+        </div>}
+        {!active&&!select&&!storageError&&<p className="blurb">只需首次授权，今后可直接离线安装。<br/>设备密钥加密保存在本机。</p>}
+        {!active&&storageError&&<p className="s3StorageError" role="alert">无法读取本地手表记录。若重试仍失败，请移除本地手表后重新同步。</p>}
         {active&&<progress aria-label="安装包传输进度" max={100} value={installer.progress>=0?installer.progress:undefined}/>}
       </div>
       {installer.result&&<p className="s3Result" role="status">{installer.result}</p>}
       {active?<button className="secondary wide s3Action" onClick={()=>navigate('switchly://s3/cancel')}>停止连接</button>:<>
-        {canLaunch&&<button className="primary wide" onClick={()=>navigate('switchly://s3/launch')} disabled={s3.launching||busy}>
-          <Watch/>{s3.launching?'正在打开…':'在手表上打开'}
-        </button>}
-        <button className={(canLaunch?'secondary':'primary')+' wide s3Action'} onClick={install} disabled={busy||(synced&&!count)}>
-          {synced?<><Bluetooth/>选择手表并安装</>:<><QrCode/>登录小米账号并同步</>}
+        <button className="primary wide s3Action" onClick={install} disabled={busy||(synced&&!local&&!count)}>
+          {storageError?<><RefreshCw/>重新读取本地手表</>:select?<><Bluetooth/>选择手表并安装</>:<><QrCode/>登录小米账号并同步</>}
         </button>
-        {synced&&<Row icon={CloudSync} title="重新同步设备" disabled={busy} onClick={()=>navigate('switchly://s3/sync')}/>}
+        {canLaunch&&<Row icon={Watch} title={s3.launching?'正在打开…':'在手表上打开'} disabled={s3.launching||busy} onClick={()=>navigate('switchly://s3/launch')}/>}
+        {select&&<Row icon={CloudSync} title="重新同步设备" disabled={busy} onClick={()=>navigate('switchly://s3/sync')}/>}
         {paired&&!canLaunch&&<Row icon={RefreshCw} title={s3.enabled?'检查安装状态':'开启手表连接并检测'} disabled={busy} onClick={()=>navigate('switchly://s3/retry')}/>}
         {installer.fitness&&<Row icon={Smartphone} title="打开小米运动健康" disabled={busy} onClick={()=>navigate('switchly://s3/fitness')}/>}
-        <Row icon={KeyRound} title="使用设备密钥安装" disabled={busy} onClick={()=>navigate('switchly://s3/install')}/>
-        <Row icon={FileDown} title="保存 RPK 到手机" disabled={busy} onClick={()=>navigate('switchly://s3/save')}/>
-        {synced&&<Row icon={LogOut} title="退出小米账号" disabled={busy} onClick={()=>navigate('switchly://s3/logout')}/>}
+        {synced&&<Row icon={LogOut} title="退出小米账号" desc={local?'保留本机已保存的手表':undefined} disabled={busy} onClick={()=>navigate('switchly://s3/logout')}/>}
+        {(saved||storageError)&&<Row icon={Trash2} title="移除本地手表" disabled={busy} onClick={()=>navigate('switchly://s3/forget')}/>}
+        <div className="s3Extras">
+          <Row icon={KeyRound} title="使用设备密钥安装" disabled={busy} onClick={()=>navigate('switchly://s3/install')}/>
+          <Row icon={FileDown} title="保存 RPK 到手机" disabled={busy} onClick={()=>navigate('switchly://s3/save')}/>
+        </div>
       </>}
     </Sheet>}
   </>

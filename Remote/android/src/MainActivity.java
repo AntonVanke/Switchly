@@ -169,6 +169,7 @@ public final class MainActivity extends Activity {
         updateBars(null);
         page.setWebViewClient(new LocalPage(this, relay));
         page.loadUrl("https://" + relay + "/" + fragment);
+        if (resumed) installer.resume();
     }
 
     void forget() {
@@ -257,6 +258,7 @@ public final class MainActivity extends Activity {
             case "/sync": installer.login(true); break;
             case "/devices": installer.devices(); break;
             case "/logout": installer.logout(); break;
+            case "/forget": installer.forgetWatches(); break;
             case "/install": installer.install(); break;
             case "/cancel": installer.cancel(); break;
             case "/save": installer.save(); break;

@@ -352,8 +352,13 @@ dialog.zoomImage[open]{position:fixed;inset:0;width:100%;height:100%;max-width:n
 .s3Ready{color:var(--jade);font-weight:550}
 .s3Devices{margin-top:9px;font-variant-numeric:tabular-nums}
 .s3Devices .s3Ready{display:inline-flex;align-items:center;gap:5px;--is:15px;background:var(--mint);border-radius:16px;padding:3px 12px}
+.s3StorageError{margin:10px auto 0;color:var(--amber);text-wrap:balance}
 .s3Action{margin:6px 0 10px}
 .s3Result{background:var(--soft);padding:10px 12px;margin:0 0 12px;border-radius:12px;font-size:13px;text-align:left;overflow-wrap:anywhere}
+.s3Extras{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,136px),1fr));gap:8px;margin-top:10px}
+.s3Extras .cardrow{background:var(--soft);border:0;border-radius:12px;min-height:44px;gap:6px;padding:8px 6px;justify-content:center;font-size:13px;--is:16px}
+.s3Extras .grow{flex:initial;text-align:center}
+.s3Extras .cardrow>svg:last-child{display:none}
 @media(max-height:720px){
   .s3Badge{width:56px;height:56px;margin-bottom:10px}
   .s3Badge svg{width:54px;height:54px}

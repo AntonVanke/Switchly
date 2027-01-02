@@ -61,6 +61,8 @@ final class S3Installer {
     String state() {
         return "{fitness:" + (fitness != null) + ",busy:" + (busy || installing() || mi.running())
                 + ",synced:" + mi.synced() + ",count:" + mi.count()
+                + ",saved:" + (mi.saved.count() > 0) + ",storedCount:" + mi.saved.count()
+                + ",storageError:" + mi.saved.failed()
                 + ",installing:" + installing() + ",progress:" + progress
                 + ",result:" + JSONObject.quote(result) + "}";
     }
@@ -78,8 +80,22 @@ final class S3Installer {
     }
 
     void logout() {
+        if (mi.running() || installing()) return;
         mi.close();
-        accountClosed("已退出本次小米登录");
+        accountClosed(mi.saved.count() > 0 ? "已退出小米账号，本机手表仍可使用" : "已退出小米账号");
+    }
+
+    void forgetWatches() {
+        if (busy || installing() || mi.running() || awaitingPermission
+                || (prompt != null && prompt.isShowing())) return;
+        prompt = new AlertDialog.Builder(app).setTitle("移除本地手表？")
+                .setMessage("将删除本机保存的所有手表和设备密钥，并退出本次小米登录。手表与小米运动健康的绑定会保留。")
+                .setPositiveButton("移除", (d, i) -> {
+                    mi.close();
+                    choosingCloud = false;
+                    mi.saved.clear();
+                })
+                .setNegativeButton("取消", null).show();
     }
 
     void accountClosed(String status) {
@@ -92,13 +108,17 @@ final class S3Installer {
     }
 
     void devices() {
-        if (mi.synced() && mi.count() > 0) choose(true);
+        if (!busy && !installing() && !awaitingPermission && (prompt == null || !prompt.isShowing()))
+            mi.openPicker();
     }
+
+    void chooseWatches() { choose(true); }
 
     void install() { choose(false); }
 
     private void choose(boolean cloud) {
         if (busy || installing() || mi.running() || awaitingPermission || (prompt != null && prompt.isShowing())) return;
+        if (!cloud) mi.releasePicker();
         choosingCloud = cloud;
         if (Build.VERSION.SDK_INT >= 31 && app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -109,7 +129,7 @@ final class S3Installer {
         try {
             BluetoothManager manager = app.getSystemService(BluetoothManager.class);
             BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
-            if (adapter == null) { update("这台手机不支持蓝牙"); return; }
+            if (adapter == null) { mi.releasePicker(); update("这台手机不支持蓝牙"); return; }
             if (!adapter.isEnabled()) { settings("请先打开手机蓝牙"); return; }
             if (cloud) { chooseSynced(adapter); return; }
             ArrayList<BluetoothDevice> devices = new ArrayList<>();
@@ -169,6 +189,7 @@ final class S3Installer {
                     S3DeviceList.Entry watch = entries.get(i);
                     BluetoothDevice device = paired.get(watch.address);
                     if (!watch.authorized()) {
+                        mi.releasePicker();
                         update("小米账号未提供这块表的安装授权，请核对绑定账号并重新同步");
                     } else if (device == null) {
                         settings("这块手表尚未在本机配对。请先在小米运动健康确认绑定，在蓝牙设置中检查配对。");
@@ -176,7 +197,8 @@ final class S3Installer {
                         confirmWatch(list, watch, device);
                     }
                 })
-                .setNegativeButton("取消", null).show();
+                .setNegativeButton("取消", (d, i) -> mi.releasePicker())
+                .setOnCancelListener(d -> mi.releasePicker()).show();
     }
 
     private void confirmWatch(S3DeviceList list, S3DeviceList.Entry watch, BluetoothDevice device) {
@@ -188,6 +210,7 @@ final class S3Installer {
                     if (mi.watches() != list) return;
                     try {
                         if (!watch.address.equals(device.getAddress()) || device.getBondState() != BluetoothDevice.BOND_BONDED) {
+                            mi.releasePicker();
                             update("蓝牙配对已变化，请重新选择手表");
                             return;
                         }
@@ -196,7 +219,8 @@ final class S3Installer {
                     if (key == null) { update("请重新同步手表"); return; }
                     start(device, key);
                 })
-                .setNegativeButton("取消", null).show();
+                .setNegativeButton("取消", (d, i) -> mi.releasePicker())
+                .setOnCancelListener(d -> mi.releasePicker()).show();
     }
 
     private void bluetoothSettings() {
@@ -205,6 +229,7 @@ final class S3Installer {
     }
 
     private void settings(String message) {
+        mi.releasePicker();
         prompt = new AlertDialog.Builder(app).setTitle("连接手表").setMessage(message)
                 .setPositiveButton("蓝牙设置", (d, i) -> bluetoothSettings())
                 .setNegativeButton("取消", null).show();
@@ -218,6 +243,7 @@ final class S3Installer {
             if (choosingCloud) devices(); else install();
             return;
         }
+        mi.releasePicker();
         prompt = new AlertDialog.Builder(app).setTitle("需要附近设备权限")
                 .setMessage("允许后，Switchly 才能连接已配对的手表。")
                 .setPositiveButton("打开设置", (d, i) -> app.showPermissions())
@@ -303,6 +329,7 @@ final class S3Installer {
     }
 
     void close() {
+        mi.saved.detach();
         mi.close();
         choosingCloud = false;
         awaitingPermission = false;

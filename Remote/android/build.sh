@@ -95,9 +95,9 @@ for source in src/*.java; do
 done
 javac --release 11 -encoding UTF-8 -cp "$platform:$tools/zxing.jar:$tmp/xms.jar:$tmp/s3.jar" \
     -d "$tmp/classes" "${sources[@]}" "$tmp/BuildInfo.java"
-javac --release 11 -encoding UTF-8 -cp "$tmp/classes:$tools/json-20250517.jar:$tools/bcprov-1.87.jar:$tmp/s3.jar" -d "$tmp/tests" tests/*.java
-for test in PairingTest AndroidReleaseTest S3FramesTest S3LinkTest S3TransferTest S3DeviceListTest MiAccountTest; do
-    java -ea -cp "$tmp/classes:$tmp/s3.jar:$tmp/tests:$tools/json-20250517.jar" "com.antonvanke.switchly.$test"
+javac --release 11 -encoding UTF-8 -cp "$tmp/classes:$tools/json-20250517.jar:$tools/bcprov-1.87.jar:$tmp/s3.jar:$platform" -d "$tmp/tests" tests/*.java
+for test in PairingTest AndroidReleaseTest S3FramesTest S3LinkTest S3TransferTest S3DeviceListTest MiAccountTest S3VaultTest; do
+    java -ea -cp "$tmp/classes:$tmp/s3.jar:$tmp/tests:$tools/json-20250517.jar:$platform" "com.antonvanke.switchly.$test"
 done
 java -ea -cp "$tmp/classes:$tmp/tests:$tmp/s3.jar" \
     com.antonvanke.switchly.S3SessionTest "$tmp/assets/watch/Switchly-S3.rpk" "$code"

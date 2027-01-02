@@ -1,6 +1,7 @@
 package com.antonvanke.switchly;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
 import org.json.JSONArray;
@@ -157,6 +158,37 @@ public final class S3DeviceListTest {
         }
     }
 
+    private static void snapshots() throws IOException {
+        ByteBuffer bytes = ByteBuffer.allocate(512);
+        try (S3DeviceList source = list(row(MAC, NAME, "xmws3", 1),
+                row("02:19:11:22:33:44", NAME, "xmws3", -1),
+                row("02:12:AA:BB:CC:DD", "通勤表", "M2313W1", 2))) {
+            source.writeAuthorized(bytes);
+            bytes.flip();
+            int size = bytes.remaining();
+            try (S3DeviceList copy = S3DeviceList.readAuthorized(bytes.duplicate())) {
+                assert copy.entries().size() == 2 && copy.entries().get(0).address.equals(MAC);
+                assert copy.entries().get(1).address.equals("02:12:AA:BB:CC:DD");
+                byte[] owned = copy.entries().get(1).takeKey();
+                try {
+                    assert owned.length == 16;
+                    for (byte b : owned) assert b == 0x22;
+                    assert source.entries().get(2).authorized();
+                } finally {
+                    Arrays.fill(owned, (byte) 0);
+                }
+            }
+            for (int length : new int[]{0, 1, size - 1, size + 1}) {
+                try (S3DeviceList copy = S3DeviceList.readAuthorized(bytes.duplicate().limit(length))) {
+                    throw new AssertionError(copy.entries().size());
+                } catch (IOException expected) {}
+            }
+            assert source.entries().get(0).authorized();
+        } finally {
+            Arrays.fill(bytes.array(), (byte) 0);
+        }
+    }
+
     public static void main(String[] args) throws IOException {
         if (!S3DeviceListTest.class.desiredAssertionStatus()) throw new AssertionError("Enable -ea");
         identification();
@@ -164,6 +196,7 @@ public final class S3DeviceListTest {
         duplicates();
         lifecycle();
         invalidResponses();
+        snapshots();
         System.out.println("S3DeviceList tests passed");
     }
 }

@@ -65,7 +65,8 @@ async function exercise({h,createRoot,client,WatchHandoff,AccountPage,WatchInsta
   await new Promise(done=>setTimeout(done,100))
   if(replies.length||reads!==before)throw Error('Disabled bridge still responding')
   channel.port1.close()
-  window.switchlyInstaller={fitness:true,busy:false,installing:false,progress:-1,result:'',synced:false,count:0}
+  window.switchlyInstaller={fitness:true,busy:false,installing:false,progress:-1,result:'',
+    synced:false,count:0,saved:false,storedCount:0,storageError:false}
   const find=text=>[...document.querySelectorAll('button')].find(b=>b.textContent.includes(text))
   const change=values=>{
     window.switchlyInstaller={...window.switchlyInstaller,...values}
@@ -79,15 +80,15 @@ async function exercise({h,createRoot,client,WatchHandoff,AccountPage,WatchInsta
     button.click()
     if(actions.length!==1||actions.pop()!=='switchly://s3/'+path)throw Error('Wrong S3 action '+path)
   }
-  const login='登录小米账号并同步',devices='选择手表并安装',sync='重新同步设备',logout='退出小米账号'
+  const login='登录小米账号并同步',devices='选择手表并安装',sync='重新同步设备',logout='退出小米账号',forget='移除本地手表'
   const primary=()=>document.querySelector('dialog[open] .primary')?.textContent
   showInstaller(true)
   await wait(()=>find('安装到手表'),'installer missing while disabled')
   find('安装到手表').click()
   await wait(()=>primary()===login,'Xiaomi login not primary')
   const copy=document.querySelector('.s3Install').textContent
-  if(!copy.includes('v0.37.0')||!copy.includes('自动匹配')||!copy.includes('本机')||!copy.includes('本次')||
-    /AuthKey|密钥|AstroBox/.test(copy)||find(devices)||find(sync)||find(logout))throw Error('Incorrect sign-in state')
+  if(!copy.includes('v0.38.0')||!copy.includes('首次授权')||!copy.includes('加密保存在本机')||!copy.includes('离线安装')||
+    /AuthKey|本次安装|AstroBox/.test(copy)||[devices,sync,logout,forget].some(find))throw Error('Incorrect sign-in state')
   click('使用设备密钥安装','install')
   click('保存 RPK','save')
   click('打开小米运动健康','fitness')
@@ -103,10 +104,22 @@ async function exercise({h,createRoot,client,WatchHandoff,AccountPage,WatchInsta
   click(sync,'sync')
   change({count:2})
   await wait(()=>primary()===devices&&document.body.textContent.includes('已同步 2 台设备'),'device count')
+  if(find(forget)||document.body.textContent.includes('已保存'))throw Error('Unsaved devices marked as stored')
+  change({saved:true,storedCount:1})
+  await wait(()=>document.body.textContent.includes('已同步 2 台设备')&&document.body.textContent.includes('本机已保存 1 台'),'local subset')
+  change({storedCount:2})
+  await wait(()=>find(forget)&&document.body.textContent.includes('本机已保存 2 台手表'),'stored device count')
+  const sheet=document.querySelector('dialog[open]')
+  sheet.style.width='320px'
+  sheet.style.maxHeight='360px'
+  sheet.scrollTop=sheet.scrollHeight
+  if(!sheet.scrollTop||sheet.scrollWidth>sheet.clientWidth||
+    find('保存 RPK').getBoundingClientRect().bottom>sheet.getBoundingClientRect().bottom+1)throw Error('Small screen install sheet overflow')
+  sheet.scrollTop=0
   click(devices,'devices')
   change({installing:true,busy:true,progress:58,result:'正在传输安装包'})
   await wait(()=>document.querySelector('.s3Install progress')?.value===58&&find('停止连接'),'transfer or cancellation missing')
-  if([devices,login,sync,logout,'保存 RPK','使用设备密钥安装'].some(find))throw Error('Duplicate actions during transmission')
+  if([devices,login,sync,logout,forget,'保存 RPK','使用设备密钥安装'].some(find))throw Error('Duplicate actions during transmission')
   click('停止连接','cancel')
   change({installing:false,busy:false,result:'安装已取消'})
   await wait(()=>find(devices)&&document.body.textContent.includes('安装已取消'),'cancelled transfer')
@@ -120,23 +133,55 @@ async function exercise({h,createRoot,client,WatchHandoff,AccountPage,WatchInsta
   click('检查安装状态','retry')
   window.switchlyS3={enabled:true,ready:true,installed:true}
   change()
-  await wait(()=>primary()==='在手表上打开'&&find(devices),'installed state')
+  await wait(()=>primary()===devices&&find('在手表上打开'),'installed state')
   click('在手表上打开','launch')
   click(logout,'logout')
-  change({synced:false,count:0,fitness:false,result:''})
-  await wait(()=>find(login)&&!find(devices)&&!find(sync)&&!find(logout),'logout state')
-  if(find('打开小米运动健康')||document.querySelector('.s3Devices'))throw Error('Stale device details')
+  change({synced:false,fitness:false,result:''})
+  await wait(()=>primary()===devices&&find(sync)&&find(forget)&&!find(logout),'logout keeps local devices')
+  if(find(login)||find('打开小米运动健康')||!document.body.textContent.includes('可离线安装'))throw Error('Unexpected login after logout')
+  click(devices,'devices')
+  root.render(null)
+  await wait(()=>!find(devices),'close installer')
   showInstaller(false)
-  await wait(()=>primary()===login&&!find('在手表上打开'),'install before Mac pairing')
+  await wait(()=>find('安装到手表'),'open after restarting without Mac')
+  find('安装到手表').click()
+  await wait(()=>primary()===devices&&!find('在手表上打开')&&!find(login),'offline install before Mac pairing')
+  click(devices,'devices')
+  click(sync,'sync')
+  click(forget,'forget')
+  if(!find(devices)||find(login))throw Error('Removal before native confirmation')
+  change({count:0,saved:false,storedCount:0})
+  await wait(()=>primary()===login&&![devices,sync,logout,forget].some(find),'removed local devices')
+  change({storageError:true})
+  await wait(()=>primary()==='重新读取本地手表'&&find(forget)&&document.querySelector('.s3StorageError'),'unreadable local devices')
+  if(find(devices)||find(logout)||document.body.textContent.includes('可离线安装'))throw Error('Invalid records treated as usable')
+  click('重新读取本地手表','devices')
+  click(forget,'forget')
+  change({storageError:false})
+  await wait(()=>!find(forget)&&!document.querySelector('.s3StorageError'),'recovered from storage error')
   click(login,'login')
+  change({synced:true,count:1,saved:true,storedCount:1})
+  await wait(()=>primary()===devices&&find(logout)&&find(forget),'signed in with local devices')
+  click(devices,'devices')
+  click(forget,'forget')
+  change({synced:false,count:0,saved:false,storedCount:0})
+  await wait(()=>primary()===login&&!find(forget)&&!find(logout),'removal closes current session')
+  click(login,'login')
+  change({synced:true,count:1})
+  await wait(()=>find(logout)&&!find(forget),'session without local devices')
+  click(logout,'logout')
+  change({synced:false,count:0})
+  await wait(()=>primary()===login&&!find(sync)&&!find(logout),'sign out without local devices')
   root.unmount()
 }
 
 await runWebFixture(process.argv[2],'xiaomi-phone',[
   "import {createElement as h} from 'react'",
   "import {createRoot} from 'react-dom/client'",
-  "Object.defineProperty(navigator,'userAgent',{value:'SwitchlyAndroid/0.37.0'})",
+  "import styles from './mobile.css?inline'",
+  "document.head.appendChild(Object.assign(document.createElement('style'),{textContent:styles}))",
+  "Object.defineProperty(navigator,'userAgent',{value:'SwitchlyAndroid/0.38.0'})",
   "window.check=Promise.all([import('./transport'),import('./WatchHandoff'),import('./Accounts'),import('./Android')])",
   ".then(([{client},{WatchHandoff},{AccountPage},{WatchInstall}])=>("+exercise.toString()+")({h,createRoot,client,WatchHandoff,AccountPage,WatchInstall}))"
 ].join('\n'))
-console.log('S3 WebView handoff, account confirmation, native Xiaomi actions and watch installation states passed')
+console.log('S3 WebView handoff, Xiaomi sync, offline installation, local removal and recovery states passed')

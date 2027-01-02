@@ -68,7 +68,7 @@ public final class MiAccountTest {
         return new JSONObject().put("code", 0).put("result", result);
     }
 
-    private enum Case { ALLOW, HEADER, DENY, EXPIRED, TIMEOUT, PENDING, NO_TOKEN, HTTP_ERROR, DEVICE_ERROR, INVALID }
+    private enum Case { LOGIN_FAILED, ALLOW, HEADER, DENY, EXPIRED, TIMEOUT, PENDING, NO_TOKEN, HTTP_ERROR, DEVICE_ERROR, INVALID }
 
     private static final class Fake implements MiAccount.Transport {
         final Case scenario;
@@ -97,7 +97,7 @@ public final class MiAccountTest {
                     assert url.startsWith(BEGIN);
                     Map<String,String> query = params(url.substring(BEGIN.length()));
                     assert "miothealth".equals(query.get("sid"));
-                    assert "true".equals(query.get("_json"));
+                    assert !query.containsKey("_json") : "Browser sign-in must not redirect to a JSON response";
                     assert cookie.startsWith("deviceId=") && !cookie.contains("userId=");
                     device = cookie;
                     return json(new JSONObject().put("code", 0).put("loginUrl", LOGIN)
@@ -114,6 +114,7 @@ public final class MiAccountTest {
                         }
                     }
                     if (scenario == Case.TIMEOUT) throw new SocketTimeoutException();
+                    if (scenario == Case.LOGIN_FAILED) return json(new JSONObject().put("code", 70016).put("description", PRIVATE));
                     if (scenario == Case.DENY) return json(new JSONObject().put("code", 21317).put("desc", PRIVATE));
                     if (scenario == Case.HEADER) {
                         String body = new JSONObject().put("code", 0).put("location", STS).toString();
@@ -242,6 +243,16 @@ public final class MiAccountTest {
     }
 
     public static void main(String[] args) throws Exception {
+        try (MiAccount account = new MiAccount(new Fake(Case.LOGIN_FAILED))) {
+            try {
+                account.approve(account.begin());
+                throw new AssertionError("login denied");
+            } catch (IOException error) {
+                assert error.getMessage().contains("70016") && !error.getMessage().contains(PRIVATE);
+            }
+            rejected(() -> account.owner());
+            rejected(() -> account.sync());
+        }
         String first = approved(Case.ALLOW);
         separateChallenges();
         cancelled();

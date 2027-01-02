@@ -42,7 +42,9 @@ Android 在回到前台时每隔 12 小时检查一次。也可在配对页或�
 
 ## Xiaomi Watch S3 蓝牙版
 
-从 0.37.0 起，Android 版可登录小米账号同步大陆区手表。打开「设置 → 设备 → 安装到手表 → 登录小米账号并同步」，在小米页面确认后返回，选择已配对的 S3。小米服务返回设备授权时，Switchly 会自动使用 AuthKey 直装内置手表包，无需另装 AstroBox。这项实验性功能尚未在真实账号和国行蓝牙版 HyperOS 2.0 实机上验证。安装后恢复小米运动健康连接，手机 Switchly 与 Mac 配对后，在手机「设置 → 设备」中开启「Xiaomi Watch S3」，按提示授权并打开表端 Switchly。左右滑动查看任务、剩余额度和生成速度。表上可逐题选择、修改和核对回执，切换账号由手机确认。[安装与连接](Remote/xiaomi/README.md) · [查看圆屏设计稿](docs/watch-s3/overview.png)
+Android 版内置手表安装包。首次在「设置 → 设备 → 安装到手表」登录绑定 S3 的大陆区小米账号。自 0.38.0 起，小米服务返回有效授权后，Switchly 会在手机上加密保存手表和 AuthKey。以后点「选择手表并安装」即可通过蓝牙离线安装，无需再次登录或另装 AstroBox。真实账号与国行蓝牙版 HyperOS 2.0 的完整流程仍待验证。
+
+安装后恢复小米运动健康连接，手机 Switchly 与 Mac 配对后，在手机「设置 → 设备」中开启「Xiaomi Watch S3」，按提示授权并打开表端 Switchly。左右滑动查看任务、剩余额度和生成速度。表上可逐题选择、修改和核对回执，切换账号由手机确认。[安装与连接](Remote/xiaomi/README.md) · [查看圆屏设计稿](docs/watch-s3/overview.png)
 
 ## Android 手表独立连接
 

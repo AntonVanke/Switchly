@@ -24,7 +24,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 // Short-lived, mainland China Mi Fitness session. No password or refresh credential is needed.
 final class MiAccount implements Closeable {
-    private static final String START = "https://account.xiaomi.com/longPolling/loginUrl?sid=miothealth&_json=true";
+    // The response format flag also affects the browser redirect. Use Xiaomi's HTML sign-in page.
+    private static final String START = "https://account.xiaomi.com/longPolling/loginUrl?sid=miothealth";
     private static final String PATH = "/app/v1/source/get_source_list";
     private static final String LIST = "https://hlth.io.mi.com" + PATH;
     private static final String QUERY = "{\"page_size\":50,\"status\":1}";
@@ -84,6 +85,7 @@ final class MiAccount implements Closeable {
     private Challenge pending;
     private byte[] secret;
     private char[] credentials;
+    private String owner;
 
     MiAccount(Transport http) {
         this.http = http;
@@ -134,6 +136,8 @@ final class MiAccount implements Closeable {
     private static JSONObject accountResponse(Response reply) throws IOException {
         if (reply.status != 200) throw new IOException("小米登录服务暂时不可用");
         JSONObject data = json(reply.body);
+        if (data.optInt("code", -1) == 70016)
+            throw new IOException("小米账号验证失败（70016），请重新登录或用另一台设备扫码");
         if (data.optInt("securityStatus", 0) != 0) {
             String url = field(data, "notificationUrl");
             if (url.startsWith("/") && !url.startsWith("//")) url = "https://account.xiaomi.com" + url;
@@ -201,7 +205,14 @@ final class MiAccount implements Closeable {
             active();
             secret = decode(seed);
             credentials = session.toCharArray();
+            owner = base64(hash("SHA-256").digest(("Switchly-S3/CN/" + uid).getBytes(UTF_8)));
         }
+    }
+
+    synchronized String owner() throws IOException {
+        active();
+        if (owner == null) throw new Expired();
+        return owner;
     }
 
     private static MessageDigest hash(String name) throws IOException {
@@ -291,6 +302,7 @@ final class MiAccount implements Closeable {
         if (credentials != null) Arrays.fill(credentials, '\0');
         secret = null;
         credentials = null;
+        owner = null;
         http.cancel();
     }
 }
