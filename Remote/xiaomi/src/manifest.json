@@ -1,8 +1,8 @@
 {
   "package": "com.antonvanke.switchly",
   "name": "Switchly",
-  "versionName": "0.35.1",
-  "versionCode": 70,
+  "versionName": "0.36.0",
+  "versionCode": 71,
   "minAPILevel": 1,
   "minPlatformVersion": 1000,
   "icon": "/common/icon.png",

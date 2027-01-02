@@ -1,54 +1,55 @@
 package com.antonvanke.switchly;
 
-import android.app.Activity;
+import android.Manifest;
+import android.app.AlertDialog;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
 import android.content.ActivityNotFoundException;
-import android.content.ClipData;
-import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
-import java.io.File;
+import android.os.Build;
+import android.provider.Settings;
+import android.text.InputType;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Locale;
 import org.json.JSONObject;
 
 final class S3Installer {
-    static final int SAVE = 19;
+    static final int SAVE = 19, CONNECT = 42;
     static final String NAME = "Switchly-S3.rpk";
-    static final String MIME = "application/zip";
-    static final Uri URI = Uri.parse("content://com.antonvanke.switchly.update/watch/" + BuildInfo.VERSION + "/" + NAME);
-    private static final String ASSET = "watch/" + NAME;
-    private static final String ASTROBOX = "moe.astralsight.astrobox";
-
+    static final String ASSET = "watch/" + NAME;
     private final MainActivity app;
-    private boolean canSend, busy;
     private Intent fitness;
+    private AlertDialog prompt;
+    private S3Bluetooth job;
+    private boolean busy;
+    private int progress = -1;
     private String result = "";
 
     S3Installer(MainActivity app) { this.app = app; }
 
-    static File file(Context app) {
-        return new File(app.getCacheDir(), "s3-" + BuildInfo.VERSION + ".rpk");
-    }
-
-    private Intent installIntent() {
-        Intent send = new Intent(Intent.ACTION_SEND).setPackage(ASTROBOX).setType(MIME)
-                .putExtra(Intent.EXTRA_STREAM, URI).putExtra(Intent.EXTRA_TITLE, NAME)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        send.setClipData(ClipData.newRawUri(NAME, URI));
-        return send;
-    }
-
     void refresh() {
-        canSend = installIntent().resolveActivity(app.getPackageManager()) != null;
         fitness = app.getPackageManager().getLaunchIntentForPackage("com.mi.health");
         if (fitness == null) fitness = app.getPackageManager().getLaunchIntentForPackage("com.xiaomi.wearable");
     }
 
+    boolean installing() { return job != null; }
+
     String state() {
-        return "{astrobox:" + canSend + ",fitness:" + (fitness != null) + ",busy:" + busy
+        return "{fitness:" + (fitness != null) + ",busy:" + (busy || installing())
+                + ",installing:" + installing() + ",progress:" + progress
                 + ",result:" + JSONObject.quote(result) + "}";
     }
 
@@ -58,47 +59,145 @@ final class S3Installer {
     }
 
     void install() {
-        if (busy) return;
-        refresh();
-        if (!canSend) {
-            update("请先安装或更新 AstroBox");
+        if (busy || installing() || (prompt != null && prompt.isShowing())) return;
+        if (Build.VERSION.SDK_INT >= 31 && app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) {
+            app.requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, CONNECT);
             return;
         }
-        busy = true;
-        update("正在准备手表安装包");
-        File target = file(app);
-        new Thread(() -> {
-            try (InputStream input = app.getAssets().open(ASSET)) {
-                File temp = File.createTempFile("s3-", ".tmp", app.getCacheDir());
-                try {
-                    Files.copy(input, temp.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                    Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE);
-                } finally { temp.delete(); }
-                app.runOnUiThread(() -> {
-                    busy = false;
-                    if (app.isDestroyed() || app.isFinishing()) return;
-                    if (!app.hasWindowFocus()) {
-                        update("请回到 Switchly 再点一次安装");
-                        return;
-                    }
-                    try {
-                        app.startActivity(installIntent());
-                        update("请在 AstroBox 查看安装结果。完成后连回小米运动健康。");
-                    } catch (ActivityNotFoundException | SecurityException error) {
-                        refresh();
-                        update("无法打开 AstroBox，请保存安装包后手动导入");
-                    }
-                });
-            } catch (IOException error) {
-                app.runOnUiThread(() -> {
-                    busy = false;
-                    update("无法读取手表安装包，请重试");
-                });
+        try {
+            BluetoothManager manager = app.getSystemService(BluetoothManager.class);
+            BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+            if (adapter == null) { update("这台手机不支持蓝牙"); return; }
+            if (!adapter.isEnabled()) { settings("请先打开手机蓝牙"); return; }
+            ArrayList<BluetoothDevice> devices = new ArrayList<>();
+            ArrayList<String> names = new ArrayList<>();
+            for (BluetoothDevice device : adapter.getBondedDevices()) {
+                if (device.getType() == BluetoothDevice.DEVICE_TYPE_LE) continue;
+                String name = device.getName();
+                if (name == null || name.isEmpty()) name = "蓝牙设备";
+                String address = device.getAddress();
+                int pos = name.toLowerCase(Locale.ROOT).contains("s3") ? 0 : devices.size();
+                devices.add(pos, device);
+                names.add(pos, name + "  ·  " + address.substring(address.length() - 5));
             }
-        }, "Switchly-S3-install").start();
+            if (devices.isEmpty()) { settings("没有已配对的经典蓝牙设备。请确认手表已与本机配对，保留小米运动健康绑定。"); return; }
+            prompt = new AlertDialog.Builder(app).setTitle("选择已配对的 Xiaomi Watch S3")
+                    .setItems(names.toArray(new String[0]), (d, i) -> authorize(devices.get(i), names.get(i)))
+                    .setNeutralButton("蓝牙设置", (d, i) -> bluetoothSettings())
+                    .setNegativeButton("取消", null).show();
+        } catch (SecurityException denied) {
+            permissionResult(false);
+        }
+    }
+
+    private void bluetoothSettings() {
+        try { app.startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); }
+        catch (ActivityNotFoundException e) { update("请打开手机蓝牙设置"); }
+    }
+
+    private void settings(String message) {
+        prompt = new AlertDialog.Builder(app).setTitle("连接手表").setMessage(message)
+                .setPositiveButton("蓝牙设置", (d, i) -> bluetoothSettings())
+                .setNegativeButton("取消", null).show();
+    }
+
+    void permissionResult(boolean granted) {
+        if (granted) { install(); return; }
+        prompt = new AlertDialog.Builder(app).setTitle("需要附近设备权限")
+                .setMessage("允许后，Switchly 才能连接已配对的手表。")
+                .setPositiveButton("打开设置", (d, i) -> app.showPermissions())
+                .setNegativeButton("取消", null).show();
+    }
+
+    private void authorize(BluetoothDevice device, String name) {
+        EditText field = new EditText(app);
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        field.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_DONE);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        field.setSaveEnabled(false);
+        field.setHint("AuthKey · 32 位十六进制");
+        FrameLayout content = new FrameLayout(app);
+        int inset = Math.round(app.getResources().getDisplayMetrics().density * 22);
+        content.setPadding(inset, inset / 2, inset, 0);
+        content.addView(field, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        AlertDialog dialog = new AlertDialog.Builder(app).setTitle(name)
+                .setMessage("请输入这块手表的设备授权密钥，仅用于本次连接。请先同步数据，暂时断开小米运动健康的连接，保留绑定。")
+                .setView(content).setPositiveButton("开始安装", null).setNegativeButton("取消", null).create();
+        prompt = dialog;
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.setOnDismissListener(d -> {
+            field.getText().clear();
+            if (prompt == dialog) prompt = null;
+        });
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            byte[] key = S3Auth.parseKey(field.getText());
+            if (key == null) { field.setError("请输入这块手表的 32 位 AuthKey"); return; }
+            field.getText().clear();
+            field.clearFocus();
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+            dialog.setCancelable(false);
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+            // Finish the secure keyboard session before returning to the progress sheet.
+            boolean hiding = app.getSystemService(InputMethodManager.class)
+                    .hideSoftInputFromWindow(field.getWindowToken(), 0);
+            app.getWindow().getDecorView().postDelayed(() -> {
+                if (!dialog.isShowing() || app.isDestroyed() || app.isFinishing()) {
+                    Arrays.fill(key, (byte)0);
+                    return;
+                }
+                dialog.dismiss();
+                start(device, key);
+            }, hiding ? 300 : 0);
+        });
+        field.setOnEditorActionListener((v, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_DONE) return false;
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            return true;
+        });
+    }
+
+    private void start(BluetoothDevice device, byte[] key) {
+        job = new S3Bluetooth(app, this, device, key);
+        app.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        app.installingS3(true);
+        update("正在连接手表…");
+        job.start();
+    }
+
+    void report(S3Bluetooth source, int percent, String message, boolean done) {
+        if (job != source) return;
+        if (done) {
+            job = null;
+            app.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            app.installingS3(false);
+        }
+        progress = percent;
+        update(message);
+    }
+
+    void cancel() {
+        if (job == null) return;
+        S3Bluetooth current = job;
+        current.cancel();
+        report(current, -1, current.sent ? "已停止等待，请在手表上查看安装结果" : "已取消本次连接", true);
+    }
+
+    void close() {
+        if (prompt != null) { prompt.dismiss(); prompt = null; }
+        if (job != null) {
+            job.cancel();
+            app.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            job = null;
+            progress = -1;
+            result = "";
+        }
     }
 
     void save() {
+        if (busy || installing()) return;
         Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, NAME);
         try { app.startActivityForResult(picker, SAVE); }
@@ -120,7 +219,7 @@ final class S3Installer {
                 app.runOnUiThread(() -> { busy = false; update("保存失败，请重新选择位置"); });
                 return;
             }
-            app.runOnUiThread(() -> { busy = false; update("已保存 " + NAME + "，可在安装工具中选择此文件"); });
+            app.runOnUiThread(() -> { busy = false; update("已保存 " + NAME); });
         }, "Switchly-S3-export").start();
     }
 

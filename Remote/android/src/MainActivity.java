@@ -159,6 +159,8 @@ public final class MainActivity extends Activity {
     }
 
     private void open(String relay, String fragment) {
+        installer.cancel();
+        installer.close();
         s3.detach();
         if (events!=null) {events.close();events=null;}
         if (export!=null) export.close();
@@ -237,11 +239,20 @@ public final class MainActivity extends Activity {
         publishUpdate();
     }
 
-    void changeS3(boolean enabled) { s3.toggle(enabled); }
+    void changeS3(boolean enabled) {
+        if (!enabled) installer.cancel();
+        if (!installer.installing()) s3.toggle(enabled);
+    }
+
+    void installingS3(boolean installing) {
+        if (installing) s3.pause();
+        else if (resumed) s3.resume();
+    }
 
     void manageS3(String action) {
         switch (action) {
             case "/install": installer.install(); break;
+            case "/cancel": installer.cancel(); break;
             case "/save": installer.save(); break;
             case "/fitness": installer.openFitness(); break;
             case "/launch": s3.openWatch(); break;
@@ -333,6 +344,10 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == S3Installer.CONNECT) {
+            installer.permissionResult(results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED);
+            return;
+        }
         if (request == NOTIFICATIONS) {
             if (results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED) changeAlerts(true);
             else { notice("请在应用设置中允许通知"); publishUpdate(); }
@@ -425,7 +440,7 @@ public final class MainActivity extends Activity {
         installer.refresh();
         background.removeCallbacks(keepAlive);
         if (TaskService.enabled(this)) TaskService.toggle(this,true);
-        s3.resume();
+        if (!installer.installing()) s3.resume();
         updates.resume();
         publishUpdate();
         resumeConnection();
@@ -450,6 +465,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        installer.close();
         s3.detach();
         if (export!=null) export.close();
         page.removeCallbacks(rebuildForDensity);

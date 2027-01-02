@@ -1,0 +1,12 @@
+Xiaomi Watch S3 interoperability references
+
+Switchly implements its own Java client. The public protocol definitions, device
+catalog and reference implementation studied are from the AstroBox project by
+AstralSightStudios and its contributors. No AstroBox executable or library is
+bundled. Switchly is independent of AstroBox and Xiaomi.
+
+https://github.com/AstralSightStudios/AstroBox-NG
+https://github.com/AstralSightStudios/AstroBox-NG-Module-Core/tree/0c130ee8b4c2b86383886bd6172e1b7cab77eaec
+https://github.com/AstralSightStudios/AstroBox-NG-Module-Pb/tree/624068c2089e40d30069e31a37c9fc19297b5bf4
+https://github.com/AstralSightStudios/AstroBox-NG-Plugin-BtClassicSpp/tree/1e54ac06cf4451288a1540c23aadf1d2e85ddd98
+https://github.com/AstralSightStudios/AstroBox-Repo/blob/a3a2e9399b54e114cff93b64375a21c3af0b4f6f/devices_v2.json

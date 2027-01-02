@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.antonvanke.switchly.watch"
-    android:versionCode="70" android:versionName="0.35.1">
+    android:versionCode="71" android:versionName="0.36.0">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36"/>
     <uses-feature android:name="android.hardware.type.watch" android:required="true"/>
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>

@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
-import {Check,Download,FileDown,RefreshCw,Smartphone,Watch,ArrowUpRight} from 'lucide-react'
+import {Check,Download,FileDown,RefreshCw,Smartphone,Watch,Bluetooth} from 'lucide-react'
 import type {Thread,Phase} from './data'
 import {client} from './transport'
 import {Row,Sheet} from './ui'
@@ -15,7 +15,7 @@ const names={
 type DownloadState={phase:keyof typeof names,size:number,bytes:number}
 type Phone=Window&{switchlyUpdate?:string,switchlyAlerts?:boolean,switchlyDownload?:DownloadState,switchlyThread?:string,
   switchlyS3?:{enabled:boolean,ready:boolean,status:string,installed?:boolean|null,launching?:boolean},
-  switchlyInstaller?:{astrobox:boolean,fitness:boolean,busy:boolean,result:string}}
+  switchlyInstaller?:{fitness:boolean,busy:boolean,installing:boolean,progress:number,result:string}}
 const phone=window as Phone
 let channel:MessagePort|undefined
 const pendingAlerts=new Map<string,string>()
@@ -67,12 +67,13 @@ export function WatchInstall({paired=false}:{paired?:boolean}){
   const [open,setOpen]=useState(false)
   if(!androidApp||!installer||!s3)return null
   const canLaunch=paired&&s3.enabled&&s3.ready&&s3.installed
-  const install=()=>location.assign(installer.astrobox?'switchly://s3/install':'https://abox.run/docs/usage/install')
+  const install=()=>location.assign('switchly://s3/install')
   const launch=()=>location.assign('switchly://s3/launch')
-  const action=installer.astrobox?canLaunch?'重新安装到手表':'通过 AstroBox 安装':'获取 AstroBox'
+  const action=canLaunch?'重新安装到手表':'选择手表并安装'
+  const active=installer.installing
   return <>
-    {paired?<Row icon={Download} title={canLaunch?'管理手表应用':'安装到手表'} onClick={()=>setOpen(true)}/>:
-      <button className="link scan" onClick={()=>setOpen(true)}><Watch/>安装到手表</button>}
+    {paired?<Row icon={Download} title={active?'查看安装进度':canLaunch?'管理手表应用':'安装到手表'} onClick={()=>setOpen(true)}/>:
+      <button className="link scan" onClick={()=>setOpen(true)}><Watch/>{active?'查看安装进度':'安装到手表'}</button>}
     {open&&<Sheet title="Xiaomi Watch S3" close={()=>setOpen(false)}>
       <div className="s3Install">
         <div className="s3Badge" aria-hidden="true"><svg viewBox="0 0 96 96" width="72" height="72" fill="none" strokeWidth="8" strokeLinecap="round" strokeLinejoin="round">
@@ -80,21 +81,22 @@ export function WatchInstall({paired=false}:{paired?:boolean}){
         </svg></div>
         <h2>Switchly</h2>
         <span className="muted">内置手表版 v{installed}</span>
-        {paired&&s3.enabled&&<div className={canLaunch?'s3Ready':'muted'} role="status">{s3.status}</div>}
-        {!canLaunch&&!installer.result&&<p className="blurb">{installer.astrobox?
-          '请先在 AstroBox 连接手表，再回到这里安装。无需单独下载 RPK。':
-          '先用 AstroBox 连接手表，再回到这里安装。切换连接前请同步手表数据。'}</p>}
+        {paired&&s3.enabled&&!active&&<div className={canLaunch?'s3Ready':'muted'} role="status">{s3.status}</div>}
+        {!active&&!installer.result&&<p className="blurb">通过蓝牙直装，需要这块表的设备密钥（AuthKey）。请先同步数据，暂时断开小米运动健康的连接，保留绑定。</p>}
+        {active&&<progress aria-label="安装包传输进度" max={100} value={installer.progress>=0?installer.progress:undefined}/>}
       </div>
       {installer.result&&<p className="s3Result" role="status">{installer.result}</p>}
-      {canLaunch&&<button className="primary wide" onClick={launch} disabled={s3.launching}>
-        <Watch/>{s3.launching?'正在打开…':'在手表上打开'}
-      </button>}
-      <button className={(canLaunch?'secondary':'primary')+' wide s3Action'} onClick={install} disabled={installer.busy}>
-        {installer.astrobox?<Download/>:<ArrowUpRight/>}{action}
-      </button>
-      {paired&&!canLaunch&&<Row icon={RefreshCw} title={s3.enabled?'检查安装状态':'开启手表连接并检测'} onClick={()=>location.assign('switchly://s3/retry')}/>}
-      {installer.fitness&&<Row icon={Smartphone} title="打开小米运动健康" onClick={()=>location.assign('switchly://s3/fitness')}/>}
-      <Row icon={FileDown} title="保存 RPK 到手机" desc="用于手动安装" disabled={installer.busy} onClick={()=>location.assign('switchly://s3/save')}/>
+      {active?<button className="secondary wide s3Action" onClick={()=>location.assign('switchly://s3/cancel')}>停止连接</button>:<>
+        {canLaunch&&<button className="primary wide" onClick={launch} disabled={s3.launching}>
+          <Watch/>{s3.launching?'正在打开…':'在手表上打开'}
+        </button>}
+        <button className={(canLaunch?'secondary':'primary')+' wide s3Action'} onClick={install} disabled={installer.busy}>
+          <Bluetooth/>{action}
+        </button>
+        {paired&&!canLaunch&&<Row icon={RefreshCw} title={s3.enabled?'检查安装状态':'开启手表连接并检测'} onClick={()=>location.assign('switchly://s3/retry')}/>}
+        {installer.fitness&&<Row icon={Smartphone} title="打开小米运动健康" onClick={()=>location.assign('switchly://s3/fitness')}/>}
+        <Row icon={FileDown} title="保存 RPK 到手机" desc="用于手动安装" disabled={installer.busy} onClick={()=>location.assign('switchly://s3/save')}/>
+      </>}
     </Sheet>}
   </>
 }

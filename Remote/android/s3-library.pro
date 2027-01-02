@@ -1,0 +1,3 @@
+-keep class com.antonvanke.switchly.S3Auth { *; }
+-dontobfuscate
+-dontoptimize

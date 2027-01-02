@@ -33,6 +33,8 @@ fetch() {
     fi
     [[ $(shasum -a 256 "$tools/$1" | cut -d' ' -f1) == "$3" ]] || { echo "$1 校验失败" >&2; exit 1; }
 }
+fetch bcprov-1.87.jar https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk15to18/1.87/bcprov-jdk15to18-1.87.jar \
+    0f1ae1e90adbdf1804f53c5bd3b5e43085ae367c0bd82f1035911a810d9e796d
 fetch zxing.jar https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.4/core-3.5.4.jar \
     71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13
 fetch zxing.LICENSE https://raw.githubusercontent.com/zxing/zxing/zxing-3.5.4/LICENSE \
@@ -55,6 +57,8 @@ cp "$tmp/xiaomi/Switchly-S3.rpk" "$tmp/assets/watch/"
 cp -R "$web/dist" "$tmp/assets/web"
 cp "$root/Resources/UpdateSigner.cer" "$tmp/assets/"
 cp "$tools/zxing.LICENSE" "$tmp/assets/licenses/ZXing"
+java -cp "$tools/bcprov-1.87.jar" org.bouncycastle.LICENSE > "$tmp/assets/licenses/BouncyCastle"
+cp S3-REFERENCES.txt "$tmp/assets/licenses/"
 cp "$root/LICENSE" "$tmp/assets/licenses/Switchly"
 (cd "$web" && node --input-type=module <<'JS'
 import {readFileSync, existsSync} from 'node:fs'
@@ -73,15 +77,29 @@ aapt2 compile --dir "$tmp/res" -o "$tmp/resources.zip"
 aapt2 link -I "$platform" --manifest AndroidManifest.xml -A "$tmp/assets" \
     "$tmp/resources.zip" -o "$tmp/app.apk"
 version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml)
-echo "package com.antonvanke.switchly; final class BuildInfo { static final String VERSION = \"$version\"; }" > "$tmp/BuildInfo.java"
+code=$(sed -n 's/.*android:versionCode="\([^"]*\)".*/\1/p' AndroidManifest.xml)
+echo "package com.antonvanke.switchly; final class BuildInfo { static final String VERSION = \"$version\"; static final int CODE = $code; }" > "$tmp/BuildInfo.java"
 
-javac --release 11 -encoding UTF-8 -cp "$platform:$tools/zxing.jar:$tmp/xms.jar" -d "$tmp/classes" src/*.java "$tmp/BuildInfo.java"
-javac --release 11 -cp "$tmp/classes" -d "$tmp/tests" tests/*.java
-java -ea -cp "$tmp/classes:$tmp/tests" com.antonvanke.switchly.PairingTest
-java -ea -cp "$tmp/classes:$tmp/tests" com.antonvanke.switchly.AndroidReleaseTest
-java -ea -cp "$tmp/classes:$tmp/tests" com.antonvanke.switchly.S3FramesTest
+# Keep only the lightweight Bouncy Castle primitives used for device authentication.
+javac --release 11 -encoding UTF-8 -cp "$tools/bcprov-1.87.jar" -d "$tmp/auth" src/S3Auth.java
+jar cf "$tmp/auth.jar" -C "$tmp/auth" .
+java -cp "$sdk/build-tools/36.0.0/lib/d8.jar" com.android.tools.r8.R8 --classfile --release \
+    --lib "${JAVA_HOME:-$(/usr/libexec/java_home)}" --pg-conf s3-library.pro --output "$tmp/s3.jar" \
+    "$tmp/auth.jar" "$tools/bcprov-1.87.jar"
+sources=()
+for source in src/*.java; do
+    if [[ $source != src/S3Auth.java ]]; then sources+=("$source"); fi
+done
+javac --release 11 -encoding UTF-8 -cp "$platform:$tools/zxing.jar:$tmp/xms.jar:$tmp/s3.jar" \
+    -d "$tmp/classes" "${sources[@]}" "$tmp/BuildInfo.java"
+javac --release 11 -encoding UTF-8 -cp "$tmp/classes:$tools/bcprov-1.87.jar:$tmp/s3.jar" -d "$tmp/tests" tests/*.java
+for test in PairingTest AndroidReleaseTest S3FramesTest S3LinkTest S3TransferTest; do
+    java -ea -cp "$tmp/classes:$tmp/s3.jar:$tmp/tests" "com.antonvanke.switchly.$test"
+done
+java -ea -cp "$tmp/classes:$tmp/tests:$tmp/s3.jar" \
+    com.antonvanke.switchly.S3SessionTest "$tmp/assets/watch/Switchly-S3.rpk" "$code"
 jar cf "$tmp/classes.jar" -C "$tmp/classes" .
-d8 --release --lib "$platform" --min-api 28 --output "$tmp/dex" "$tmp/classes.jar" "$tools/zxing.jar" "$tmp/xms.jar"
+d8 --release --lib "$platform" --min-api 28 --output "$tmp/dex" "$tmp/classes.jar" "$tools/zxing.jar" "$tmp/xms.jar" "$tmp/s3.jar"
 (cd "$tmp/dex" && zip -q ../app.apk classes.dex)
 zipalign -f 4 "$tmp/app.apk" "$tmp/aligned.apk"
 apksigner sign --ks "$keystore" --ks-pass "file:$password" --ks-key-alias switchly \

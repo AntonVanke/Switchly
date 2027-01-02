@@ -356,7 +356,7 @@ dialog.zoomImage[open]{position:fixed;inset:0;width:100%;height:100%;max-width:n
 .updatePanel img{width:70px;height:70px;border-radius:18px;filter:drop-shadow(0 4px 8px #0001)}
 .updatePanel h2{font-size:21px;letter-spacing:-.5px;margin:10px 0 2px}
 .updateState{display:flex;align-items:center;gap:7px;color:var(--jade);font-size:15px;margin-top:20px;font-weight:600;--is:17px}
-.updatePanel progress{width:94%;height:6px;accent-color:var(--teal);border:0;overflow:hidden;border-radius:20px;margin:13px 0 8px}
+.s3Install progress,.updatePanel progress{width:94%;height:6px;accent-color:var(--teal);border:0;overflow:hidden;border-radius:20px;margin:13px 0 8px}
 .updatePanel progress::-webkit-progress-bar{background:var(--line)}
 .updatePanel progress::-webkit-progress-value{background:var(--teal);border-radius:20px;transition:width .18s}
 .updatePanel+.primary{display:flex;justify-content:center;align-items:center;gap:7px}
