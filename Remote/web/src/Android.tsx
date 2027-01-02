@@ -3,6 +3,7 @@ import {Check,Download,RefreshCw} from 'lucide-react'
 import type {Thread,Phase} from './data'
 import {client} from './transport'
 import {Sheet} from './ui'
+import {createS3Bridge} from './s3'
 
 export const installed=navigator.userAgent.match(/SwitchlyAndroid\/(\d+\.\d+\.\d+)/)?.[1]
 export const androidApp=!!installed
@@ -12,7 +13,8 @@ const names={
   invalid:'安装包验证失败',failed:'下载失败',installFailed:'无法打开安装程序',error:'检查更新失败'
 }
 type DownloadState={phase:keyof typeof names,size:number,bytes:number}
-type Phone=Window&{switchlyUpdate?:string,switchlyAlerts?:boolean,switchlyDownload?:DownloadState,switchlyThread?:string}
+type Phone=Window&{switchlyUpdate?:string,switchlyAlerts?:boolean,switchlyDownload?:DownloadState,switchlyThread?:string,
+  switchlyS3?:{enabled:boolean,ready:boolean,status:string}}
 const phone=window as Phone
 let channel:MessagePort|undefined
 const pendingAlerts=new Map<string,string>()
@@ -27,13 +29,23 @@ if(androidApp)window.addEventListener('message',e=>{
   if(e.data!=='switchly:events'||!e.ports.length||e.source)return
   channel?.close()
   channel=e.ports[0]
+  const port=channel
+  const bridge=createS3Bridge((method,args,timeout)=>client.request(method,args,timeout),
+    ()=>channel===port&&phone.switchlyS3?.enabled&&client.status==='online'?client.local?.id||'':'',
+    target=>window.dispatchEvent(new CustomEvent('switchly:s3handoff',{detail:target})))
+  port.onmessage=({data})=>{
+    if(typeof data!=='string'||!data.startsWith('s3:')||!phone.switchlyS3?.enabled)return
+    void bridge(data.slice(3)).then(reply=>{
+      if(port===channel&&phone.switchlyS3?.enabled)port.postMessage('s3:'+reply)
+    }).catch(()=>{})
+  }
   channel.start()
   for(const [id,state] of pendingAlerts)alertTask(id,state)
   pendingAlerts.clear()
 })
 
 export function useAndroidUpdate(){
-  const read=()=>({latest:phone.switchlyUpdate||'',download:phone.switchlyDownload,alerts:!!phone.switchlyAlerts})
+  const read=()=>({latest:phone.switchlyUpdate||'',download:phone.switchlyDownload,alerts:!!phone.switchlyAlerts,s3:phone.switchlyS3})
   const [value,set]=useState(read)
   useEffect(()=>{
     if(!androidApp)return

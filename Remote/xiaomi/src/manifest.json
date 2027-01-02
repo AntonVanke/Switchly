@@ -1,0 +1,25 @@
+{
+  "package": "com.antonvanke.switchly",
+  "name": "Switchly",
+  "versionName": "0.35.0",
+  "versionCode": 69,
+  "minAPILevel": 1,
+  "minPlatformVersion": 1000,
+  "icon": "/common/icon.png",
+  "deviceTypeList": ["watch"],
+  "features": [
+    { "name": "system.interconnect" },
+    { "name": "system.storage" },
+    { "name": "system.vibrator" }
+  ],
+  "config": {
+    "designWidth": 466,
+    "logLevel": "error"
+  },
+  "router": {
+    "entry": "pages/index",
+    "pages": {
+      "pages/index": { "component": "index" }
+    }
+  }
+}

@@ -41,12 +41,18 @@ public final class MainActivity extends Activity {
         @Override public void onChange(boolean selfChange) { syncMotion(); }
     };
     private WebMessagePort events;
+    private S3Bridge s3;
     private ImageExport export;
     private String openThread, openHandoff;
     private boolean resumed;
     private final Runnable keepAlive = new Runnable() {
         public void run() {
-            if (isDestroyed() || resumed || !TaskService.enabled(MainActivity.this)) return;
+            if (isDestroyed() || resumed) return;
+            if (!TaskService.enabled(MainActivity.this)) {
+                s3.pause();
+                page.onPause();
+                return;
+            }
             page.evaluateJavascript("window.dispatchEvent(new Event('switchly:heartbeat'))", null);
             background.postDelayed(this, 16000);
         }
@@ -104,6 +110,7 @@ public final class MainActivity extends Activity {
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         }
         updates = new UpdateCheck(this);
+        s3 = new S3Bridge(this);
         openThread = getIntent().getStringExtra("task");
         openHandoff = getIntent().getStringExtra("handoff");
         open(getPreferences(MODE_PRIVATE).getString("relay", "switchly.invalid"), "");
@@ -151,6 +158,7 @@ public final class MainActivity extends Activity {
     }
 
     private void open(String relay, String fragment) {
+        s3.detach();
         if (events!=null) {events.close();events=null;}
         if (export!=null) export.close();
         photos.chatVisible(false);
@@ -161,6 +169,7 @@ public final class MainActivity extends Activity {
     }
 
     void forget() {
+        s3.toggle(false);
         TaskService.toggle(this, false);
         getPreferences(MODE_PRIVATE).edit().remove("relay").apply();
         WebStorage.getInstance().deleteAllData();
@@ -227,6 +236,8 @@ public final class MainActivity extends Activity {
         publishUpdate();
     }
 
+    void changeS3(boolean enabled) { s3.toggle(enabled); }
+
     void connectEvents(String host) {
         syncMotion();
         if (events!=null) events.close();
@@ -236,10 +247,13 @@ public final class MainActivity extends Activity {
             @Override public void onMessage(WebMessagePort port,WebMessage msg) {
                 if (port!=events || msg.getData()==null) return;
                 String[] values=msg.getData().split(":",2);
-                if (values.length==2) TaskService.notifyTask(MainActivity.this, values[0],values[1]);
+                if (values.length != 2) return;
+                if ("s3".equals(values[0])) s3.reply(values[1]);
+                else TaskService.notifyTask(MainActivity.this, values[0],values[1]);
             }
         });
         page.postWebMessage(new WebMessage("switchly:events",new WebMessagePort[]{pair[1]}),Uri.parse("https://"+host));
+        if (!"switchly.invalid".equals(host)) s3.attach(events);
         revealThread();
     }
 
@@ -267,9 +281,10 @@ public final class MainActivity extends Activity {
     }
 
     void publishUpdate() {
-        if (updates == null || isDestroyed()) return;
+        if (updates == null || s3 == null || isDestroyed()) return;
         page.evaluateJavascript("window.switchlyUpdate='" + updates.available()
                 + "';window.switchlyDownload="+updates.state()+";window.switchlyAlerts="+TaskService.enabled(this)
+                + ";window.switchlyS3="+s3.state()
                 + ";window.dispatchEvent(new Event('switchly:update'))", null);
     }
 
@@ -394,6 +409,7 @@ public final class MainActivity extends Activity {
         resumed=true;
         background.removeCallbacks(keepAlive);
         if (TaskService.enabled(this)) TaskService.toggle(this,true);
+        s3.resume();
         updates.resume();
         publishUpdate();
         resumeConnection();
@@ -404,7 +420,10 @@ public final class MainActivity extends Activity {
         resumed=false;
         updates.pause();
         if (TaskService.enabled(this)) background.postDelayed(keepAlive, 5000);
-        else page.onPause();
+        else {
+            s3.pause();
+            page.onPause();
+        }
         super.onPause();
     }
 
@@ -415,6 +434,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        s3.detach();
         if (export!=null) export.close();
         page.removeCallbacks(rebuildForDensity);
         background.removeCallbacks(keepAlive);

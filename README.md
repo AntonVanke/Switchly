@@ -2,7 +2,7 @@
 
 Switchly 是 macOS 菜单栏里的 ChatGPT 账号管理器。它采用「切换登录并重新打开 ChatGPT」的方式。菜单栏可显示当前账号和剩余额度、实时速率或当前任务状态。
 
-[查看全部界面截图](docs/screenshots/README.md) · [手机配对与中继部署](Remote/README.md) · [Android 使用说明](Remote/android/README.md) · [手表使用说明](Remote/watch/README.md)
+[查看全部界面截图](docs/screenshots/README.md) · [手机配对与中继部署](Remote/README.md) · [Android 使用说明](Remote/android/README.md) · [Android 手表](Remote/watch/README.md) · [小米 Watch S3](Remote/xiaomi/README.md)
 
 <p>
   <img width="48%" src="docs/screenshots/accounts.png" alt="Mac 账号与生成速度">
@@ -16,6 +16,8 @@ Switchly 是 macOS 菜单栏里的 ChatGPT 账号管理器。它采用「切换�
 [下载 Switchly Android（APK）](https://github.com/AntonVanke/Switchly/releases/latest/download/Switchly.apk)，适用于 Android 9 或更高版本。也可用手机浏览器扫码连接。
 
 [下载 Switchly Watch（APK）](https://github.com/AntonVanke/Switchly/releases/latest/download/Switchly-Watch.apk)，面向 OPPO Watch X2、X3 等可安装 Android 9 及以上 APK 的圆屏手表。安装与联网能力取决于设备和固件。
+
+[下载 Xiaomi Watch S3（RPK）](https://github.com/AntonVanke/Switchly/releases/latest/download/Switchly-S3.rpk)，配合同版 Android 手机应用和小米运动健康使用。国行蓝牙版 HyperOS 2.0 真机尚待验证，安装前请查看[本地 RPK 安装入口](Remote/xiaomi/README.md#安装与连接)。
 
 在 Mac 上从源码生成安装包，需要 Swift 6 和 Xcode 命令行工具。
 
@@ -38,7 +40,11 @@ Android 在回到前台时每隔 12 小时检查一次。也可在配对页或�
 
 从 v0.33.0 起，Mac 和 Android 检查版本和下载安装包时都优先使用 GitHub。GitHub 检查或下载失败时，会自动尝试已配置的中继地址。无需再选下载源。备用源需要[部署正式版更新包](Remote/README.md#备用更新目录)。旧版首次升级仍使用原有的更新方式，GitHub 不可用时可手动覆盖安装。
 
-## 手表独立连接
+## Xiaomi Watch S3 蓝牙版
+
+手机 Switchly 与 Mac 配对后，在手机「设置 → 设备」中开启「Xiaomi Watch S3」，按提示授权并打开表端 Switchly。左右滑动查看任务、剩余额度和生成速度。表上可逐题选择、修改和核对回执，切换账号由手机确认。[安装与连接](Remote/xiaomi/README.md) · [查看圆屏设计稿](docs/watch-s3/overview.png)
+
+## Android 手表独立连接
 
 手表与 Mac 分别联网即可配对。读取最新任务、额度和模型速度时，Mac 需要在线，手机可以关机。桌面写入还需要在 Mac 端开启相应权限。
 

@@ -37,6 +37,10 @@ fetch zxing.jar https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.4
     71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13
 fetch zxing.LICENSE https://raw.githubusercontent.com/zxing/zxing/zxing-3.5.4/LICENSE \
     3f62881f0566227a24b12e5a754cc79f39aaa94883038e95c94812e1f50af42f
+fetch xms-wearable-1.4.zip https://cdn.cnbj3-fusion.fds.api.mi-img.com/quickapp-vela/interconnect_dev_test_demo.zip \
+    8e3d74eebda558e2bef45e32f0965c5b77ef939a06cdc55136929f9427a95ca7
+unzip -p "$tools/xms-wearable-1.4.zip" interconnect_dev_test_demo/libs/xms-wearable-lib_1.4_release.aar > "$tmp/xms.aar"
+unzip -p "$tmp/xms.aar" classes.jar > "$tmp/xms.jar"
 
 if [[ ${1:-} == --web-dist ]]; then
     web="$root/Remote/web"
@@ -69,12 +73,13 @@ aapt2 link -I "$platform" --manifest AndroidManifest.xml -A "$tmp/assets" \
 version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml)
 echo "package com.antonvanke.switchly; final class BuildInfo { static final String VERSION = \"$version\"; }" > "$tmp/BuildInfo.java"
 
-javac --release 11 -encoding UTF-8 -cp "$platform:$tools/zxing.jar" -d "$tmp/classes" src/*.java "$tmp/BuildInfo.java"
+javac --release 11 -encoding UTF-8 -cp "$platform:$tools/zxing.jar:$tmp/xms.jar" -d "$tmp/classes" src/*.java "$tmp/BuildInfo.java"
 javac --release 11 -cp "$tmp/classes" -d "$tmp/tests" tests/*.java
 java -ea -cp "$tmp/classes:$tmp/tests" com.antonvanke.switchly.PairingTest
 java -ea -cp "$tmp/classes:$tmp/tests" com.antonvanke.switchly.AndroidReleaseTest
+java -ea -cp "$tmp/classes:$tmp/tests" com.antonvanke.switchly.S3FramesTest
 jar cf "$tmp/classes.jar" -C "$tmp/classes" .
-d8 --release --lib "$platform" --min-api 28 --output "$tmp/dex" "$tmp/classes.jar" "$tools/zxing.jar"
+d8 --release --lib "$platform" --min-api 28 --output "$tmp/dex" "$tmp/classes.jar" "$tools/zxing.jar" "$tmp/xms.jar"
 (cd "$tmp/dex" && zip -q ../app.apk classes.dex)
 zipalign -f 4 "$tmp/app.apk" "$tmp/aligned.apk"
 apksigner sign --ks "$keystore" --ks-pass "file:$password" --ks-key-alias switchly \

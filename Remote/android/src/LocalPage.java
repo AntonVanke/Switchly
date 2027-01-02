@@ -60,6 +60,10 @@ final class LocalPage extends WebViewClient {
             app.downloadUpdate();
         } else if ("switchly://alerts/on".equals(uri.toString()) || "switchly://alerts/off".equals(uri.toString())) {
             app.changeAlerts("/on".equals(uri.getPath()));
+        } else if ("switchly://s3/on".equals(uri.toString()) || "switchly://s3/retry".equals(uri.toString())) {
+            app.changeS3(true);
+        } else if ("switchly://s3/off".equals(uri.toString())) {
+            app.changeS3(false);
         } else if ("switchly://permissions".equals(uri.toString())) {
             app.showPermissions();
         } else if ("switchly://relink".equals(uri.toString())) {

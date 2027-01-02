@@ -63,7 +63,8 @@ struct RemoteRecent {
     }
 
     mutating func record(method: String, params: Object, result: Object) -> Bool {
-        guard method == "threads" || method == "thread", params["cursor"] as? String == nil else { return false }
+        guard method == "threads" || method == "thread", params["cursor"] as? String == nil,
+              params["watch"] as? Bool != true else { return false }
         let refresh = Date().timeIntervalSince(lastSent) > 600
         lastSeen = Date()
         if result["unchanged"] as? Bool == true { return refresh }

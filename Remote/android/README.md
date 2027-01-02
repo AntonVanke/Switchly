@@ -30,7 +30,16 @@ App 在本机加密保存未发消息、附件、近期对话、活动和看过�
 2. 手机打开「设置 → 重新配对 → 扫描重新配对码」，或粘贴 Mac 提供的同一域名重新配对链接。配对码 5 分钟内有效。
 3. 点「确认重新配对」。连接验证成功后，旧草稿、附件和缓存继续保留。若换码前还有待核对的消息，先检查原对话，避免重复发送。
 
-## 从手表接手
+## Xiaomi Watch S3 蓝牙版
+
+1. 在手机上的小米运动健康里连接手表。手机安装 0.35.0 或更新版本的 Switchly 并与 Mac 配对，手表[安装配套的 Switchly RPK](../xiaomi/README.md#安装与连接)。
+2. 打开手机 Switchly 的「设置 → 设备 → Xiaomi Watch S3」。如小米运动健康弹出授权请求，允许设备管理。未连接时可以点「重试连接手表」。
+3. 手机提示「手机已就绪」后，在手表上打开 Switchly。第一次收发完成后，手机显示「已与手表通信」。在手表上可以查看任务、选择并提交回答、查看额度和速度。切换账号需要在手机上确认，审批在 Mac 上处理。
+4. 平时将手机端保留在前台。需要锁屏后继续使用时，打开「任务提醒与后台连接」，允许通知，并允许 Switchly 和小米运动健康在后台运行。退出应用、系统回收进程或蓝牙断开都会影响通信。更换手表时，先关闭「Xiaomi Watch S3」开关，连接新手表后再开启。
+
+手机端通过[小米官方 interconnect](https://iot.mi.com/vela/quickapp/zh/features/network/interconnect.html)与手表通信。APK 和 RPK 须使用相同包名和签名证书。手表依赖手机连接 Mac，无需在 Mac 上另行配对手表。安装与通信取决于手表固件和小米运动健康版本。
+
+## 从 Android 手表接手
 
 手表和手机分别与同一台 Mac 配对。手表直接连接中继，查看任务、回答问题、引导和跟随都可以在手机关闭时使用。
 
@@ -58,7 +67,7 @@ Android 14 及以上在 Switchly 的对话页按系统截图键，可点右下�
 
 ## 构建
 
-使用 JDK 21、Android SDK Platform 36、Build Tools 36.0.0、Node.js 24、npm、OpenSSL、curl、shasum 和 zip。设置 `ANDROID_HOME` 指向 SDK 目录，确保 `java`、`javac` 和 `keytool` 在 PATH 中。在仓库根目录执行以下命令。
+使用 JDK 21、Android SDK Platform 36、Build Tools 36.0.0、Node.js 24、npm、OpenSSL、curl、shasum、unzip 和 zip。设置 `ANDROID_HOME` 指向 SDK 目录，确保 `java`、`javac` 和 `keytool` 在 PATH 中。在仓库根目录执行以下命令。
 
 ```sh
 Remote/android/build.sh --init-signing-key
@@ -67,4 +76,4 @@ Remote/android/build.sh
 
 第一条只在首次生成自己的签名密钥时执行。默认签名目录是 `~/Library/Application Support/Switchly/Signing/Android/`，也可将 `SWITCHLY_SIGNING_DIR` 设为仓库外的绝对路径。请安全备份该目录内的 `Switchly.p12` 与 `store.pass`，覆盖安装必须沿用原签名。
 
-构建脚本在独立目录编译前端，校验 ZXing Core 3.5.4、运行配对链接测试并验证 APK 签名。产物为 `dist/Switchly.apk`。已完成同一版本网页构建时可用 `Remote/android/build.sh --web-dist` 复用 `Remote/web/dist` 和已安装的前端依赖。
+构建脚本在独立目录编译前端，校验 ZXing Core 3.5.4 和[小米官方示例](https://cdn.cnbj3-fusion.fds.api.mi-img.com/quickapp-vela/interconnect_dev_test_demo.zip)的 SHA-256。仅提取示例内 XMS Wearable SDK 1.4 的 `classes.jar` 参与编译。脚本运行配对链接、更新和消息分片测试，验证 APK 签名后输出 `dist/Switchly.apk`。已完成同一版本网页构建时可用 `Remote/android/build.sh --web-dist` 复用 `Remote/web/dist` 和已安装的前端依赖。

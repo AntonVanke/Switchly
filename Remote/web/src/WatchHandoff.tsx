@@ -5,7 +5,7 @@ import type {Selection} from './Conversations'
 import {client} from './transport'
 import {errorText} from './ui'
 
-type Pending={id:string,kind:'thread'|'account',remainingMs:number}
+type Pending={id:string,kind:'thread'|'account',remainingMs:number,localTarget?:Target}
 type Target={thread:Selection}|{accountId:number}
 type Props={online:boolean,alerts:boolean,openThread:(target:Selection)=>void,openAccount:(id:number,ticket:string)=>void}
 
@@ -32,8 +32,16 @@ export function WatchHandoff({online,alerts,openThread,openAccount}:Props){
       }
     }
     reveal()
+    const companion=(event:Event)=>{
+      const localTarget=(event as CustomEvent<Target>).detail
+      setPending({id:crypto.randomUUID(),kind:'thread' in localTarget?'thread':'account',remainingMs:300000,localTarget})
+    }
+    window.addEventListener('switchly:s3handoff',companion)
     window.addEventListener('switchly:handoff',reveal)
-    return ()=>window.removeEventListener('switchly:handoff',reveal)
+    return ()=>{
+      window.removeEventListener('switchly:handoff',reveal)
+      window.removeEventListener('switchly:s3handoff',companion)
+    }
   },[])
 
   useEffect(()=>{
@@ -44,7 +52,7 @@ export function WatchHandoff({online,alerts,openThread,openAccount}:Props){
       try{
         const next:Pending=await client.request('handoff.current',{},6000)
         if(attempt!==serial)return
-        setPending(next.id&&next.remainingMs>0?next:undefined)
+        setPending(old=>old?.localTarget?old:next.id&&next.remainingMs>0?next:undefined)
       }catch{}
     }
     void sync()
@@ -77,7 +85,7 @@ export function WatchHandoff({online,alerts,openThread,openAccount}:Props){
     taking.current=id
     setBusy(true);setIssue('')
     try{
-      const target:Target=await client.request('handoff.consume',{id,dismiss},8000)
+      const target:Target=pending.localTarget??await client.request('handoff.consume',{id,dismiss},8000)
       if(!active.current)return
       setPending(p=>p?.id===id?undefined:p)
       if(dismiss)return

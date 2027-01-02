@@ -617,6 +617,9 @@ final class RemoteControl {
         case "accessibility":
             return ["trusted":AXIsProcessTrusted(), "sessionActive":DesktopQuestionControl.sessionIssue == nil]
         case "accounts": return accounts()
+        case "thread" where args["watch"] as? Bool == true:
+            guard !model.isSwitching else { throw RemoteFailure.message("正在切换账号") }
+            return WatchOverview.history(try await codex.handle(request, device: device))
         case "prepareAccountRemoval", "removeAccount":
             guard !model.busy, !model.updater.state.installing else { throw RemoteFailure.message("Mac 正在处理其他操作") }
             guard let id = args["account"] as? Int, let target = model.removalTarget(id),

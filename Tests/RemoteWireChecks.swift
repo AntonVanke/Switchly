@@ -96,6 +96,10 @@ struct RemoteWireChecks {
         precondition(envelope != other && !envelope.contains("draft accepted"))
         let duplicate = try recent.encode()
         precondition(duplicate == nil)
+        precondition(!recent.record(method:"threads",params:["watch":true],result:["threads":[]]))
+        precondition(!recent.record(method:"thread",params:["threadId":id,"watch":true],result:["items":[]]))
+        let afterCompanion = try recent.encode()
+        precondition(afterCompanion == nil)
         let activity = (0..<150).map { i -> [String:Any] in
             ["id":"activity\(i)", "kind":"activity","text":"命令", "detail":String(repeating:"a", count:1200)]
         }

@@ -1,0 +1,13 @@
+{
+  "name": "switchly-s3",
+  "version": "0.35.0",
+  "private": true,
+  "scripts": {
+    "build": "aiot build",
+    "release": "aiot release"
+  },
+  "devDependencies": {
+    "aiot-toolkit": "2.0.5",
+    "jszip": "3.10.2"
+  }
+}
