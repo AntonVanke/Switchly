@@ -35,6 +35,9 @@ fetch() {
 }
 fetch bcprov-1.87.jar https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk15to18/1.87/bcprov-jdk15to18-1.87.jar \
     0f1ae1e90adbdf1804f53c5bd3b5e43085ae367c0bd82f1035911a810d9e796d
+# JVM tests need org.json. Android provides its own implementation at runtime.
+fetch json-20250517.jar https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar \
+    3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796
 fetch zxing.jar https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.4/core-3.5.4.jar \
     71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13
 fetch zxing.LICENSE https://raw.githubusercontent.com/zxing/zxing/zxing-3.5.4/LICENSE \
@@ -92,9 +95,9 @@ for source in src/*.java; do
 done
 javac --release 11 -encoding UTF-8 -cp "$platform:$tools/zxing.jar:$tmp/xms.jar:$tmp/s3.jar" \
     -d "$tmp/classes" "${sources[@]}" "$tmp/BuildInfo.java"
-javac --release 11 -encoding UTF-8 -cp "$tmp/classes:$tools/bcprov-1.87.jar:$tmp/s3.jar" -d "$tmp/tests" tests/*.java
-for test in PairingTest AndroidReleaseTest S3FramesTest S3LinkTest S3TransferTest; do
-    java -ea -cp "$tmp/classes:$tmp/s3.jar:$tmp/tests" "com.antonvanke.switchly.$test"
+javac --release 11 -encoding UTF-8 -cp "$tmp/classes:$tools/json-20250517.jar:$tools/bcprov-1.87.jar:$tmp/s3.jar" -d "$tmp/tests" tests/*.java
+for test in PairingTest AndroidReleaseTest S3FramesTest S3LinkTest S3TransferTest S3DeviceListTest MiAccountTest; do
+    java -ea -cp "$tmp/classes:$tmp/s3.jar:$tmp/tests:$tools/json-20250517.jar" "com.antonvanke.switchly.$test"
 done
 java -ea -cp "$tmp/classes:$tmp/tests:$tmp/s3.jar" \
     com.antonvanke.switchly.S3SessionTest "$tmp/assets/watch/Switchly-S3.rpk" "$code"

@@ -8,14 +8,28 @@
 
 手机安装 [Switchly.apk](https://github.com/AntonVanke/Switchly/releases/latest/download/Switchly.apk) 即可使用蓝牙直装，无需另装 AstroBox 或单独下载 RPK。APK 内置同版本签名的 `Switchly-S3.rpk`。发布页的 `Switchly-Watch.apk` 供 Android 手表使用。
 
-**直装需要这块手表的设备授权密钥 AuthKey**，以及 Android 系统中已有的经典蓝牙配对。小米运动健康的日常互联授权和 Mac 配对码都不能代替 AuthKey。Switchly 没有集成小米账号同步，也不会读取其他应用的私有数据。没有密钥时，请保留手表现有绑定，可查看下方的手动安装方法。
+### 从小米账号同步并安装
 
-1. 先在小米运动健康同步数据。如果它正在占用手表连接，请暂时断开连接，保持手机蓝牙开启。保留配对和绑定，无需重置手表。
-2. 在 Switchly「设置 → 设备 → 安装到手表」点「选择手表并安装」。尚未配对 Mac 时，首页也有「安装到手表」。Android 12 及以上允许「附近设备」后，按名称和蓝牙地址末尾选中自己的 S3。这里只列出已配对且支持经典蓝牙的设备。
-3. 在手机原生窗口输入这块表的 32 位十六进制 AuthKey，可带 `0x` 前缀。点「开始安装」。设备密钥只供本次手机蓝牙认证使用，不保存到文件，不传给网页、Mac 或中继。不要把密钥发给他人。
-4. 保持 Switchly 在前台。传输完成后还要等待手表回执，只有成功回执才显示安装成功。「停止连接」会关闭本次蓝牙会话。若文件已经发完，在手表上核实结果。连接失败时请检查当前配对、蓝牙占用和手表固件，勿为此解除绑定或清除数据。
+从 0.37.0 起，Switchly 支持中国大陆区小米账号临时登录。请使用绑定这块表的小米账号，并保留手机和手表原有的蓝牙配对。账号同步采用非官方兼容接口，小米可能调整授权或返回内容。真实账号与国行 S3 的完整流程仍待验证。
+
+1. 在「设置 → 设备 → 安装到手表」点「登录小米账号并同步」。未配对 Mac 时，首页也有「安装到手表」。
+2. 点「在本机确认」，在小米账号页面完成登录或确认。也可以用已登录小米账号的另一台设备扫码确认。只确认你刚刚发起的登录。若小米要求额外安全验证，按页面提示完成后重新登录。
+3. 返回 Switchly。首次使用时允许「附近设备」权限。手机将列出同步到的 S3，按完整蓝牙地址标注已配对状态。选择自己的手表，确认型号和地址。服务返回有效 AuthKey 时，Switchly 自动使用它，免去手动输入。
+4. 先在小米运动健康同步数据。如连接被占用，请暂时断开该连接，保持手机蓝牙开启，保留绑定。点「开始安装」，让 Switchly 保持在前台。传输完成后继续等待手表安装回执。若中途停止等待，请到手表上核对结果。
 5. 恢复小米运动健康连接，手机 Switchly 与 Mac 配对后点「开启手表连接并检测」或「检查安装状态」，按提示允许设备管理。检测到应用后可点「在手表上打开」。[小米互联 SDK](https://iot.mi.com/vela/quickapp/zh/features/network/interconnect.html)支持检测、启动与消息通信，检测结果只表示应用存在，不能确认更新到了哪个版本。
 6. 首次收发成功后，手机显示「已与手表通信」。锁屏后需要继续使用时，开启「任务提醒与后台连接」，允许通知和后台运行。在 Mac 的「设置 → 手机控制」中开启「允许手机操作桌面提问卡片」，检查辅助功能权限。
+
+### 账号和设备数据
+
+- 账号确认由小米处理，Switchly 不提供小米密码输入框。系统浏览器或小米应用可能保留自身的登录状态。Switchly 只请求本次登录和设备列表，不请求步数、运动记录或其他健康数据，不读取小米运动健康的本地文件。
+- Android 原生层临时持有本次服务会话和匹配手表的设备密钥。网页界面只接收同步状态、数量和操作结果。账号凭据、设备列表和设备密钥不写入应用存储，不传给 Mac 或 Switchly 中继。
+- 可点「重新同步设备」或「退出小米账号」。开始安装时仅将选中手表的密钥交给蓝牙认证，随即清除本次登录与其余设备密钥。选中密钥在认证或连接结束时清空。未安装时，退出、活动销毁或首次同步成功满 15 分钟会清除 Switchly 的本次登录。之后再次安装需要重新确认。
+
+### 如果无法安装
+
+- **未找到匹配的手表**。确认这是绑定 S3 的大陆区账号，在小米运动健康同步后点「重新同步设备」。
+- **本机未配对**。检查手机系统的经典蓝牙配对和小米运动健康的绑定。不要为安装清空手表或解除原有绑定。
+- **未获授权**。小米没有为这块表返回可用的设备密钥。可以核对账号后重新同步。如果已有合法取得的 AuthKey，可点「使用设备密钥安装」，在手机原生窗口输入 32 位十六进制值。请不要把密钥、二维码或验证码发给别人。
 
 ### 手动安装
 
@@ -25,7 +39,9 @@
 
 Switchly 使用独立的 Java 实现，通过 Android 公开的安全 RFCOMM 接口连接已配对设备。安装器只发送 APK 内置的 Switchly RPK。协议互操作参考 AstralSightStudios 及其贡献者发布的 [AstroBox 设备连接说明](https://abox.run/docs/usage/connection)、[蓝牙服务选择](https://github.com/AstralSightStudios/AstroBox-NG-Plugin-BtClassicSpp/blob/1e54ac06cf4451288a1540c23aadf1d2e85ddd98/android/src/main/java/SppTransport.kt#L516-L544)、[应用安装流程](https://github.com/AstralSightStudios/AstroBox-NG-Module-Core/blob/0c130ee8b4c2b86383886bd6172e1b7cab77eaec/src/device/xiaomi/components/install.rs)及[消息定义](https://github.com/AstralSightStudios/AstroBox-NG-Module-Pb/blob/624068c2089e40d30069e31a37c9fc19297b5bf4/protos/xiaomi/wear_thirdparty_app.proto)。APK 包含[参考来源](../android/S3-REFERENCES.txt)和 Bouncy Castle 许可。
 
-0.36.0 在两台 Android 16 模拟器之间测试了系统配对、授权、蓝牙传输、逐字节核对、等待回执、取消及成功和失败回执。接收端使用模拟手表协议与合成测试密钥。尚未验证国行 S3 的蓝牙服务、固件安装许可、签名接受情况或与小米运动健康的连接切换。
+账号互操作参考 [AstroBox 账号模块](https://github.com/AstralSightStudios/AstroBox-NG-Module-Account/blob/4f6c48d367406d38113dc228afb67ecb2cad25e8/src/xiaomi.rs)、[设备同步请求](https://github.com/AstralSightStudios/AstroBox-Public/blob/616c5dbcc6653b8c124337122396d18226bfbd8c/src-tauri/src/frontapi.rs#L812-L840)、[设备授权关联](https://github.com/AstralSightStudios/AstroBox-Public/blob/616c5dbcc6653b8c124337122396d18226bfbd8c/src/components/LoginDialog/LoginDialog.tsx#L133-L138)，以及 Jenwein 的 [mifit 登录流程](https://github.com/Jenwein/mifit/blob/65c984f55eaba804824bc3720cdc80e85db7e891/src/mifit/auth/qr.py)。Switchly 独立实现 Android 客户端，不依赖 AstroBox 的应用或后台服务。
+
+0.37.0 正式签名的 APK 已在 Android 16 模拟器上通过小米登录请求、登录窗口与取消测试。另一个禁用网络的测试包使用合成账号响应，验证两块同名手表的识别、重新同步、退出及免手输安装。第二台模拟器通过系统蓝牙接收同版 RPK、逐字节核对并模拟回执。尚未使用真实账号完成确认和设备同步，也未验证国行 S3 的蓝牙服务、固件安装许可、签名接受或与小米运动健康的连接切换。
 
 ## 手表操作
 

@@ -1,3 +1,4 @@
 -keep class com.antonvanke.switchly.S3Auth { *; }
 -dontobfuscate
 -dontoptimize
+-keep class org.bouncycastle.crypto.engines.RC4Engine { public *; }

@@ -10,3 +10,11 @@ https://github.com/AstralSightStudios/AstroBox-NG-Module-Core/tree/0c130ee8b4c2b
 https://github.com/AstralSightStudios/AstroBox-NG-Module-Pb/tree/624068c2089e40d30069e31a37c9fc19297b5bf4
 https://github.com/AstralSightStudios/AstroBox-NG-Plugin-BtClassicSpp/tree/1e54ac06cf4451288a1540c23aadf1d2e85ddd98
 https://github.com/AstralSightStudios/AstroBox-Repo/blob/a3a2e9399b54e114cff93b64375a21c3af0b4f6f/devices_v2.json
+
+Mi Account and Mi Fitness device sync interoperability references
+AstralSightStudios and AstroBox contributors
+https://github.com/AstralSightStudios/AstroBox-NG-Module-Account/tree/4f6c48d367406d38113dc228afb67ecb2cad25e8
+https://github.com/AstralSightStudios/AstroBox-Public/blob/616c5dbcc6653b8c124337122396d18226bfbd8c/src-tauri/src/frontapi.rs
+https://github.com/AstralSightStudios/AstroBox-Public/blob/616c5dbcc6653b8c124337122396d18226bfbd8c/src/components/LoginDialog/LoginDialog.tsx
+Jenwein and mifit contributors (Mi Account QR sign-in)
+https://github.com/Jenwein/mifit/blob/65c984f55eaba804824bc3720cdc80e85db7e891/src/mifit/auth/qr.py

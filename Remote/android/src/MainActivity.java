@@ -244,6 +244,8 @@ public final class MainActivity extends Activity {
         if (!installer.installing()) s3.toggle(enabled);
     }
 
+    boolean isResumedForInstall() { return resumed && !isFinishing() && !isDestroyed(); }
+
     void installingS3(boolean installing) {
         if (installing) s3.pause();
         else if (resumed) s3.resume();
@@ -251,6 +253,10 @@ public final class MainActivity extends Activity {
 
     void manageS3(String action) {
         switch (action) {
+            case "/login": installer.login(false); break;
+            case "/sync": installer.login(true); break;
+            case "/devices": installer.devices(); break;
+            case "/logout": installer.logout(); break;
             case "/install": installer.install(); break;
             case "/cancel": installer.cancel(); break;
             case "/save": installer.save(); break;
@@ -438,6 +444,7 @@ public final class MainActivity extends Activity {
         syncMotion();
         resumed=true;
         installer.refresh();
+        installer.resume();
         background.removeCallbacks(keepAlive);
         if (TaskService.enabled(this)) TaskService.toggle(this,true);
         if (!installer.installing()) s3.resume();
